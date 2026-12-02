@@ -35,5 +35,7 @@ def threshold_sources(risk_id: str):
         versions = get_store().thresholds()["versions"]
     except RbqmError as error:
         return _fail(error)
-    plans = list_versions(None)["versions"]
-    return envelope(read_threshold_sources(detail["risk"], versions, plans))
+    risk = detail["risk"]
+    study_id = risk.get("studyId")
+    plans = list_versions(study_id)["versions"] if isinstance(study_id, str) and study_id else []
+    return envelope(read_threshold_sources(risk, versions, plans))

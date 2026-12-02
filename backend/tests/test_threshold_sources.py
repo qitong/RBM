@@ -47,10 +47,17 @@ def _rule(thresholds: dict, version: str, study_id: str, metric: str) -> dict:
     return next(rule for rule in found["rules"] if rule["metric"] == metric)
 
 
-def _approve_suggested_kri():
-    extracted = client.post("/api/ctq/extract", json={"protocolText": PROTOCOL})
+def _protocol_for(study_code: str) -> str:
+    return PROTOCOL.replace("研究编号：SYN-FICTION-MIST-001", f"研究编号：{study_code}", 1)
+
+
+def _approve_suggested_kri(study_code: str | None = None):
+    protocol = PROTOCOL if study_code is None else _protocol_for(study_code)
+    extracted = client.post("/api/ctq/extract", json={"protocolText": protocol})
     assert extracted.status_code == 200, extracted.text
     body = extracted.json()
+    if study_code is not None:
+        assert body["studyCode"] == study_code
     kri = next(item for item in body["candidates"] if item["kind"] == "kri")
     saved = client.post(f"/api/ctq/drafts/{body['draftId']}/approve", json={
         "operator": "审阅员-合成甲",
@@ -73,7 +80,8 @@ def _plan_row(ctq_body: dict) -> tuple[dict, dict]:
 
 
 def test_both_sources_stay_visible_and_stores_do_not_change():
-    _approve_suggested_kri()
+    risk = client.get("/api/rbqm/risks/RSK-KRI-101").json()["data"]["risk"]
+    _approve_suggested_kri(risk["studyId"])
     before = _snapshot()
     opened = client.get("/api/rbqm/risks/RSK-KRI-101/threshold-sources")
     assert opened.status_code == 200, opened.text
@@ -82,7 +90,8 @@ def test_both_sources_stay_visible_and_stores_do_not_change():
 
     body = opened.json()["data"]
     version, row = _plan_row(before[1])
-    rule = _rule(before[2], "v1", "SYN-STUDY-001", "informed_consent_sd")
+    assert version["studyCode"] == risk["studyId"]
+    rule = _rule(before[2], "v1", risk["studyId"], "informed_consent_sd")
     ctq = body["ctqPlanFile"]
     rbqm = body["rbqmThresholdVersion"]
     assert body["autoSelected"] is False
@@ -117,8 +126,29 @@ def test_missing_plan_is_a_gap_and_does_not_copy_the_version():
     assert str(rule["actionThreshold"]) not in json.dumps(body["ctqPlanFile"])
 
 
-def test_missing_version_is_a_gap_and_does_not_copy_the_plan():
+def test_other_study_plan_is_a_gap_and_does_not_fill_this_risk():
     _approve_suggested_kri()
+    before = _snapshot()
+    opened = client.get("/api/rbqm/risks/RSK-KRI-101/threshold-sources")
+    assert opened.status_code == 200, opened.text
+    assert _snapshot() == before
+    body = opened.json()["data"]
+    version, row = _plan_row(before[1])
+    risk = client.get("/api/rbqm/risks/RSK-KRI-101").json()["data"]["risk"]
+    assert version["studyCode"] != risk["studyId"]
+    rule = _rule(before[2], "v1", risk["studyId"], "informed_consent_sd")
+    assert body["autoSelected"] is False
+    assert body["ctqPlanFile"] == {"present": False, "sourceLabel": "CtQ 计划文件", "gap": "缺口"}
+    assert body["rbqmThresholdVersion"]["warningThreshold"] == rule["warningThreshold"]
+    assert body["rbqmThresholdVersion"]["actionThreshold"] == rule["actionThreshold"]
+    assert str(row["warningThreshold"]) not in json.dumps(body["ctqPlanFile"])
+    assert str(row["actionThreshold"]) not in json.dumps(body["ctqPlanFile"])
+    assert version["studyCode"] not in json.dumps(body["ctqPlanFile"])
+
+
+def test_missing_version_is_a_gap_and_does_not_copy_the_plan():
+    risk = client.get("/api/rbqm/risks/RSK-KRI-MISSING").json()["data"]["risk"]
+    _approve_suggested_kri(risk["studyId"])
     before = _snapshot()
     opened = client.get("/api/rbqm/risks/RSK-KRI-MISSING/threshold-sources")
     assert opened.status_code == 200, opened.text
@@ -132,7 +162,8 @@ def test_missing_version_is_a_gap_and_does_not_copy_the_plan():
 
 
 def test_study_risk_does_not_borrow_a_plan_row_without_its_metric():
-    _approve_suggested_kri()
+    risk = client.get("/api/rbqm/risks/RSK-QTL-001").json()["data"]["risk"]
+    _approve_suggested_kri(risk["studyId"])
     before = _snapshot()
     opened = client.get("/api/rbqm/risks/RSK-QTL-001/threshold-sources")
     assert opened.status_code == 200, opened.text
@@ -147,7 +178,8 @@ def test_study_risk_does_not_borrow_a_plan_row_without_its_metric():
 
 
 def test_two_plan_rows_are_a_gap():
-    _approve_suggested_kri()
+    risk = client.get("/api/rbqm/risks/RSK-KRI-101").json()["data"]["risk"]
+    _approve_suggested_kri(risk["studyId"])
     listed = client.get("/api/rbqm/risks/RSK-KRI-101").json()["data"]["risk"]
     versions = list_versions(None)["versions"]
     approved = [item for item in versions if item["status"] == "approved"]

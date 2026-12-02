@@ -63,15 +63,22 @@ def _approved(version: dict[str, Any]) -> str | None:
 
 
 def ctq_plan_column(risk: dict[str, Any], versions: list[dict[str, Any]]) -> dict[str, Any]:
-    """Limits stored on the approved CtQ plan, or a gap.
+    """Limits stored on this risk's approved CtQ plan, or a gap.
 
-    A site risk uses the plan's existing category join. A study risk uses a
-    stored metric only when that field is already on the plan rule. Zero or
-    several rows is a gap, so this does not pick one.
+    The plan's studyCode must equal the risk's studyId. Another study's plan
+    is not this risk's source. A site risk then uses the plan's existing
+    category join. A study risk uses a stored metric only when that field is
+    already on the plan rule. Zero or several rows is a gap, so this does not
+    pick one.
     """
     found: list[dict[str, Any]] = []
+    study_id = risk.get("studyId")
+    if not isinstance(study_id, str) or not study_id:
+        return _gap(CTQ_SOURCE)
     scope = risk.get("scope")
     for version in versions:
+        if version.get("studyCode") != study_id:
+            continue
         version_id = _approved(version)
         if version_id is None:
             continue
