@@ -4,6 +4,7 @@ import { ApiError } from '../api/client'
 import { postRiskTransition, useRbqmRiskDetail, useRbqmRisks, type BoundThreshold, type RbqmRisk } from '../api/hooks'
 import { useThresholds } from '../context/ThresholdContext'
 import SyntheticNote from '../rbqm/SyntheticNote'
+import ThresholdSourceCompare from './ThresholdSourceCompare'
 
 const OPERATOR = '中央监查员-合成'
 
@@ -154,6 +155,7 @@ export default function AlertTracking() {
               {detail.isLoading && <p className="text-small mt-3">加载阈值版本…</p>}
               {detail.data && <BoundThresholdLine riskId={active.id} bound={detail.data.boundThreshold} />}
               {detail.isError && <BoundThresholdLine riskId={active.id} bound={undefined} />}
+              <ThresholdSourceCompare riskId={active.id} />
             </div>
             <div className="p-6 space-y-4">
               <label className="block text-small">
