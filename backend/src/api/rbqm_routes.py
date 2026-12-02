@@ -141,6 +141,14 @@ def comparison():
     return envelope(get_store().comparison())
 
 
+@router.get("/api/rbqm/reviews/{subject_id}")
+def review_pack(subject_id: str):
+    try:
+        return envelope(get_store().review_pack(subject_id))
+    except RbqmError as error:
+        return _fail(error)
+
+
 @router.get("/api/rbqm/study-candidates")
 def study_candidates():
     return envelope(get_store().study_candidate_view())

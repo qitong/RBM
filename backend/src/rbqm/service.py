@@ -178,6 +178,10 @@ class Store:
             self._state["seenObservations"],
         )
         if created:
+            stamp = self.clock()
+            for item in self._state["studyCandidates"]:
+                if item["id"] in created and not item.get("generatedAt"):
+                    item["generatedAt"] = stamp
             self._append_event(
                 event_type="CANDIDATE_RECORDED",
                 actor_role="central_monitor",
@@ -192,6 +196,31 @@ class Store:
         view = self.study_candidate_view()
         view["createdCandidateIds"] = created
         return view
+
+    def review_pack(self, subject_id: str) -> dict[str, Any]:
+        from src.rbqm.review_pack import build_review
+
+        risks = self._state["risks"]
+        candidates = self._state["studyCandidates"]
+        versions = self._state["versions"]
+        risk = next((item for item in risks if item["id"] == subject_id), None)
+        if risk is not None:
+            return build_review(risk, versions, candidate=None, risks=risks, subject_kind="risk")
+        candidate = next((item for item in candidates if item["id"] == subject_id), None)
+        if candidate is not None:
+            return build_review(candidate, versions, candidate=candidate, risks=risks, subject_kind="candidate")
+        matched = [item for item in risks if item.get("candidateId") == subject_id]
+        if len(matched) == 1:
+            return build_review(matched[0], versions, candidate=None, risks=risks, subject_kind="risk")
+        if len(matched) > 1:
+            return build_review(
+                {"id": subject_id, "studyId": None},
+                [],
+                candidate=None,
+                risks=risks,
+                subject_kind="risk",
+            )
+        raise RbqmError(404, "REVIEW_NOT_FOUND", "没有这条合成风险或待确认候选。")
 
     def confirm_study_candidate(self, candidate_id: str, operator: str) -> dict[str, Any]:
         if not _text(operator):

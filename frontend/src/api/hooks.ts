@@ -518,6 +518,7 @@ export interface RbqmRisk {
   effectivenessNote: string | null
   taskId: string | null
   capaId: string | null
+  candidateId?: string
   boundThreshold?: BoundThreshold
 }
 
@@ -611,5 +612,68 @@ export function postThresholdVersion(body: Record<string, unknown>) {
   return apiSendStrict('/api/rbqm/thresholds', {
     method: 'POST',
     body: JSON.stringify(body),
+  })
+}
+
+export interface StudyCandidateRow {
+  id: string
+  status: string
+  studyId: string
+  siteId: string
+  metric: string
+  exceedanceCount: number
+  generatedAt?: string
+}
+
+export interface StudyCandidateView {
+  pending: StudyCandidateRow[]
+  studyLevel: StudyCandidateRow[]
+  studyQtlIds: string[]
+}
+
+export interface ReviewRecord {
+  subjectId: string
+  subjectKind: 'risk' | 'candidate'
+  studyId: string | null
+  candidateId: string | null
+  readOnly: boolean
+  traceable: boolean
+  label?: string
+  configVersion?: string
+  unit?: string
+  warningThreshold?: number
+  actionThreshold?: number
+  thresholdId?: string
+  exceedanceCount: number | null
+  candidateStatus: string
+  humanDecision: string
+  generatedAt: string | null
+  studyQtlIds: string[]
+}
+
+export function useStudyCandidates() {
+  return useQuery({
+    queryKey: ['rbqm-study-candidates'],
+    queryFn: async () => {
+      const body = unwrapContract<StudyCandidateView>(await apiGetStrict<unknown>('/api/rbqm/study-candidates'))
+      if (!body || !Array.isArray(body.pending) || !Array.isArray(body.studyQtlIds)) {
+        throw new Error('study candidate contract mismatch')
+      }
+      return body
+    },
+  })
+}
+
+export function useReviewPack(subjectId: string | null) {
+  return useQuery({
+    queryKey: ['rbqm-review', subjectId],
+    enabled: Boolean(subjectId),
+    queryFn: async () => {
+      const body = unwrapContract<ReviewRecord>(await apiGetStrict<unknown>(`/api/rbqm/reviews/${subjectId}`))
+      if (!body || typeof body.traceable !== 'boolean' || typeof body.humanDecision !== 'string') {
+        throw new Error('review pack contract mismatch')
+      }
+      return body
+    },
   })
 }
