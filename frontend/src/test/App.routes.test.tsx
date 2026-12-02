@@ -54,4 +54,10 @@ describe('App routes', () => {
     renderAt('/capa')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('CAPA \u6548\u7387\u5206\u6790')
   })
+
+  it('renders the review pack at /review', () => {
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
+    renderAt('/review')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('监查复盘')
+  })
 })
