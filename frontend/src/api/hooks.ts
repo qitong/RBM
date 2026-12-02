@@ -519,6 +519,8 @@ export interface RbqmRisk {
   taskId: string | null
   capaId: string | null
   candidateId?: string
+  exceedanceCount?: number
+  generatedAt?: string
   boundThreshold?: BoundThreshold
 }
 

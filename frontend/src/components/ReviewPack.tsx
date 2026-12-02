@@ -2,6 +2,10 @@ import { useState } from 'react'
 import { useRbqmRisks, useReviewPack, useStudyCandidates, type ReviewRecord } from '../api/hooks'
 import SyntheticNote from '../rbqm/SyntheticNote'
 
+function canOpenRisk(risk: { exceedanceCount?: number; generatedAt?: string }): boolean {
+  return typeof risk.exceedanceCount === 'number' && typeof risk.generatedAt === 'string' && risk.generatedAt.length > 0
+}
+
 function ReviewBody({ review }: { review: ReviewRecord }) {
   const warning = review.warningThreshold
   const action = review.actionThreshold
@@ -13,6 +17,9 @@ function ReviewBody({ review }: { review: ReviewRecord }) {
     && typeof warning === 'number'
     && typeof action === 'number'
   const qtlCount = Array.isArray(review.studyQtlIds) ? review.studyQtlIds.length : 0
+  if (typeof review.exceedanceCount !== 'number' || !review.generatedAt) {
+    return <p className="text-red-600">这条记录没有记下越界次数和生成时间，未打开复盘。</p>
+  }
   return (
     <article
       data-review-pack={review.subjectId}
@@ -34,10 +41,10 @@ function ReviewBody({ review }: { review: ReviewRecord }) {
           ? `阈值版本 ${review.configVersion} · 单位 ${review.unit} · 预警界限 ${warning} · 行动界限 ${action}`
           : '无法溯源'}
       </p>
-      <p className="text-small mb-2">越界次数 {review.exceedanceCount == null ? '未记录' : review.exceedanceCount}</p>
+      <p className="text-small mb-2">越界次数 {review.exceedanceCount}</p>
       <p className="text-small mb-2">候选状态 {review.candidateStatus}</p>
       <p className="text-small mb-2">人的决定 {review.humanDecision}</p>
-      <p className="text-small mb-2">生成时间 {review.generatedAt ?? '未记录'}</p>
+      <p className="text-small mb-2">生成时间 {review.generatedAt}</p>
       <p className="text-small">研究级 QTL 条数 {qtlCount}</p>
     </article>
   )
@@ -69,15 +76,23 @@ export default function ReviewPack() {
       <div className="grid-cards grid-cols-1 xl:grid-cols-2">
         <section className="card">
           <h3 className="text-h3 mb-4">合成风险</h3>
-          {rows.map((risk) => (
-            <article key={risk.id} data-review-subject={risk.id} className="card-minimal mb-4">
-              <p className="text-small mb-2">{risk.studyId} · {risk.candidateId ?? risk.id}</p>
-              <p className="text-small mb-3">{risk.title}</p>
-              <button type="button" className="btn-primary" onClick={() => setOpenId(risk.candidateId ?? risk.id)}>
-                打开复盘 {risk.candidateId ?? risk.id}
-              </button>
-            </article>
-          ))}
+          {rows.map((risk) => {
+            const openable = canOpenRisk(risk)
+            const label = risk.candidateId ?? risk.id
+            return (
+              <article key={risk.id} data-review-subject={risk.id} data-openable={openable ? 'true' : 'false'} className="card-minimal mb-4">
+                <p className="text-small mb-2">{risk.studyId} · {label}</p>
+                <p className="text-small mb-3">{risk.title}</p>
+                {openable ? (
+                  <button type="button" className="btn-primary" onClick={() => setOpenId(label)}>
+                    打开复盘 {label}
+                  </button>
+                ) : (
+                  <p className="text-small">没有记下越界次数和生成时间，不能打开复盘。</p>
+                )}
+              </article>
+            )
+          })}
         </section>
         <section className="card">
           <h3 className="text-h3 mb-4">待确认候选</h3>

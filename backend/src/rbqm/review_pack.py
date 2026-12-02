@@ -22,6 +22,12 @@ def _count(value: object) -> int | None:
     return value
 
 
+def has_reading(record: dict[str, Any], candidate: dict[str, Any] | None, subject_kind: str) -> bool:
+    """A review can open only when this record already stored both fields."""
+    source = candidate if subject_kind == "candidate" and candidate is not None else record
+    return _count(source.get("exceedanceCount")) is not None and isinstance(source.get("generatedAt"), str) and bool(source.get("generatedAt"))
+
+
 def _binding_subject(record: dict[str, Any]) -> dict[str, Any]:
     scope = record.get("scope")
     if scope == "study_candidate":
@@ -91,7 +97,11 @@ def build_review(
         "candidateStatus": _status_label(candidate if subject_kind == "candidate" else None),
         "humanDecision": _decision(candidate if subject_kind == "candidate" else None),
         "generatedAt": _generated_at(record, candidate if subject_kind == "candidate" else None),
-        "studyQtlIds": [item["id"] for item in risks if item.get("scope") == "study_qtl"],
+        "studyQtlIds": [
+            item["id"]
+            for item in risks
+            if item.get("scope") == "study_qtl" and item.get("studyId") == record.get("studyId")
+        ],
     }
     study_id = record.get("studyId")
     if not isinstance(study_id, str) or not study_id.startswith("SYN-"):

@@ -84,7 +84,7 @@ describe('ReviewPack', () => {
       candidateStatus: '未确认',
       humanDecision: '未确认',
       generatedAt: '2026-11-18T03:00:00Z',
-      studyQtlIds: ['RSK-QTL-001'],
+      studyQtlIds: [],
     }
     vi.mocked(fetch).mockImplementation((input) => {
       const url = String(input)
@@ -108,6 +108,8 @@ describe('ReviewPack', () => {
             metric: 'overdue_consent_rate',
             unit: '百分比',
             configVersion: 'v-mist-1',
+            exceedanceCount: 1,
+            generatedAt: '2026-11-18T03:00:00Z',
           }),
         ]))
       }
@@ -129,7 +131,13 @@ describe('ReviewPack', () => {
     expect(pack).toHaveAttribute('data-human-decision', '未确认')
     expect(pack).toHaveTextContent('阈值版本 v-mist-1 · 单位 百分比 · 预警界限 4 · 行动界限 9')
     expect(pack).toHaveTextContent('人的决定 未确认')
+    expect(pack).toHaveAttribute('data-qtl-count', '0')
+    expect(pack).toHaveTextContent('研究级 QTL 条数 0')
+    expect(pack).toHaveTextContent('越界次数 1')
+    expect(pack).toHaveTextContent('生成时间 2026-11-18T03:00:00Z')
     expect(pack).not.toHaveTextContent('已升级')
+    expect(pack).not.toHaveTextContent('未记录')
+    expect(pack).not.toHaveTextContent('RSK-QTL-001')
     expect(pack).not.toHaveTextContent('1.5')
     expect(pack).not.toHaveTextContent('12')
     expect(pack).not.toHaveTextContent('v-mist-2')
@@ -146,10 +154,10 @@ describe('ReviewPack', () => {
       readOnly: true,
       traceable: false,
       label: '无法溯源',
-      exceedanceCount: null,
+      exceedanceCount: 1,
       candidateStatus: '未确认',
       humanDecision: '未确认',
-      generatedAt: null,
+      generatedAt: '2026-11-03T00:00:00Z',
       studyQtlIds: ['RSK-QTL-001'],
     }
     vi.mocked(fetch).mockImplementation((input) => {
@@ -160,8 +168,18 @@ describe('ReviewPack', () => {
       }
       if (url.includes('/api/rbqm/risks')) {
         return jsonResponse(envelope([
-          risk('RSK-KRI-MISSING', { configVersion: 'v0', title: '版本缺失的合成信号' }),
-          risk('RSK-KRI-WRONG-STUDY', { studyId: 'SYN-STUDY-002', title: '研究号不符的合成信号' }),
+          risk('RSK-KRI-MISSING', {
+            configVersion: 'v0',
+            title: '版本缺失的合成信号',
+            exceedanceCount: 1,
+            generatedAt: '2026-11-03T00:00:00Z',
+          }),
+          risk('RSK-KRI-WRONG-STUDY', {
+            studyId: 'SYN-STUDY-002',
+            title: '研究号不符的合成信号',
+            exceedanceCount: 1,
+            generatedAt: '2026-11-04T00:00:00Z',
+          }),
         ]))
       }
       return jsonResponse({
@@ -183,9 +201,48 @@ describe('ReviewPack', () => {
       expect(pack).not.toHaveAttribute('data-action')
       expect(pack).not.toHaveAttribute('data-unit')
       expect(pack).not.toHaveTextContent('预警界限')
+      expect(pack).toHaveAttribute('data-exceedance-count', '1')
+      expect(pack).toHaveAttribute('data-generated-at', '2026-11-03T00:00:00Z')
+      expect(pack).toHaveTextContent('越界次数 1')
+      expect(pack).toHaveTextContent('生成时间 2026-11-03T00:00:00Z')
+      expect(pack).not.toHaveTextContent('未记录')
       expect(pack.textContent).not.toContain('8')
       expect(pack.textContent).not.toContain('9')
     }
+  })
+
+  it('does not open a synthetic risk that has no recorded count or generation time', async () => {
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/api/rbqm/reviews/')) {
+        return Promise.resolve(new Response(JSON.stringify({ code: 'REVIEW_NOT_OPENABLE' }), { status: 422 }))
+      }
+      if (url.includes('/api/rbqm/study-candidates')) {
+        return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: ['RSK-QTL-001'] }))
+      }
+      if (url.includes('/api/rbqm/risks')) {
+        return jsonResponse(envelope([
+          risk('RSK-KRI-101', { title: '知情同意签署合规性' }),
+          risk('RSK-KRI-01', {
+            studyId: 'SYN-FICTION-MIST-001',
+            candidateId: 'KRI-01',
+            title: '逾期签署比例',
+            exceedanceCount: 1,
+            generatedAt: '2026-11-18T03:00:00Z',
+          }),
+        ]))
+      }
+      return jsonResponse(envelope(null))
+    })
+
+    render(<Harness><ReviewPack /></Harness>)
+    const blocked = await screen.findByText('知情同意签署合规性')
+    const card = blocked.closest('article') as HTMLElement
+    expect(card).toHaveAttribute('data-openable', 'false')
+    expect(card).toHaveTextContent('没有记下越界次数和生成时间，不能打开复盘。')
+    expect(screen.queryByRole('button', { name: '打开复盘 RSK-KRI-101' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开复盘 KRI-01' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('未记录')
   })
 
   it('shows one pending candidate with count 2 and does not say it is confirmed', async () => {

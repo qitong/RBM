@@ -96,7 +96,8 @@ def test_positive_review_copies_the_bound_historical_version_not_the_other_store
         assert review["candidateStatus"] == "未确认"
         assert review["exceedanceCount"] == 1
         assert review["generatedAt"] == "2026-11-18T03:00:00Z"
-        assert review["studyQtlIds"] == ["RSK-QTL-001"]
+        assert "RSK-QTL-001" in _qtl_ids()
+        assert review["studyQtlIds"] == []
         text = json.dumps(review, ensure_ascii=False)
         assert "已升级" not in text
         assert review["warningThreshold"] != current["warningThreshold"]
@@ -123,6 +124,14 @@ def test_missing_version_or_wrong_study_is_untraceable_and_does_not_borrow_curre
         assert "8.0" not in text
         assert "9.0" not in text
         assert "百分比" not in text
+        listed = client.get(f"/api/rbqm/risks/{subject_id}").json()["data"]["risk"]
+        assert review["exceedanceCount"] == listed["exceedanceCount"] == 1
+        assert review["generatedAt"] == listed["generatedAt"]
+        assert review["generatedAt"]
+        if subject_id == "RSK-KRI-MISSING":
+            assert review["studyQtlIds"] == ["RSK-QTL-001"]
+        else:
+            assert review["studyQtlIds"] == []
 
 
 def test_module_does_not_copy_limits_kept_on_the_record_itself():
@@ -144,13 +153,17 @@ def test_module_does_not_copy_limits_kept_on_the_record_itself():
         record,
         [],
         candidate=record,
-        risks=[{"id": "RSK-QTL-001", "scope": "study_qtl"}],
+        risks=[
+            {"id": "RSK-QTL-001", "scope": "study_qtl", "studyId": STUDY_ID},
+            {"id": "RSK-QTL-OTHER", "scope": "study_qtl", "studyId": "SYN-OTHER"},
+        ],
         subject_kind="candidate",
     )
     assert review["label"] == "无法溯源"
     assert review["exceedanceCount"] == 2
     assert review["candidateStatus"] == "待确认"
     assert review["humanDecision"] == "未确认"
+    assert review["studyQtlIds"] == ["RSK-QTL-001"]
     assert "warningThreshold" not in review
     assert "actionThreshold" not in review
     assert "unit" not in review
@@ -229,3 +242,14 @@ def test_two_crossings_review_as_one_unconfirmed_candidate_and_do_not_add_a_qtl(
     assert _qtl_ids() == before
     assert "1.25" not in json.dumps(again)
     assert "4.5" not in json.dumps(again)
+
+
+def test_risk_without_recorded_count_and_time_does_not_open():
+    response = client.get("/api/rbqm/reviews/RSK-KRI-101")
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "REVIEW_NOT_OPENABLE"
+    text = json.dumps(body, ensure_ascii=False)
+    assert "未记录" not in text
+    assert "warningThreshold" not in body
+    assert "actionThreshold" not in body

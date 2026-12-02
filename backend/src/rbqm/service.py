@@ -198,28 +198,32 @@ class Store:
         return view
 
     def review_pack(self, subject_id: str) -> dict[str, Any]:
-        from src.rbqm.review_pack import build_review
+        from src.rbqm.review_pack import build_review, has_reading
 
         risks = self._state["risks"]
         candidates = self._state["studyCandidates"]
         versions = self._state["versions"]
+
+        def _open(record: dict[str, Any], candidate: dict[str, Any] | None, subject_kind: str) -> dict[str, Any]:
+            if not has_reading(record, candidate, subject_kind):
+                raise RbqmError(
+                    422,
+                    "REVIEW_NOT_OPENABLE",
+                    "这条记录没有记下越界次数和生成时间，未打开复盘。",
+                )
+            return build_review(record, versions, candidate=candidate, risks=risks, subject_kind=subject_kind)
+
         risk = next((item for item in risks if item["id"] == subject_id), None)
         if risk is not None:
-            return build_review(risk, versions, candidate=None, risks=risks, subject_kind="risk")
+            return _open(risk, None, "risk")
         candidate = next((item for item in candidates if item["id"] == subject_id), None)
         if candidate is not None:
-            return build_review(candidate, versions, candidate=candidate, risks=risks, subject_kind="candidate")
+            return _open(candidate, candidate, "candidate")
         matched = [item for item in risks if item.get("candidateId") == subject_id]
         if len(matched) == 1:
-            return build_review(matched[0], versions, candidate=None, risks=risks, subject_kind="risk")
+            return _open(matched[0], None, "risk")
         if len(matched) > 1:
-            return build_review(
-                {"id": subject_id, "studyId": None},
-                [],
-                candidate=None,
-                risks=risks,
-                subject_kind="risk",
-            )
+            return _open({"id": subject_id, "studyId": None}, None, "risk")
         raise RbqmError(404, "REVIEW_NOT_FOUND", "没有这条合成风险或待确认候选。")
 
     def confirm_study_candidate(self, candidate_id: str, operator: str) -> dict[str, Any]:
