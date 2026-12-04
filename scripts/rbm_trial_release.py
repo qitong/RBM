@@ -224,7 +224,7 @@ def default_process_identity(pid: int) -> dict | None:
     return {
         "executable": executable,
         "command": command,
-        "listens": _process_listen_sockets(pid),
+        "sockets": _process_tcp_sockets(pid),
     }
 
 
@@ -388,25 +388,56 @@ def _decode_proc_local(local: str) -> tuple[str, int] | None:
     return address, port
 
 
-def _listen_sockets_in_table(text: str, inodes: set[str]) -> set[tuple[str, int]]:
-    """LISTEN sockets in one tcp table whose inode this pid holds."""
-    found: set[tuple[str, int]] = set()
+_TCP_STATES = {
+    "01": "ESTABLISHED",
+    "02": "SYN_SENT",
+    "03": "SYN_RECV",
+    "04": "FIN_WAIT1",
+    "05": "FIN_WAIT2",
+    "06": "TIME_WAIT",
+    "07": "CLOSE",
+    "08": "CLOSE_WAIT",
+    "09": "LAST_ACK",
+    "0A": "LISTEN",
+    "0B": "CLOSING",
+}
+
+
+def _tcp_socket_records(text: str, inodes: set[str]) -> list[dict[str, object]]:
+    """Local address, port, and TCP state for sockets this pid holds.
+
+    LISTEN is state 0A. A connected socket on the same port is not a listener.
+    Nothing is signalled.
+    """
+    found: list[dict[str, object]] = []
     for line in text.splitlines():
         fields = line.split()
         if len(fields) < 10 or not fields[0].endswith(":"):
             continue
-        if fields[3].upper() != "0A" or fields[9] not in inodes:
+        if fields[9] not in inodes:
             continue
         decoded = _decode_proc_local(fields[1])
-        if decoded is not None:
-            found.add(decoded)
+        if decoded is None:
+            continue
+        state = _TCP_STATES.get(fields[3].upper(), fields[3].upper())
+        address, port = decoded
+        found.append({"ip": address, "port": port, "state": state})
     return found
 
 
-def _process_listen_sockets(pid: int) -> list[list[object]]:
-    """Addresses this pid is listening on. Unreadable proc yields nothing.
+def _listen_sockets_in_table(text: str, inodes: set[str]) -> set[tuple[str, int]]:
+    """LISTEN sockets in one tcp table whose inode this pid holds."""
+    return {
+        (record["ip"], record["port"])
+        for record in _tcp_socket_records(text, inodes)
+        if record["state"] == "LISTEN"
+    }
 
-    Only sockets in TCP_LISTEN count. Nothing is signalled.
+
+def _process_tcp_sockets(pid: int) -> list[dict[str, object]]:
+    """Sockets this pid holds, including ones that are not listening.
+
+    Unreadable proc yields nothing. Nothing is signalled.
     """
     inodes: set[str] = set()
     try:
@@ -422,40 +453,43 @@ def _process_listen_sockets(pid: int) -> list[list[object]]:
             inode = target[len("socket:["):-1]
             if inode.isdigit() and int(inode) > 0:
                 inodes.add(inode)
-    found: set[tuple[str, int]] = set()
+    found: list[dict[str, object]] = []
     if inodes:
         for table in (f"/proc/{pid}/net/tcp", f"/proc/{pid}/net/tcp6"):
             try:
                 text = Path(table).read_text(encoding="ascii", errors="replace")
             except OSError:
                 continue
-            found.update(_listen_sockets_in_table(text, inodes))
-    return [[address, port] for address, port in sorted(found)]
+            found.extend(_tcp_socket_records(text, inodes))
+    return found
 
 
-def _listen_bindings(raw) -> set[tuple[str, int]] | None:
+def _socket_records(raw) -> list[dict[str, object]] | None:
+    """Normalize read-only socket rows. A bare address list is not a socket."""
     if not isinstance(raw, (list, tuple)):
         return None
-    found: set[tuple[str, int]] = set()
+    found: list[dict[str, object]] = []
     for item in raw:
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
+        if not isinstance(item, dict):
             return None
-        host, port = item
-        address = _normalize_ip(host)
+        address = _normalize_ip(item.get("ip"))
+        port = item.get("port")
+        state = item.get("state")
         if address is None or isinstance(port, bool) or not isinstance(port, int):
             return None
-        if not 1 <= port <= 65535:
+        if not 1 <= port <= 65535 or not isinstance(state, str) or state.strip() == "":
             return None
-        found.add((address, port))
+        found.append({"ip": address, "port": port, "state": state.strip().upper()})
     return found
 
 
 def _proxy_target(pid: int, read_process) -> dict | None:
     """Forwarding endpoint of one host proxy pid. Nothing is signalled.
 
-    The installed executable, the command's container address, and a
-    listening socket on the command's host address all have to describe the
-    same proxy. Any one of them alone is not enough.
+    The installed executable, the command's container address, and a socket
+    whose local address is in LISTEN all have to describe the same proxy.
+    Matching -host-ip to PortBindings is not that socket. A connected socket
+    on the same port is not listening. An unreadable pid or socket is not a proxy.
     """
     try:
         info = read_process(pid)
@@ -464,14 +498,19 @@ def _proxy_target(pid: int, read_process) -> dict | None:
     if not isinstance(info, dict) or not _trusted_proxy_executable(info.get("executable")):
         return None
     parsed = _parse_proxy_command(info.get("command"))
-    if parsed is None:
+    sockets = _socket_records(info.get("sockets"))
+    if parsed is None or sockets is None:
         return None
-    listens = _listen_bindings(info.get("listens"))
     host_ip = _normalize_ip(parsed["host_ip"])
     container_ip = _normalize_ip(parsed["container_ip"])
-    if listens is None or host_ip is None or container_ip is None:
+    if host_ip is None or container_ip is None:
         return None
-    if (host_ip, parsed["host_port"]) not in listens:
+    listening = {
+        (item["ip"], item["port"])
+        for item in sockets
+        if item["state"] == "LISTEN"
+    }
+    if (host_ip, parsed["host_port"]) not in listening:
         return None
     parsed["host_ip"] = host_ip
     parsed["container_ip"] = container_ip

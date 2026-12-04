@@ -2215,7 +2215,8 @@ def test_two_real_docker_proxies_keep_the_flash_baseline(tmp_path, monkeypatch):
                 f"{executable} -proto tcp -host-ip {host_ip} -host-port 8600 "
                 "-container-ip 172.17.0.8 -container-port 8600 -use-listen-fd"
             ),
-            "listens": [(host_ip, 8600)],
+            "listens": [("127.0.0.1", 9)],
+            "sockets": [{"ip": host_ip, "port": 8600, "state": "LISTEN"}],
         }
 
     def listeners(port: int):
@@ -2563,6 +2564,67 @@ def test_proxy_command_without_its_listen_socket_stops_install_and_rollback(tmp_
         monkeypatch,
         _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8"),
     )
+
+
+def _proxy_with_sockets(sockets_for):
+    base = _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8")
+
+    def read_process(pid: int):
+        info = base(pid)
+        if not isinstance(info, dict):
+            return None
+        host_ip = "0.0.0.0" if pid == 4100 else "::"
+        info["listens"] = [(host_ip, 8600)]
+        info["sockets"] = sockets_for(pid, host_ip)
+        return info
+
+    return read_process
+
+
+def test_swapped_listen_socket_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("f1" * 32, running=True))
+
+    def sockets_for(_pid: int, host_ip: str):
+        other = "::" if host_ip == "0.0.0.0" else "0.0.0.0"
+        return [{"ip": other, "port": 8600, "state": "LISTEN"}]
+
+    _assert_gate_stops(tmp_path, monkeypatch, _proxy_with_sockets(sockets_for))
+
+
+def test_non_listen_socket_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("a2" * 32, running=True))
+
+    def sockets_for(_pid: int, host_ip: str):
+        return [{"ip": host_ip, "port": 8600, "state": "ESTABLISHED"}]
+
+    _assert_gate_stops(tmp_path, monkeypatch, _proxy_with_sockets(sockets_for))
+
+
+def test_unreadable_proxy_pid_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("f2" * 32, running=True))
+
+    def read_process(_pid: int):
+        raise OSError(errno.EACCES, "Permission denied")
+
+    _assert_gate_stops(tmp_path, monkeypatch, read_process)
+
+
+def test_missing_proxy_identity_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("a3" * 32, running=True))
+    _assert_gate_stops(tmp_path, monkeypatch, lambda _pid: None)
+
+
+def test_empty_listen_sockets_stop_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("b3" * 32, running=True))
+
+    def read_process(pid: int):
+        info = _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8")(pid)
+        if not isinstance(info, dict):
+            return None
+        info["listens"] = []
+        return info
+
+    _assert_gate_stops(tmp_path, monkeypatch, read_process)
 
 
 def test_listen_socket_that_disagrees_with_the_proxy_stops_install_and_rollback(tmp_path, monkeypatch):
