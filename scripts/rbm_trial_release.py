@@ -388,18 +388,21 @@ def _worktree_matches_head(dest: Path, runner) -> bool:
 
 
 def start_script_matches(dest: Path) -> bool:
-    """True when the generated launcher is the expected script and is executable."""
+    """True when the launcher text matches and this user can execute it.
+
+    Permission is the access check for the user running install, not any
+    execute bit on the mode. Mode 0401 is not executable by the owner.
+    """
     path = start_script_path(dest)
     if not path.is_file() or path.is_symlink():
         return False
     try:
-        mode = path.stat().st_mode
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return False
-    if mode & 0o111 == 0:
+    if text != START_SCRIPT:
         return False
-    return text == START_SCRIPT
+    return os.access(path, os.X_OK)
 
 
 def checked_out_release(dest: Path, sha: str, runner) -> bool:

@@ -324,6 +324,23 @@ def test_install_refuses_a_launcher_that_is_not_executable(tmp_path):
     assert script.read_text(encoding="utf-8") == release.START_SCRIPT
 
 
+def test_install_refuses_a_launcher_the_owner_cannot_execute(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    script.chmod(0o401)
+    assert not os.access(script, os.X_OK)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.classify_dest(dest, second)
+    assert script.stat().st_mode & 0o777 == 0o401
+    assert script.read_text(encoding="utf-8") == release.START_SCRIPT
+    assert release.read_marker(dest)["sha"] == second
+
+
 def test_install_accepts_the_same_checkout_again(tmp_path):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)
