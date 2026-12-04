@@ -1,5 +1,6 @@
 import errno
 import importlib.util
+import json
 import os
 import socket
 import subprocess
@@ -740,6 +741,18 @@ def _gigatime_describe(pid, sudo):
     return {"command": "gigatime-server", "executable": "/opt/gigatime/bin/gigatime-server"}
 
 
+def _flash_container(pids: set[int]):
+    def read():
+        return {
+            "id": "a" * 64,
+            "name": "gigatime-flash",
+            "image": "gigatime-flash:local",
+            "ports": [("0.0.0.0", 8600), ("::", 8600)],
+            "pids": set(pids),
+        }
+    return read
+
+
 def test_install_keeps_a_stable_gigatime_listener_on_8600(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)
@@ -765,6 +778,7 @@ def test_install_keeps_a_stable_gigatime_listener_on_8600(tmp_path, monkeypatch)
         describe=_gigatime_describe,
         health=health,
         sudo_ok=lambda: False,
+        container=_flash_container({4242}),
     )
     assert health_calls == ["healthz", "healthz"]
     head = subprocess.check_output(
@@ -827,7 +841,7 @@ def test_sudo_cannot_turn_an_unknown_8600_process_into_gigatime(tmp_path, monkey
             return None
         return {"command": "nginx: master", "executable": "/usr/sbin/nginx"}
 
-    with pytest.raises(release.ReleaseError, match="not the existing GigaTIME") as raised:
+    with pytest.raises(release.ReleaseError, match="cannot identify the process on 8600") as raised:
         release.install_release(
             "https://example.invalid/RBM.git",
             SHA_A,
@@ -839,7 +853,7 @@ def test_sudo_cannot_turn_an_unknown_8600_process_into_gigatime(tmp_path, monkey
             health=lambda: (200, "ok"),
             sudo_ok=lambda: True,
         )
-    assert sudo_reads == [False, True]
+    assert sudo_reads == []
     assert "confirmed" not in str(raised.value)
     assert calls == []
 
@@ -868,7 +882,7 @@ def test_sudo_still_unreadable_8600_is_not_confirmed_gigatime(tmp_path, monkeypa
             describe=describe,
             sudo_ok=lambda: True,
         )
-    assert seen == [False, True]
+    assert seen == []
     assert "existing GigaTIME" not in str(raised.value)
 
 
@@ -893,6 +907,7 @@ def test_install_fails_when_8600_healthz_changes(tmp_path, monkeypatch):
             describe=_gigatime_describe,
             health=lambda: next(bodies),
             sudo_ok=lambda: False,
+            container=_flash_container({4242}),
         )
 
 
@@ -1100,6 +1115,7 @@ def test_rollback_keeps_the_8600_listener_fingerprint_and_healthz(tmp_path):
         health=health,
         sudo_ok=lambda: False,
         identify=lambda _pid, _dest: False,
+        container=_flash_container({4242}),
     )
     assert 4242 not in signaled
     assert 77 not in signaled
@@ -1132,7 +1148,7 @@ def test_rollback_does_not_signal_a_foreign_8600_or_start_8602(tmp_path, monkeyp
             return None
         return {"command": "nginx", "executable": "/usr/sbin/nginx"}
 
-    with pytest.raises(release.ReleaseError, match="not the existing GigaTIME"):
+    with pytest.raises(release.ReleaseError, match="cannot identify the process on 8600"):
         release.rollback_release(
             dest,
             first,
@@ -1206,7 +1222,7 @@ def test_log_path_and_nginx_are_not_a_confirmed_listener(tmp_path, monkeypatch):
         assert sudo is False
         return {"command": "tail -f /var/log/gigatime.log", "executable": "/usr/sbin/nginx"}
 
-    with pytest.raises(release.ReleaseError, match="not the existing GigaTIME"):
+    with pytest.raises(release.ReleaseError, match="cannot identify the process on 8600"):
         release.install_release(
             "https://example.invalid/RBM.git",
             SHA_A,
@@ -1254,6 +1270,7 @@ def test_healthz_500_is_not_healthy(tmp_path, monkeypatch):
             describe=_gigatime_describe,
             health=lambda: (500, "down"),
             sudo_ok=lambda: False,
+            container=_flash_container({50}),
         )
 
 
@@ -1329,6 +1346,7 @@ def test_proven_free_8611_keeps_a_stable_listener(tmp_path, monkeypatch):
         describe=_gigatime_describe,
         health=lambda: (200, "ok"),
         sudo_ok=lambda: False,
+        container=_flash_container({50}),
     )
     signaled = []
     release.rollback_release(
@@ -1339,6 +1357,7 @@ def test_proven_free_8611_keeps_a_stable_listener(tmp_path, monkeypatch):
         describe=_gigatime_describe,
         health=lambda: (200, "ok"),
         sudo_ok=lambda: False,
+        container=_flash_container({50}),
         kill=lambda pid, _sig: signaled.append(pid),
         spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
         identify=lambda _pid, _dest: False,
@@ -1541,6 +1560,12 @@ def test_confirmed_docker_proxy_with_stable_healthz_can_stay(tmp_path, monkeypat
         return (200, "ok")
 
     dest = tmp_path / "trial"
+    container = _flash_container({4100, 4101})
+    before = release.live_snapshot(listeners, describe, read_health, lambda: False, container)
+    assert before["containerId"] == "a" * 64
+    assert ("0.0.0.0", 8600) in before["ports"]
+    assert before["healthz"] == [200, "ok"]
+    assert before["pids"] == (4100, 4101)
     release.install_release(
         str(origin),
         second,
@@ -1550,7 +1575,12 @@ def test_confirmed_docker_proxy_with_stable_healthz_can_stay(tmp_path, monkeypat
         describe=describe,
         health=read_health,
         sudo_ok=lambda: False,
+        container=container,
     )
+    after = release.live_snapshot(listeners, describe, read_health, lambda: False, container)
+    assert after["containerId"] == before["containerId"]
+    assert after["ports"] == before["ports"]
+    assert after["healthz"] == before["healthz"]
     signaled = []
     release.rollback_release(
         dest,
@@ -1560,6 +1590,7 @@ def test_confirmed_docker_proxy_with_stable_healthz_can_stay(tmp_path, monkeypat
         describe=describe,
         health=read_health,
         sudo_ok=lambda: False,
+        container=_flash_container({4100, 4101}),
         kill=lambda pid, _sig: signaled.append(pid),
         spawn=lambda destination, port: signaled.append(("spawn", port)),
         identify=lambda _pid, _dest: False,
@@ -1753,5 +1784,184 @@ def test_two_docker_proxies_need_a_stable_healthz(tmp_path, monkeypatch):
             describe=_docker_proxy_describe,
             health=lambda: (500, "down"),
             sudo_ok=lambda: False,
+            container=_flash_container({4100, 4101}),
         )
     assert calls == []
+
+
+def test_socket_creation_failure_does_not_leave_8611_free(monkeypatch, tmp_path):
+    created = {"n": 0}
+
+    class Open:
+        def setsockopt(self, level, option, value):
+            if level == socket.SOL_SOCKET and option == socket.SO_REUSEADDR and value == 0:
+                self.exclusive = True
+
+        def __init__(self):
+            self.exclusive = False
+
+        def bind(self, _address):
+            if not self.exclusive:
+                raise OSError(errno.EADDRINUSE, "Address already in use")
+
+        def close(self):
+            return None
+
+    def open_socket(family, *_args, **_kwargs):
+        if family == socket.AF_INET:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported")
+        return Open()
+
+    _quiet_socket_views(monkeypatch)
+    monkeypatch.setattr(release.socket, "socket", open_socket)
+    assert release.exclusive_bind_probe(8611) == "failed"
+    assert release.default_listeners(8611) is None
+    calls = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert calls == []
+    assert signaled == []
+
+
+def test_spoofed_paths_are_not_the_gigatime_flash_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+    spoofs = [
+        ("/tmp/docker-proxy", {4100, 4101}),
+        ("docker-proxy", {4100, 4101}),
+        ("/tmp/fake-gigatime", {4242}),
+    ]
+    for executable, pids in spoofs:
+        def listeners(port: int, held=pids):
+            if port == 8600:
+                return set(held)
+            return set()
+
+        def describe(_pid, sudo, path=executable):
+            assert sudo is False
+            return {"command": f"{path} --port 8600", "executable": path}
+
+        with pytest.raises(release.ReleaseError, match="left running"):
+            release.install_release(
+                "https://example.invalid/RBM.git",
+                SHA_A,
+                tmp_path / "empty",
+                8611,
+                listeners=listeners,
+                runner=lambda *_args, **_kwargs: calls.append("git"),
+                describe=describe,
+                health=lambda: (200, "ok"),
+                sudo_ok=lambda: False,
+                container=lambda: None,
+            )
+    assert calls == []
+
+
+def test_unknown_pid_is_not_the_gigatime_flash_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+    signaled = []
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4100, 9999}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            health=lambda: (200, "ok"),
+            container=_flash_container({4100, 4101}),
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            health=lambda: (200, "ok"),
+            container=_flash_container({4100, 4101}),
+        )
+    assert calls == []
+    assert signaled == []
+
+
+def test_gigatime_flash_baseline_comes_from_inspect_and_publish_args(monkeypatch):
+    container_id = "b" * 64
+    inspected = json.dumps([{
+        "Id": container_id,
+        "Name": "/gigatime-flash",
+        "Config": {"Image": "registry.example/gigatime-flash:local"},
+        "NetworkSettings": {
+            "IPAddress": "172.17.0.8",
+            "Ports": {
+                "8600/tcp": [
+                    {"HostIp": "0.0.0.0", "HostPort": "8600"},
+                    {"HostIp": "::", "HostPort": "8600"},
+                ]
+            },
+        },
+    }])
+    ps = "\n".join([
+        "4100 nginx -host-port 8600 -container-ip 172.17.0.8",
+        "4101 /usr/bin/docker-proxy -host-port=8600 -container-ip=172.17.0.8",
+        "77 nginx -host-port 8602 -container-ip 172.17.0.8",
+    ])
+
+    def run(argv):
+        if argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["ps", "-ax"]:
+            return subprocess.CompletedProcess(argv, 0, ps, "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+    found = release.default_gigatime_container()
+    assert found is not None
+    assert found["id"] == container_id
+    assert found["pids"] == {4100, 4101}
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4100, 4101}
+        return set()
+
+    snapshot = release.live_snapshot(
+        listeners, lambda *_args: None, lambda: (200, "ok"), lambda: False,
+        lambda: found,
+    )
+    assert snapshot["containerId"] == container_id
+    assert snapshot["ports"] == (("0.0.0.0", 8600), ("::", 8600))
+    assert snapshot["healthz"] == [200, "ok"]

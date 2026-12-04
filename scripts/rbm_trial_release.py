@@ -2,25 +2,23 @@
 """Install or roll back the synthetic trial from a fixed git SHA.
 
 The process and compose project name are rbm-synthetic-trial. Port 8600
-may be held by the existing GigaTIME process, or by docker-proxy in front
-of it when /healthz stays 200. Install and rollback read the listen
-fingerprint and /healthz before and after, and both must stay the same.
-They do not signal, restart, or change that process. Identity comes from
-the resolved executable path, not from a command line that merely mentions
-the name. A relative path, a path with '..', or a symlink that resolves
-to another program is not that identity. Both docker-proxy listeners have
-to be confirmed together. If the listener cannot be identified, including
-when sudo is unavailable, the command exits. A different process on 8600
-also exits without a signal. Port 8602 stays frozen with no listener: the
-command does not start it and does not signal it. The requested port must
-be free, including a socket that is bound but not yet listening. ss -tanp
-alone cannot show that. An empty privileged ss result counts only when
-the query also included bound inactive sockets and an exclusive bind
-probe returned free. EADDRINUSE and EACCES mean the port is held. Any
-other probe error means it was not shown to be free. The command then
-exits and does not spawn or signal any process. A non-empty directory
-that is not this release is refused. Rollback only signals this trial's
-own pid. Nothing here talks to a remote host.
+may be held by the existing gigatime-flash container. Install and rollback
+compare its container id, published port mapping, and /healthz before and
+after, and all three must stay the same. They do not signal, restart, or
+change that container. A process name or a path such as /tmp/docker-proxy
+is not that identity. An unknown pid is not that identity. If the container
+cannot be confirmed, or /healthz is not 200, the command exits and does
+not signal anything. Port 8602 stays frozen with no listener: the command
+does not start it and does not signal it. The requested port must be free,
+including a socket that is bound but not yet listening. ss -tanp alone
+cannot show that. The port is free only when every exclusive bind probe
+succeeds and the probe socket is closed immediately, and a privileged ss
+query that includes bound inactive sockets is empty. A failure while
+creating a socket, binding, setting permissions, or releasing the probe
+means the port was not shown to be free. The command then exits and does
+not spawn or signal any process. A non-empty directory that is not this
+release is refused. Rollback only signals this trial's own pid. Nothing
+here talks to a remote host.
 """
 
 from __future__ import annotations
@@ -174,80 +172,159 @@ def default_healthz() -> tuple[int, str] | None:
     return int(parts[1]), body.decode("utf-8", errors="replace")
 
 
-def _executable_text(identity: dict | None) -> str:
-    if not isinstance(identity, dict):
-        return ""
-    executable = identity.get("executable")
-    if not isinstance(executable, str):
-        return ""
-    return executable.strip()
+def _image_name(image: str) -> str:
+    without_digest = image.split("@", 1)[0]
+    basename = without_digest.rsplit("/", 1)[-1]
+    return basename.split(":", 1)[0]
 
 
-def _trusted_executable(identity: dict | None) -> Path | None:
-    """Absolute executable path, or None when the path cannot be trusted.
-
-    A relative path, a path that climbs with '..', or a symlink whose
-    resolved name is different, is not an identity. The command line is
-    not consulted.
-    """
-    text = _executable_text(identity)
-    if text == "" or "\x00" in text:
+def _port_mapping(record: dict) -> tuple[tuple[str, int], ...] | None:
+    raw = record.get("ports")
+    if not isinstance(raw, (list, tuple)):
         return None
-    raw = Path(text)
-    if not raw.is_absolute() or ".." in raw.parts:
+    mapping: list[tuple[str, int]] = []
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        host, port = item
+        if not isinstance(host, str) or isinstance(port, bool) or not isinstance(port, int):
+            return None
+        mapping.append((host, port))
+    return tuple(sorted(mapping))
+
+
+def _known_pids(record: dict) -> set[int] | None:
+    raw = record.get("pids")
+    if not isinstance(raw, (set, frozenset, list, tuple)):
+        return None
+    pids: set[int] = set()
+    for pid in raw:
+        if isinstance(pid, bool) or not isinstance(pid, int):
+            return None
+        pids.add(pid)
+    return pids
+
+
+def _confirm_flash(record, listener_pids: set[int]) -> dict | None:
+    """Container id, 8600 mapping, and the exact listener pid set.
+
+    The process name and the executable basename are not consulted.
+    """
+    if not isinstance(record, dict) or not listener_pids:
+        return None
+    container_id = record.get("id")
+    if not isinstance(container_id, str):
+        return None
+    normalized = container_id.strip().lower()
+    if len(normalized) < 12 or any(char not in "0123456789abcdef" for char in normalized):
+        return None
+    name = str(record.get("name") or "").lstrip("/")
+    image = _image_name(str(record.get("image") or ""))
+    if name != "gigatime-flash" and image != "gigatime-flash":
+        return None
+    mapping = _port_mapping(record)
+    if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
+        return None
+    known = _known_pids(record)
+    if known is None or known != set(listener_pids):
+        return None
+    return {"id": normalized, "ports": mapping, "pids": tuple(sorted(listener_pids))}
+
+
+def _publish_argument(command: str, flag: str) -> str | None:
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    for index, arg in enumerate(argv):
+        if arg == flag and index + 1 < len(argv):
+            return argv[index + 1]
+        prefix = flag + "="
+        if arg.startswith(prefix):
+            return arg[len(prefix):]
+    return None
+
+
+def _pids_for_published_container(container_ip: str) -> set[int] | None:
+    """Host pids whose command publishes this container IP on port 8600.
+
+    The binary name is ignored. The read is ps only. Nothing is signalled.
+    """
+    listed = _run_readonly(["ps", "-ax", "-o", "pid=,command="])
+    if listed is None or listed.returncode != 0:
+        return None
+    pids: set[int] = set()
+    for line in listed.stdout.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        pid_text, separator, command = text.partition(" ")
+        if separator != " " or not pid_text.isdigit() or not command:
+            continue
+        host_port = _publish_argument(command, "-host-port")
+        container = _publish_argument(command, "-container-ip")
+        if host_port == str(GIGATIME_PORT) and container == container_ip:
+            pids.add(int(pid_text))
+    return pids
+
+
+def default_gigatime_container() -> dict | None:
+    """Read gigatime-flash. docker inspect and ps only. Nothing is signalled."""
+    inspected = _run_readonly(["docker", "inspect", "gigatime-flash"])
+    if inspected is None or inspected.returncode != 0 or not inspected.stdout.strip():
         return None
     try:
-        resolved = raw.resolve()
-    except OSError:
+        payload = json.loads(inspected.stdout)
+    except json.JSONDecodeError:
         return None
-    if not resolved.is_absolute() or ".." in resolved.parts or resolved.name == "":
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
         return None
-    return resolved
+    item = payload[0]
+    container_id = item.get("Id")
+    if not isinstance(container_id, str) or container_id.strip() == "":
+        return None
+    name = str(item.get("Name") or "").lstrip("/")
+    config = item.get("Config") if isinstance(item.get("Config"), dict) else {}
+    image = str(config.get("Image") or "")
+    network = item.get("NetworkSettings") if isinstance(item.get("NetworkSettings"), dict) else {}
+    ports_raw = network.get("Ports") if isinstance(network.get("Ports"), dict) else {}
+    mapping: list[tuple[str, int]] = []
+    for key, bindings in ports_raw.items():
+        published = key.split("/", 1)[0]
+        if not published.isdigit() or not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            host_ip = binding.get("HostIp")
+            host_port = binding.get("HostPort")
+            if isinstance(host_ip, str) and isinstance(host_port, str) and host_port.isdigit():
+                mapping.append((host_ip, int(host_port)))
+    container_ip = network.get("IPAddress")
+    if not isinstance(container_ip, str) or container_ip.strip() == "":
+        return None
+    pids = _pids_for_published_container(container_ip)
+    if pids is None:
+        return None
+    return {
+        "id": container_id,
+        "name": name,
+        "image": image,
+        "ports": mapping,
+        "pids": pids,
+    }
 
 
-def _is_gigatime(identity: dict) -> bool:
-    """True only when the resolved executable itself is the GigaTIME program.
-
-    A command line that merely mentions gigatime, such as a log path, is
-    not an identity. nginx is never that program.
-    """
-    path = _trusted_executable(identity)
-    if path is None:
-        return False
-    base = path.name.lower()
-    if base == "nginx" or base.endswith(".log"):
-        return False
-    return "gigatime" in base
-
-
-def _is_docker_proxy(identity: dict) -> bool:
-    """True only when the resolved executable is docker-proxy.
-
-    The command line is not an identity, including one that contains the
-    GigaTIME name. Every listener pid has to match, not just one of them.
-    """
-    path = _trusted_executable(identity)
-    return path is not None and path.name.lower() == "docker-proxy"
-
-
-def _read_listener_identity(pid: int, describe, sudo_ok) -> dict | None:
-    identity = describe(pid, False)
-    if _trusted_executable(identity) is None and sudo_ok():
-        elevated = describe(pid, True)
-        if elevated is not None:
-            identity = elevated
-    return identity
-
-
-def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
+def live_snapshot(listeners, describe, health, sudo_ok, container) -> dict:
     """Read 8600 and 8602. Does not signal either port.
 
-    An unreadable 8600 listener is not confirmed. docker-proxy is confirmed
-    only from its executable, and every listener pid must be that program.
-    An existing listener on 8602 is left untouched and does not by itself
-    stop install. A free 8600 is recorded as free and is not required to be
-    occupied.
+    An occupied 8600 is confirmed only as the gigatime-flash container:
+    its id, the published mapping for 8600, and a 200 /healthz. Listener
+    pids must be exactly the pids tied to that container. describe is not
+    an identity. An existing listener on 8602 is left untouched and does
+    not by itself stop install. A free 8600 is recorded as free.
     """
+    del describe, sudo_ok
     frozen = listeners(FROZEN_PORT)
     if frozen is None:
         raise ReleaseError(
@@ -260,24 +337,18 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
             "cannot identify the process on 8600; existing processes were left running"
         )
     if not pids:
-        return {"port8600": "free", "port8602": held_8602}
-    identified: list[tuple[int, dict]] = []
-    for pid in sorted(pids):
-        identity = _read_listener_identity(pid, describe, sudo_ok)
-        if identity is None or _executable_text(identity) == "":
-            raise ReleaseError(
-                "cannot identify the process on 8600; existing processes were left running"
-            )
-        if _trusted_executable(identity) is None:
-            raise ReleaseError(
-                "cannot trust the executable path on 8600; existing processes were left running"
-            )
-        identified.append((pid, identity))
-    docker = all(_is_docker_proxy(identity) for _pid, identity in identified)
-    gigatime = len(identified) == 1 and _is_gigatime(identified[0][1])
-    if not docker and not gigatime:
+        return {
+            "port8600": "free",
+            "containerId": None,
+            "ports": (),
+            "pids": (),
+            "healthz": None,
+            "port8602": held_8602,
+        }
+    confirmed = _confirm_flash(container(), set(pids))
+    if confirmed is None:
         raise ReleaseError(
-            "8600 is not the existing GigaTIME process; existing processes were left running"
+            "cannot identify the process on 8600; existing processes were left running"
         )
     probed = health()
     if probed is None:
@@ -290,10 +361,10 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
             "GigaTIME /healthz is not healthy; existing processes were left running"
         )
     return {
-        "port8600": "docker-proxy" if docker else "gigatime",
-        "pids": tuple(pid for pid, _identity in identified),
-        "commands": tuple((identity.get("command") or "") for _pid, identity in identified),
-        "executables": tuple(identity.get("executable") or "" for _pid, identity in identified),
+        "port8600": "gigatime-flash",
+        "containerId": confirmed["id"],
+        "ports": confirmed["ports"],
+        "pids": confirmed["pids"],
         "healthz": [status, body],
         "port8602": held_8602,
     }
@@ -434,11 +505,6 @@ def sockets_bound_by_this_process(port: int) -> set[int]:
 
 
 _HELD_BIND_ERRNOS = frozenset({errno.EADDRINUSE, errno.EACCES})
-_SKIP_BIND_ERRNOS = frozenset({
-    errno.EADDRNOTAVAIL,
-    errno.EAFNOSUPPORT,
-    errno.EPROTONOSUPPORT,
-})
 
 
 def _bind_exclusively(sock, family: int) -> None:
@@ -466,34 +532,39 @@ def _bind_exclusively(sock, family: int) -> None:
 def exclusive_bind_probe(port: int) -> str:
     """Classify an exclusive bind of this port as free, held, or failed.
 
-    ``held`` is only EADDRINUSE or EACCES. ``failed`` is any other probe
-    error, including a socket that could not be opened. ``free`` requires
-    at least one exclusive bind to succeed and no held or failed address.
-    An address that is not configured is skipped, and a probe that could
-    not try any address is failed. Each probe socket is closed. Nothing
-    here signals another process. ``ss -tanp`` is not this answer.
+    ``free`` means every probed address accepted an exclusive bind and that
+    socket was closed before the next address. ``held`` is only EADDRINUSE
+    or EACCES. Creating a socket, setting options, binding, or closing
+    fails the probe on any other error. A skipped address is not a success.
+    Nothing here signals another process. ``ss -tanp`` is not this answer.
     """
     saw_free = False
     for family, host in _bind_addresses():
+        sock = None
+        verdict = None
         try:
-            sock = socket.socket(family, socket.SOCK_STREAM)
-        except OSError as exc:
-            if exc.errno in _SKIP_BIND_ERRNOS:
-                continue
-            return "failed"
-        try:
+            try:
+                sock = socket.socket(family, socket.SOCK_STREAM)
+            except OSError:
+                return "failed"
             try:
                 _bind_exclusively(sock, family)
                 sock.bind((host, port))
             except OSError as exc:
                 if exc.errno in _HELD_BIND_ERRNOS:
-                    return "held"
-                if exc.errno in _SKIP_BIND_ERRNOS:
-                    continue
-                return "failed"
-            saw_free = True
+                    verdict = "held"
+                else:
+                    verdict = "failed"
         finally:
-            sock.close()
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    if verdict is None:
+                        verdict = "failed"
+        if verdict is not None:
+            return verdict
+        saw_free = True
     if not saw_free:
         return "failed"
     return "free"
@@ -1029,13 +1100,14 @@ def install_release(
     describe=default_describe,
     health=default_healthz,
     sudo_ok=default_sudo_ok,
+    container=default_gigatime_container,
 ) -> None:
     sha = validate_sha(sha)
     port = validate_port(port)
     assert_trial_port_allowed(port)
     destination = Path(dest)
     state = classify_dest(destination, sha, runner)
-    before = live_snapshot(listeners, describe, health, sudo_ok)
+    before = live_snapshot(listeners, describe, health, sudo_ok, container)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -1045,7 +1117,7 @@ def install_release(
     )
     if state != "current":
         materialize(repo, sha, destination, port, runner)
-    after = live_snapshot(listeners, describe, health, sudo_ok)
+    after = live_snapshot(listeners, describe, health, sudo_ok, container)
     assert_live_unchanged(before, after)
 
 
@@ -1061,6 +1133,7 @@ def rollback_release(
     describe=default_describe,
     health=default_healthz,
     sudo_ok=default_sudo_ok,
+    container=default_gigatime_container,
 ) -> None:
     sha = validate_sha(sha)
     port = validate_port(port)
@@ -1075,7 +1148,7 @@ def rollback_release(
     ):
         raise ReleaseError("destination is not an rbm-synthetic-trial release")
     own_pid = read_own_pid(destination)
-    before = live_snapshot(listeners, describe, health, sudo_ok)
+    before = live_snapshot(listeners, describe, health, sudo_ok, container)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -1092,10 +1165,10 @@ def rollback_release(
         raise ReleaseError("checkout does not match the requested release")
     write_start_script(destination)
     write_marker(destination, sha, port)
-    after = live_snapshot(listeners, describe, health, sudo_ok)
+    after = live_snapshot(listeners, describe, health, sudo_ok, container)
     assert_live_unchanged(before, after)
     restart_owned(destination, port, kill, spawn, identify)
-    assert_live_unchanged(before, live_snapshot(listeners, describe, health, sudo_ok))
+    assert_live_unchanged(before, live_snapshot(listeners, describe, health, sudo_ok, container))
 
 
 def main(argv: list[str]) -> int:
