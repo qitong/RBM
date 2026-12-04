@@ -7,13 +7,16 @@ there: its container id, the published mapping for 8600, and a 200 /healthz.
 Install and rollback compare those three before and after, and all three
 must stay the same. They do not signal, restart, or change that container.
 Listener pids inside the container may come from docker top. A host
-docker-proxy is confirmed from HostConfig.PortBindings, the container id,
-the fact that it is listening on 8600, and its executable. It does not have
-to appear in docker top or State.Pid. A process name, a path such as
-/tmp/docker-proxy, or a command line that only looks like docker-proxy is
-not that association. Install reads those facts before it runs git. An
-unknown pid is not that identity. If the baseline is missing, or /healthz
-is not 200, the command exits and does not signal anything. Port 8602 stays frozen with no listener: the command
+docker-proxy does not have to appear there or in State.Pid. It counts only
+when the container is running, the executable is an installed docker-proxy,
+and that pid's host address and container address are the forwarding
+endpoint inspect records for this container. A stopped container can still
+show the same id and PortBindings; another listener on 8600 is not its
+proxy. A copy named docker-proxy in any other directory is not the
+installed proxy. A command line by itself is not an executable. Install
+reads those facts before it runs git. An unknown pid is not that identity.
+If the baseline is missing, or /healthz is not 200, the command exits and
+does not signal anything. Port 8602 stays frozen with no listener: the command
 does not start it and does not signal it. The requested port must be free,
 including a socket that is bound but not yet listening. ss -tanp alone
 cannot show that. The port is free only when every exclusive bind probe
@@ -221,48 +224,154 @@ def default_process_identity(pid: int) -> dict | None:
     return {"executable": executable, "command": command}
 
 
-def _trusted_proxy_executable(executable) -> bool:
-    """True when the kernel executable path is docker-proxy outside temporary dirs.
+# Installed locations of the Docker userland proxy. A basename match is not
+# one of these paths, including a copy outside temporary directories.
+TRUSTED_DOCKER_PROXY_PATHS = frozenset({
+    "/usr/bin/docker-proxy",
+    "/usr/libexec/docker/docker-proxy",
+    "/usr/lib/docker/docker-proxy",
+})
+_PROXY_VALUE_FLAGS = {
+    "-proto": "proto",
+    "--proto": "proto",
+    "-host-ip": "host_ip",
+    "--host-ip": "host_ip",
+    "-host-port": "host_port",
+    "--host-port": "host_port",
+    "-container-ip": "container_ip",
+    "--container-ip": "container_ip",
+    "-container-port": "container_port",
+    "--container-port": "container_port",
+}
+_PROXY_BOOL_FLAGS = frozenset({"-use-listen-fd", "--use-listen-fd"})
 
-    A command line that merely looks like docker-proxy is not an executable.
-    """
-    if not isinstance(executable, str) or executable.strip() == "" or "\x00" in executable:
+
+def _is_ip_address(value) -> bool:
+    if not isinstance(value, str) or value == "" or any(char.isspace() for char in value):
         return False
-    raw = Path(executable.strip())
-    if not raw.is_absolute() or ".." in raw.parts or any(part == "tmp" for part in raw.parts):
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            socket.inet_pton(family, value)
+        except OSError:
+            continue
+        else:
+            return True
+    return False
+
+
+def _state_running(state: dict) -> bool:
+    """True only for a container Docker reports as running. Nothing is signalled."""
+    if state.get("Running") is not True:
+        return False
+    if state.get("Paused") is True or state.get("Restarting") is True or state.get("Dead") is True:
+        return False
+    status = state.get("Status")
+    if status is not None and status != "running":
+        return False
+    pid = state.get("Pid")
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+
+
+def _trusted_proxy_executable(executable) -> bool:
+    """True when /proc/<pid>/exe is an installed docker-proxy binary.
+
+    The command line is not an executable. A relative path, a temporary
+    path, or another directory whose file is named docker-proxy is not the
+    installed proxy.
+    """
+    if not isinstance(executable, str) or executable == "" or "\x00" in executable:
+        return False
+    if executable != executable.strip():
+        return False
+    raw = Path(executable)
+    if not raw.is_absolute() or ".." in raw.parts:
+        return False
+    if any(part in {"tmp", "temp"} for part in raw.parts):
         return False
     try:
         resolved = raw.resolve()
     except OSError:
         return False
-    return (
-        resolved.name == "docker-proxy"
-        and ".." not in resolved.parts
-        and all(part != "tmp" for part in resolved.parts)
-    )
+    if ".." in resolved.parts or any(part in {"tmp", "temp"} for part in resolved.parts):
+        return False
+    return resolved.as_posix() in TRUSTED_DOCKER_PROXY_PATHS
 
 
-def _is_container_proxy(pid: int, read_process) -> bool:
-    """True when the host executable for this listener is docker-proxy.
+def _parse_proxy_command(command) -> dict | None:
+    """Host and container addresses from a docker-proxy command. Nothing is signalled."""
+    if not isinstance(command, str) or command.strip() == "":
+        return None
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    index = 0 if argv[0].startswith("-") else 1
+    flags: dict[str, str] = {}
+    while index < len(argv):
+        token = argv[index]
+        if token in _PROXY_BOOL_FLAGS:
+            index += 1
+            continue
+        name = _PROXY_VALUE_FLAGS.get(token)
+        if name is None or name in flags or index + 1 >= len(argv):
+            return None
+        flags[name] = argv[index + 1]
+        index += 2
+    if flags.get("proto") != "tcp":
+        return None
+    host_port = flags.get("host_port")
+    container_port = flags.get("container_port")
+    host_ip = flags.get("host_ip")
+    container_ip = flags.get("container_ip")
+    if (
+        not isinstance(host_port, str)
+        or not host_port.isdigit()
+        or not isinstance(container_port, str)
+        or not container_port.isdigit()
+        or not _is_ip_address(host_ip)
+        or not _is_ip_address(container_ip)
+    ):
+        return None
+    host_port_number = int(host_port)
+    container_port_number = int(container_port)
+    if not 1 <= host_port_number <= 65535 or not 1 <= container_port_number <= 65535:
+        return None
+    return {
+        "host_ip": host_ip,
+        "host_port": host_port_number,
+        "container_ip": container_ip,
+        "container_port": container_port_number,
+    }
 
-    The command line is not evidence. nginx, a relative path, or a copy under
-    /tmp is not the proxy. Nothing is signalled.
+
+def _proxy_target(pid: int, read_process) -> dict | None:
+    """Forwarding endpoint of one host proxy pid. Nothing is signalled.
+
+    The executable and the command have to agree: the kernel path must be
+    an installed docker-proxy, and the command must name the addresses that
+    process is configured to forward. Either one alone is not the endpoint.
     """
     try:
         info = read_process(pid)
     except OSError:
-        return False
-    return isinstance(info, dict) and _trusted_proxy_executable(info.get("executable"))
+        return None
+    if not isinstance(info, dict) or not _trusted_proxy_executable(info.get("executable")):
+        return None
+    return _parse_proxy_command(info.get("command"))
 
 
 def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None:
-    """Container id, PortBindings for 8600, and each host listener.
+    """Container id, live 8600 binding, and each host listener.
 
-    docker top and State.Pid are in-container processes. A host docker-proxy
-    is accepted from its executable together with this container's port
-    binding, not from those pid sets and not from a command line.
+    The container has to be running. docker top and State.Pid are
+    in-container processes. A host docker-proxy is accepted only when its
+    pid is listening on a host address this container publishes and its
+    command forwards to this container's address. A matching file name in
+    another directory is not that proxy.
     """
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or record.get("running") is not True:
         return None
     container_id = record.get("id")
     if not isinstance(container_id, str):
@@ -277,11 +386,31 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
     mapping = _port_mapping(record)
     if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
         return None
+    endpoint = record.get("endpoint")
+    if not isinstance(endpoint, dict) or not _is_ip_address(endpoint.get("ip")):
+        return None
+    container_port = endpoint.get("port")
+    if isinstance(container_port, bool) or not isinstance(container_port, int):
+        return None
+    if not 1 <= container_port <= 65535:
+        return None
+    host_bindings = {(host, port) for host, port in mapping if port == GIGATIME_PORT}
     known = _known_pids(record) or set()
+    claimed: list[tuple[str, int]] = []
     for pid in listener_pids:
         if pid in known:
             continue
-        if not _is_container_proxy(pid, read_process):
+        target = _proxy_target(pid, read_process)
+        if target is None:
+            return None
+        host_key = (target["host_ip"], target["host_port"])
+        if host_key not in host_bindings or target["host_port"] != GIGATIME_PORT:
+            return None
+        if target["container_ip"] != endpoint["ip"] or target["container_port"] != container_port:
+            return None
+        claimed.append(host_key)
+    if listener_pids - known:
+        if len(claimed) != len(set(claimed)) or set(claimed) != host_bindings:
             return None
     return {"id": normalized, "ports": mapping, "pids": tuple(sorted(listener_pids))}
 
@@ -308,8 +437,65 @@ def _docker_associated_pids(container_id: str, state_pid) -> set[int] | None:
     return pids or None
 
 
+def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...]] | None:
+    """Container port and host addresses published to 8600. Nothing is signalled."""
+    if not isinstance(raw, dict):
+        return None
+    container_port = None
+    mapping: list[tuple[str, int]] = []
+    for key, bindings in raw.items():
+        text = str(key)
+        left, slash, proto = text.partition("/")
+        if slash != "/" or proto != "tcp" or not left.isdigit():
+            continue
+        if not isinstance(bindings, list):
+            return None
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                return None
+            host_ip = binding.get("HostIp")
+            host_port = binding.get("HostPort")
+            if not isinstance(host_ip, str) or not isinstance(host_port, str) or not host_port.isdigit():
+                return None
+            if int(host_port) != GIGATIME_PORT:
+                continue
+            port = int(left)
+            if container_port is None:
+                container_port = port
+            elif container_port != port:
+                return None
+            mapping.append((host_ip, GIGATIME_PORT))
+    if container_port is None or not mapping:
+        return None
+    return container_port, tuple(sorted(mapping))
+
+
+def _primary_container_ip(network: dict) -> str | None:
+    """Address Docker is using for this running container. Nothing is signalled."""
+    primary = network.get("IPAddress")
+    if _is_ip_address(primary):
+        return primary
+    networks = network.get("Networks")
+    if not isinstance(networks, dict):
+        return None
+    found: list[str] = []
+    for item in networks.values():
+        if not isinstance(item, dict):
+            continue
+        address = item.get("IPAddress")
+        if _is_ip_address(address) and address not in found:
+            found.append(address)
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
 def default_gigatime_container() -> dict | None:
-    """Read gigatime-flash. docker inspect and docker top only. Nothing is signalled."""
+    """Read a running gigatime-flash. docker inspect and docker top only.
+
+    A stopped container still has an id and PortBindings. Those fields are
+    not a live forwarding endpoint, so this returns nothing. Nothing is signalled.
+    """
     inspected = _run_readonly(["docker", "inspect", "gigatime-flash"])
     if inspected is None or inspected.returncode != 0 or not inspected.stdout.strip():
         return None
@@ -323,19 +509,32 @@ def default_gigatime_container() -> dict | None:
     container_id = item.get("Id")
     if not isinstance(container_id, str) or container_id.strip() == "":
         return None
+    state = item.get("State") if isinstance(item.get("State"), dict) else {}
+    if not _state_running(state):
+        return None
     name = str(item.get("Name") or "").lstrip("/")
     config = item.get("Config") if isinstance(item.get("Config"), dict) else {}
     image = str(config.get("Image") or "")
     host_config = item.get("HostConfig") if isinstance(item.get("HostConfig"), dict) else {}
     bindings = host_config.get("PortBindings") if isinstance(host_config.get("PortBindings"), dict) else {}
+    network = item.get("NetworkSettings") if isinstance(item.get("NetworkSettings"), dict) else {}
+    configured = _published_8600(bindings)
+    live = _published_8600(network.get("Ports"))
+    if configured is None or live is None or configured != live:
+        return None
+    container_port, _host_bindings = configured
+    address = _primary_container_ip(network)
+    if address is None:
+        return None
     mapping = _published_bindings(bindings)
-    state = item.get("State") if isinstance(item.get("State"), dict) else {}
     pids = _docker_associated_pids(container_id, state.get("Pid"))
     record = {
         "id": container_id,
         "name": name,
         "image": image,
         "ports": mapping,
+        "running": True,
+        "endpoint": {"ip": address, "port": container_port},
     }
     if pids is not None:
         record["pids"] = pids
@@ -362,11 +561,13 @@ def _published_bindings(raw: dict) -> list[tuple[str, int]]:
 def live_snapshot(listeners, describe, health, sudo_ok, container, read_process=default_process_identity) -> dict:
     """Read 8600 and 8602. Does not signal either port.
 
-    8600 is confirmed only as the gigatime-flash container: its id, the
-    published mapping for 8600, and a 200 /healthz. That baseline is required
-    even when no listener is bound. Every listener pid must be one Docker
-    associates with the container. describe is not an identity. An existing
-    listener on 8602 is left untouched and does not by itself stop install.
+    8600 is confirmed only as the running gigatime-flash container: its id,
+    the published mapping for 8600, the container address that mapping
+    forwards to, and a 200 /healthz. That baseline is required even when no
+    listener is bound. A host listener must be the installed docker-proxy
+    for that same forwarding endpoint. describe is not an identity. An
+    existing listener on 8602 is left untouched and does not by itself stop
+    install.
     """
     del describe, sudo_ok
     frozen = listeners(FROZEN_PORT)

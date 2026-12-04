@@ -749,6 +749,8 @@ def _flash_container(pids: set[int]):
             "image": "gigatime-flash:local",
             "ports": [("0.0.0.0", 8600), ("::", 8600)],
             "pids": set(pids),
+            "running": True,
+            "endpoint": {"ip": "172.17.0.8", "port": 8600},
         }
     return read
 
@@ -1942,10 +1944,19 @@ def test_gigatime_flash_baseline_comes_from_inspect_and_docker_top(monkeypatch):
     inspected = json.dumps([{
         "Id": container_id,
         "Name": "/gigatime-flash",
-        "State": {"Pid": 4101},
+        "State": {"Status": "running", "Running": True, "Pid": 4101},
         "Config": {"Image": "registry.example/gigatime-flash:local"},
         "HostConfig": {
             "PortBindings": {
+                "8600/tcp": [
+                    {"HostIp": "0.0.0.0", "HostPort": "8600"},
+                    {"HostIp": "::", "HostPort": "8600"},
+                ]
+            },
+        },
+        "NetworkSettings": {
+            "IPAddress": "172.17.0.8",
+            "Ports": {
                 "8600/tcp": [
                     {"HostIp": "0.0.0.0", "HostPort": "8600"},
                     {"HostIp": "::", "HostPort": "8600"},
@@ -2042,10 +2053,16 @@ def test_nginx_publish_args_are_not_a_container_pid(tmp_path, monkeypatch):
     inspected = json.dumps([{
         "Id": container_id,
         "Name": "/gigatime-flash",
-        "State": {"Pid": 4101},
+        "State": {"Status": "running", "Running": True, "Pid": 4101},
         "Config": {"Image": "gigatime-flash:local"},
         "HostConfig": {
             "PortBindings": {
+                "8600/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8600"}],
+            },
+        },
+        "NetworkSettings": {
+            "IPAddress": "172.17.0.8",
+            "Ports": {
                 "8600/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8600"}],
             },
         },
@@ -2160,20 +2177,7 @@ def test_reuseport_einval_does_not_leave_8611_free(monkeypatch, tmp_path):
 
 
 def _flash_inspect(container_id: str) -> str:
-    return json.dumps([{
-        "Id": container_id,
-        "Name": "/gigatime-flash",
-        "State": {"Pid": 5150},
-        "Config": {"Image": "gigatime-flash:local"},
-        "HostConfig": {
-            "PortBindings": {
-                "8600/tcp": [
-                    {"HostIp": "0.0.0.0", "HostPort": "8600"},
-                    {"HostIp": "::", "HostPort": "8600"},
-                ]
-            },
-        },
-    }])
+    return _inspect_flash(container_id, running=True)
 
 
 def _proxy_command() -> str:
@@ -2198,9 +2202,20 @@ def test_two_real_docker_proxies_keep_the_flash_baseline(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "_run_readonly", run)
 
     def read_process(pid: int):
-        if pid in {4100, 4101}:
-            return {"executable": "/usr/bin/docker-proxy"}
-        return None
+        proxies = {
+            4100: ("/usr/bin/docker-proxy", "0.0.0.0"),
+            4101: ("/usr/libexec/docker/docker-proxy", "::"),
+        }
+        if pid not in proxies:
+            return None
+        executable, host_ip = proxies[pid]
+        return {
+            "executable": executable,
+            "command": (
+                f"{executable} -proto tcp -host-ip {host_ip} -host-port 8600 "
+                "-container-ip 172.17.0.8 -container-port 8600 -use-listen-fd"
+            ),
+        }
 
     def listeners(port: int):
         if port == 8600:
@@ -2356,3 +2371,170 @@ def test_existing_checkout_runs_no_git_before_the_live_gates(tmp_path, monkeypat
             health=lambda: (200, "ok"),
         )
     assert calls == []
+
+
+def _published_8600_bindings() -> list[dict[str, str]]:
+    return [
+        {"HostIp": "0.0.0.0", "HostPort": "8600"},
+        {"HostIp": "::", "HostPort": "8600"},
+    ]
+
+
+def _inspect_flash(
+    container_id: str,
+    *,
+    running: bool,
+    ip: str = "172.17.0.8",
+    ports_live: bool = True,
+) -> str:
+    bindings = _published_8600_bindings()
+    return json.dumps([{
+        "Id": container_id,
+        "Name": "/gigatime-flash",
+        "State": {
+            "Status": "running" if running else "exited",
+            "Running": running,
+            "Paused": False,
+            "Restarting": False,
+            "Pid": 5150 if running else 0,
+        },
+        "Config": {"Image": "gigatime-flash:local"},
+        "HostConfig": {"PortBindings": {"8600/tcp": bindings}},
+        "NetworkSettings": {
+            "IPAddress": ip,
+            "Ports": {"8600/tcp": bindings} if ports_live else None,
+        },
+    }])
+
+
+def _stub_flash_docker(monkeypatch, inspected: str, *, top_ok: bool = True) -> None:
+    def run(argv):
+        if argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["docker", "top"]:
+            if not top_ok:
+                return subprocess.CompletedProcess(argv, 1, "", "not running")
+            return subprocess.CompletedProcess(argv, 0, "PID\n5150\n", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+
+
+def _proxy_listeners(port: int):
+    if port == 8600:
+        return {4100, 4101}
+    return set()
+
+
+def _proxy_reader(executable: str, container_ip: str, *, host_ips=("0.0.0.0", "::"), container_port: int = 8600, command: bool = True):
+    def read_process(pid: int):
+        if pid not in {4100, 4101}:
+            return None
+        host_ip = host_ips[0] if pid == 4100 else host_ips[1]
+        info = {"executable": executable}
+        if command:
+            info["command"] = (
+                f"{executable} -proto tcp -host-ip {host_ip} -host-port 8600 "
+                f"-container-ip {container_ip} -container-port {container_port}"
+            )
+        return info
+
+    return read_process
+
+
+def _assert_gate_stops(tmp_path, monkeypatch, read_process) -> None:
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+    signaled = []
+
+    def runner(*_args, **_kwargs):
+        calls.append("git")
+        raise AssertionError("git ran")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=_proxy_listeners,
+            runner=runner,
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+            read_process=read_process,
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=_proxy_listeners,
+            runner=runner,
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+            read_process=read_process,
+        )
+    assert calls == []
+    assert signaled == []
+    assert release.read_marker(dest)["sha"] == SHA_A
+
+
+def test_stopped_flash_does_not_adopt_another_docker_proxy(tmp_path, monkeypatch):
+    _stub_flash_docker(
+        monkeypatch,
+        _inspect_flash("f" * 64, running=False, ip="172.17.0.8"),
+        top_ok=False,
+    )
+    _assert_gate_stops(
+        tmp_path,
+        monkeypatch,
+        _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("container_ip", "host_ips", "container_port"),
+    [
+        ("10.9.9.9", ("0.0.0.0", "::"), 8600),
+        ("172.17.0.8", ("127.0.0.1", "127.0.0.1"), 8600),
+        ("172.17.0.8", ("0.0.0.0", "::"), 8080),
+    ],
+)
+def test_misbound_docker_proxy_stops_install_and_rollback(
+    tmp_path, monkeypatch, container_ip, host_ips, container_port,
+):
+    _stub_flash_docker(monkeypatch, _inspect_flash("a1" * 32, running=True))
+    _assert_gate_stops(
+        tmp_path,
+        monkeypatch,
+        _proxy_reader(
+            "/usr/bin/docker-proxy",
+            container_ip,
+            host_ips=host_ips,
+            container_port=container_port,
+        ),
+    )
+
+
+@pytest.mark.parametrize("executable", ["/opt/docker-proxy", "/var/lib/rbm/docker-proxy", "/usr/local/bin/docker-proxy"])
+def test_disguised_docker_proxy_outside_tmp_stops_install_and_rollback(tmp_path, monkeypatch, executable):
+    _stub_flash_docker(monkeypatch, _inspect_flash("b1" * 32, running=True))
+    _assert_gate_stops(
+        tmp_path,
+        monkeypatch,
+        _proxy_reader(executable, "172.17.0.8"),
+    )
+
+
+def test_proxy_filename_without_forwarding_endpoint_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("c1" * 32, running=True))
+    _assert_gate_stops(
+        tmp_path,
+        monkeypatch,
+        _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8", command=False),
+    )
