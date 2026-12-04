@@ -1944,9 +1944,8 @@ def test_gigatime_flash_baseline_comes_from_inspect_and_docker_top(monkeypatch):
         "Name": "/gigatime-flash",
         "State": {"Pid": 4101},
         "Config": {"Image": "registry.example/gigatime-flash:local"},
-        "NetworkSettings": {
-            "IPAddress": "172.17.0.8",
-            "Ports": {
+        "HostConfig": {
+            "PortBindings": {
                 "8600/tcp": [
                     {"HostIp": "0.0.0.0", "HostPort": "8600"},
                     {"HostIp": "::", "HostPort": "8600"},
@@ -2045,9 +2044,10 @@ def test_nginx_publish_args_are_not_a_container_pid(tmp_path, monkeypatch):
         "Name": "/gigatime-flash",
         "State": {"Pid": 4101},
         "Config": {"Image": "gigatime-flash:local"},
-        "NetworkSettings": {
-            "IPAddress": "172.17.0.8",
-            "Ports": {"8600/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8600"}]},
+        "HostConfig": {
+            "PortBindings": {
+                "8600/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8600"}],
+            },
         },
     }])
     top = "PID\n4101\n"
@@ -2165,9 +2165,8 @@ def _flash_inspect(container_id: str) -> str:
         "Name": "/gigatime-flash",
         "State": {"Pid": 5150},
         "Config": {"Image": "gigatime-flash:local"},
-        "NetworkSettings": {
-            "IPAddress": "172.17.0.8",
-            "Ports": {
+        "HostConfig": {
+            "PortBindings": {
                 "8600/tcp": [
                     {"HostIp": "0.0.0.0", "HostPort": "8600"},
                     {"HostIp": "::", "HostPort": "8600"},
@@ -2200,7 +2199,7 @@ def test_two_real_docker_proxies_keep_the_flash_baseline(tmp_path, monkeypatch):
 
     def read_process(pid: int):
         if pid in {4100, 4101}:
-            return {"executable": "/usr/bin/docker-proxy", "command": _proxy_command()}
+            return {"executable": "/usr/bin/docker-proxy"}
         return None
 
     def listeners(port: int):
@@ -2296,3 +2295,64 @@ def test_command_line_docker_proxy_does_not_impersonate_the_container(tmp_path, 
         )
     assert calls == []
     assert signaled == []
+
+
+def test_existing_checkout_runs_no_git_before_the_live_gates(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, 8611, listeners=free_listeners)
+    calls = []
+
+    def runner(args, **kwargs):
+        calls.append(args)
+        return subprocess.run(args, **kwargs)
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            str(origin), second, dest, 8611,
+            listeners=free_listeners,
+            runner=runner,
+            container=lambda: None,
+            health=lambda: (200, "ok"),
+        )
+    assert calls == []
+
+    calls.clear()
+
+    def unknown(port: int):
+        if port == 8600:
+            return {9999}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            str(origin), second, dest, 8611,
+            listeners=unknown,
+            runner=runner,
+            container=_flash_container(set()),
+            health=lambda: (200, "ok"),
+            read_process=lambda _pid: {
+                "executable": "/usr/sbin/nginx",
+                "command": _proxy_command(),
+            },
+        )
+    assert calls == []
+
+    calls.clear()
+
+    def probe_failed(port: int):
+        if port == 8611:
+            return None
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            str(origin), second, dest, 8611,
+            listeners=probe_failed,
+            runner=runner,
+            container=_flash_container(set()),
+            health=lambda: (200, "ok"),
+        )
+    assert calls == []

@@ -6,11 +6,12 @@ gigatime-flash container is the 8600 baseline even when nothing is listening
 there: its container id, the published mapping for 8600, and a 200 /healthz.
 Install and rollback compare those three before and after, and all three
 must stay the same. They do not signal, restart, or change that container.
-Listener pids are accepted when docker top lists them, or when the
-executable is docker-proxy and its published container IP is the one
-Docker inspect reports. A process name, a path such as /tmp/docker-proxy,
-or a command line that only looks like docker-proxy is not that
-association. An
+Listener pids inside the container may come from docker top. A host
+docker-proxy is confirmed from HostConfig.PortBindings, the container id,
+the fact that it is listening on 8600, and its executable. It does not have
+to appear in docker top or State.Pid. A process name, a path such as
+/tmp/docker-proxy, or a command line that only looks like docker-proxy is
+not that association. Install reads those facts before it runs git. An
 unknown pid is not that identity. If the baseline is missing, or /healthz
 is not 200, the command exits and does not signal anything. Port 8602 stays frozen with no listener: the command
 does not start it and does not signal it. The requested port must be free,
@@ -209,20 +210,6 @@ def _known_pids(record: dict) -> set[int] | None:
     return pids
 
 
-def _publish_argument(command: str, flag: str) -> str | None:
-    try:
-        argv = shlex.split(command)
-    except ValueError:
-        return None
-    for index, arg in enumerate(argv):
-        if arg == flag and index + 1 < len(argv):
-            return argv[index + 1]
-        prefix = flag + "="
-        if arg.startswith(prefix):
-            return arg[len(prefix):]
-    return None
-
-
 def default_process_identity(pid: int) -> dict | None:
     """Read /proc for an executable and command. Never signals the process."""
     try:
@@ -255,36 +242,25 @@ def _trusted_proxy_executable(executable) -> bool:
     )
 
 
-def _is_container_proxy(pid: int, container_ip, read_process) -> bool:
-    """True when this pid is docker-proxy for the inspected container IP.
+def _is_container_proxy(pid: int, read_process) -> bool:
+    """True when the host executable for this listener is docker-proxy.
 
-    The executable is checked first. The command line is used only after that,
-    and only to match the IP and host port Docker published. nginx with the
-    same arguments is not a proxy. Nothing is signalled.
+    The command line is not evidence. nginx, a relative path, or a copy under
+    /tmp is not the proxy. Nothing is signalled.
     """
-    if not isinstance(container_ip, str) or container_ip.strip() == "":
-        return False
     try:
         info = read_process(pid)
     except OSError:
         return False
-    if not isinstance(info, dict) or not _trusted_proxy_executable(info.get("executable")):
-        return False
-    command = info.get("command")
-    if not isinstance(command, str):
-        return False
-    return (
-        _publish_argument(command, "-host-port") == str(GIGATIME_PORT)
-        and _publish_argument(command, "-container-ip") == container_ip
-    )
+    return isinstance(info, dict) and _trusted_proxy_executable(info.get("executable"))
 
 
 def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None:
-    """Container id, 8600 mapping, and listener pids Docker accounts for.
+    """Container id, PortBindings for 8600, and each host listener.
 
-    An in-container pid from docker top is accepted. A host docker-proxy is
-    accepted only when its executable and the inspected container IP agree.
-    A command line alone is not an identity.
+    docker top and State.Pid are in-container processes. A host docker-proxy
+    is accepted from its executable together with this container's port
+    binding, not from those pid sets and not from a command line.
     """
     if not isinstance(record, dict):
         return None
@@ -302,11 +278,10 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
     if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
         return None
     known = _known_pids(record) or set()
-    container_ip = record.get("ip")
     for pid in listener_pids:
         if pid in known:
             continue
-        if not _is_container_proxy(pid, container_ip, read_process):
+        if not _is_container_proxy(pid, read_process):
             return None
     return {"id": normalized, "ports": mapping, "pids": tuple(sorted(listener_pids))}
 
@@ -351,11 +326,27 @@ def default_gigatime_container() -> dict | None:
     name = str(item.get("Name") or "").lstrip("/")
     config = item.get("Config") if isinstance(item.get("Config"), dict) else {}
     image = str(config.get("Image") or "")
-    network = item.get("NetworkSettings") if isinstance(item.get("NetworkSettings"), dict) else {}
-    ports_raw = network.get("Ports") if isinstance(network.get("Ports"), dict) else {}
+    host_config = item.get("HostConfig") if isinstance(item.get("HostConfig"), dict) else {}
+    bindings = host_config.get("PortBindings") if isinstance(host_config.get("PortBindings"), dict) else {}
+    mapping = _published_bindings(bindings)
+    state = item.get("State") if isinstance(item.get("State"), dict) else {}
+    pids = _docker_associated_pids(container_id, state.get("Pid"))
+    record = {
+        "id": container_id,
+        "name": name,
+        "image": image,
+        "ports": mapping,
+    }
+    if pids is not None:
+        record["pids"] = pids
+    return record
+
+
+def _published_bindings(raw: dict) -> list[tuple[str, int]]:
+    """Host ports from Docker HostConfig.PortBindings. Nothing is signalled."""
     mapping: list[tuple[str, int]] = []
-    for key, bindings in ports_raw.items():
-        published = key.split("/", 1)[0]
+    for key, bindings in raw.items():
+        published = str(key).split("/", 1)[0]
         if not published.isdigit() or not isinstance(bindings, list):
             continue
         for binding in bindings:
@@ -365,20 +356,7 @@ def default_gigatime_container() -> dict | None:
             host_port = binding.get("HostPort")
             if isinstance(host_ip, str) and isinstance(host_port, str) and host_port.isdigit():
                 mapping.append((host_ip, int(host_port)))
-    state = item.get("State") if isinstance(item.get("State"), dict) else {}
-    pids = _docker_associated_pids(container_id, state.get("Pid"))
-    container_ip = network.get("IPAddress")
-    record = {
-        "id": container_id,
-        "name": name,
-        "image": image,
-        "ports": mapping,
-    }
-    if isinstance(container_ip, str) and container_ip.strip() != "":
-        record["ip"] = container_ip
-    if pids is not None:
-        record["pids"] = pids
-    return record
+    return mapping
 
 
 def live_snapshot(listeners, describe, health, sudo_ok, container, read_process=default_process_identity) -> dict:
@@ -935,7 +913,13 @@ def checked_out_release(dest: Path, sha: str, runner) -> bool:
     return _worktree_matches_head(dest, runner)
 
 
-def classify_dest(dest: Path, sha: str, runner=subprocess.run) -> str:
+def dest_gate(dest: Path, sha: str) -> str:
+    """Classify a destination without running git.
+
+    ``marker`` means the marker names this release and this SHA. Whether the
+    checkout still matches is a later git read, and install does that only
+    after the 8600 and 8611 checks.
+    """
     assert_dest_isolated(dest)
     if not dest.exists():
         return "absent"
@@ -952,7 +936,16 @@ def classify_dest(dest: Path, sha: str, runner=subprocess.run) -> str:
         and marker.get("process") == PROCESS_NAME
         and marker.get("composeProject") == COMPOSE_PROJECT_NAME
     )
-    if same_release and checked_out_release(dest, sha, runner):
+    if same_release:
+        return "marker"
+    raise ReleaseError("destination is not empty and is not this release")
+
+
+def classify_dest(dest: Path, sha: str, runner=subprocess.run) -> str:
+    state = dest_gate(dest, sha)
+    if state != "marker":
+        return state
+    if checked_out_release(dest, sha, runner):
         return "current"
     raise ReleaseError("destination is not empty and is not this release")
 
@@ -1160,7 +1153,7 @@ def install_release(
     port = validate_port(port)
     assert_trial_port_allowed(port)
     destination = Path(dest)
-    state = classify_dest(destination, sha, runner)
+    state = dest_gate(destination, sha)
     before = live_snapshot(listeners, describe, health, sudo_ok, container, read_process)
     ensure_ports_available(
         required_ports(port),
@@ -1169,6 +1162,10 @@ def install_release(
         listeners=listeners,
         allow_own=False,
     )
+    if state == "marker":
+        if not checked_out_release(destination, sha, runner):
+            raise ReleaseError("destination is not empty and is not this release")
+        state = "current"
     if state != "current":
         materialize(repo, sha, destination, port, runner)
     after = live_snapshot(listeners, describe, health, sudo_ok, container, read_process)
