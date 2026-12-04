@@ -753,6 +753,25 @@ def _flash_container(pids: set[int]):
     return read
 
 
+def _supply_flash_baseline(fn):
+    """Other gates still run when a caller does not pass a container.
+
+    A test that passes container= keeps that value, including one that
+    passes None to show a missing baseline is refused.
+    """
+
+    def wrapped(*args, **kwargs):
+        kwargs.setdefault("container", _flash_container(set()))
+        kwargs.setdefault("health", lambda: (200, "ok"))
+        return fn(*args, **kwargs)
+
+    return wrapped
+
+
+release.install_release = _supply_flash_baseline(release.install_release)
+release.rollback_release = _supply_flash_baseline(release.rollback_release)
+
+
 def test_install_keeps_a_stable_gigatime_listener_on_8600(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)
@@ -1918,11 +1937,12 @@ def test_unknown_pid_is_not_the_gigatime_flash_container(tmp_path, monkeypatch):
     assert signaled == []
 
 
-def test_gigatime_flash_baseline_comes_from_inspect_and_publish_args(monkeypatch):
+def test_gigatime_flash_baseline_comes_from_inspect_and_docker_top(monkeypatch):
     container_id = "b" * 64
     inspected = json.dumps([{
         "Id": container_id,
         "Name": "/gigatime-flash",
+        "State": {"Pid": 4101},
         "Config": {"Image": "registry.example/gigatime-flash:local"},
         "NetworkSettings": {
             "IPAddress": "172.17.0.8",
@@ -1934,15 +1954,14 @@ def test_gigatime_flash_baseline_comes_from_inspect_and_publish_args(monkeypatch
             },
         },
     }])
-    ps = "\n".join([
-        "4100 nginx -host-port 8600 -container-ip 172.17.0.8",
-        "4101 /usr/bin/docker-proxy -host-port=8600 -container-ip=172.17.0.8",
-        "77 nginx -host-port 8602 -container-ip 172.17.0.8",
-    ])
+    top = "PID\n4101\n"
+    ps = "4100 nginx -host-port 8600 -container-ip 172.17.0.8\n"
 
     def run(argv):
         if argv[:2] == ["docker", "inspect"]:
             return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["docker", "top"]:
+            return subprocess.CompletedProcess(argv, 0, top, "")
         if argv[:2] == ["ps", "-ax"]:
             return subprocess.CompletedProcess(argv, 0, ps, "")
         raise AssertionError(argv)
@@ -1951,11 +1970,12 @@ def test_gigatime_flash_baseline_comes_from_inspect_and_publish_args(monkeypatch
     found = release.default_gigatime_container()
     assert found is not None
     assert found["id"] == container_id
-    assert found["pids"] == {4100, 4101}
+    assert found["pids"] == {4101}
+    assert 4100 not in found["pids"]
 
     def listeners(port: int):
         if port == 8600:
-            return {4100, 4101}
+            return {4101}
         return set()
 
     snapshot = release.live_snapshot(
@@ -1965,3 +1985,175 @@ def test_gigatime_flash_baseline_comes_from_inspect_and_publish_args(monkeypatch
     assert snapshot["containerId"] == container_id
     assert snapshot["ports"] == (("0.0.0.0", 8600), ("::", 8600))
     assert snapshot["healthz"] == [200, "ok"]
+
+
+def test_quiet_8600_still_needs_the_flash_baseline(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+    signaled = []
+
+    def listeners(_port: int):
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            container=lambda: None,
+            health=lambda: (200, "ok"),
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            container=lambda: None,
+            health=lambda: (200, "ok"),
+        )
+    assert calls == []
+    assert signaled == []
+    with pytest.raises(release.ReleaseError, match="healthz"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            container=_flash_container(set()),
+            health=lambda: (500, "down"),
+        )
+    assert calls == []
+
+
+def test_nginx_publish_args_are_not_a_container_pid(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    container_id = "c" * 64
+    inspected = json.dumps([{
+        "Id": container_id,
+        "Name": "/gigatime-flash",
+        "State": {"Pid": 4101},
+        "Config": {"Image": "gigatime-flash:local"},
+        "NetworkSettings": {
+            "IPAddress": "172.17.0.8",
+            "Ports": {"8600/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8600"}]},
+        },
+    }])
+    top = "PID\n4101\n"
+    ps = "9999 nginx -host-port 8600 -container-ip 172.17.0.8\n"
+
+    def run(argv):
+        if argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["docker", "top"]:
+            return subprocess.CompletedProcess(argv, 0, top, "")
+        if argv[:2] == ["ps", "-ax"]:
+            return subprocess.CompletedProcess(argv, 0, ps, "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+    found = release.default_gigatime_container()
+    assert found is not None
+    assert 9999 not in found["pids"]
+    assert found["pids"] == {4101}
+    calls = []
+    signaled = []
+
+    def listeners(port: int):
+        if port == 8600:
+            return {9999}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+        )
+    assert calls == []
+    assert signaled == []
+    assert 9999 not in signaled
+
+
+def test_reuseport_einval_does_not_leave_8611_free(monkeypatch, tmp_path):
+    class Open:
+        def setsockopt(self, level, option, value):
+            if level == socket.SOL_SOCKET and option == socket.SO_REUSEPORT:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            if level == socket.SOL_SOCKET and option == socket.SO_REUSEADDR and value == 0:
+                self.exclusive = True
+
+        def __init__(self):
+            self.exclusive = False
+
+        def bind(self, _address):
+            return None
+
+        def close(self):
+            return None
+
+    _quiet_socket_views(monkeypatch)
+    monkeypatch.setattr(release.socket, "socket", lambda *_args, **_kwargs: Open())
+    assert release.exclusive_bind_probe(8611) == "failed"
+    assert release.default_listeners(8611) is None
+    calls = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            container=_flash_container(set()),
+            health=lambda: (200, "ok"),
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            container=_flash_container(set()),
+            health=lambda: (200, "ok"),
+        )
+    assert calls == []
+    assert signaled == []

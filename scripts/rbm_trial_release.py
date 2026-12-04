@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Install or roll back the synthetic trial from a fixed git SHA.
 
-The process and compose project name are rbm-synthetic-trial. Port 8600
-may be held by the existing gigatime-flash container. Install and rollback
-compare its container id, published port mapping, and /healthz before and
-after, and all three must stay the same. They do not signal, restart, or
-change that container. A process name or a path such as /tmp/docker-proxy
-is not that identity. An unknown pid is not that identity. If the container
-cannot be confirmed, or /healthz is not 200, the command exits and does
-not signal anything. Port 8602 stays frozen with no listener: the command
+The process and compose project name are rbm-synthetic-trial. The existing
+gigatime-flash container is the 8600 baseline even when nothing is listening
+there: its container id, the published mapping for 8600, and a 200 /healthz.
+Install and rollback compare those three before and after, and all three
+must stay the same. They do not signal, restart, or change that container.
+Listener pids are accepted only when Docker associates them with that
+container. A process name, a path such as /tmp/docker-proxy, or a command
+line that copies -host-port and -container-ip is not that association. An
+unknown pid is not that identity. If the baseline is missing, or /healthz
+is not 200, the command exits and does not signal anything. Port 8602 stays frozen with no listener: the command
 does not start it and does not signal it. The requested port must be free,
 including a socket that is bound but not yet listening. ss -tanp alone
 cannot show that. The port is free only when every exclusive bind probe
@@ -210,7 +212,7 @@ def _confirm_flash(record, listener_pids: set[int]) -> dict | None:
 
     The process name and the executable basename are not consulted.
     """
-    if not isinstance(record, dict) or not listener_pids:
+    if not isinstance(record, dict):
         return None
     container_id = record.get("id")
     if not isinstance(container_id, str):
@@ -226,50 +228,35 @@ def _confirm_flash(record, listener_pids: set[int]) -> dict | None:
     if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
         return None
     known = _known_pids(record)
-    if known is None or known != set(listener_pids):
+    if listener_pids and (known is None or not set(listener_pids) <= known):
         return None
     return {"id": normalized, "ports": mapping, "pids": tuple(sorted(listener_pids))}
 
 
-def _publish_argument(command: str, flag: str) -> str | None:
-    try:
-        argv = shlex.split(command)
-    except ValueError:
-        return None
-    for index, arg in enumerate(argv):
-        if arg == flag and index + 1 < len(argv):
-            return argv[index + 1]
-        prefix = flag + "="
-        if arg.startswith(prefix):
-            return arg[len(prefix):]
-    return None
+def _docker_associated_pids(container_id: str, state_pid) -> set[int] | None:
+    """Pids Docker itself attributes to this container. The command line is not read.
 
-
-def _pids_for_published_container(container_ip: str) -> set[int] | None:
-    """Host pids whose command publishes this container IP on port 8600.
-
-    The binary name is ignored. The read is ps only. Nothing is signalled.
+    ``docker top`` and the inspect state pid are the association. A process
+    that only copies -host-port and -container-ip onto its command line is
+    not included. Nothing is signalled.
     """
-    listed = _run_readonly(["ps", "-ax", "-o", "pid=,command="])
-    if listed is None or listed.returncode != 0:
-        return None
     pids: set[int] = set()
+    if isinstance(state_pid, int) and not isinstance(state_pid, bool) and state_pid > 0:
+        pids.add(state_pid)
+    listed = _run_readonly(["docker", "top", container_id, "-eo", "pid"])
+    if listed is None or listed.returncode != 0:
+        return pids or None
     for line in listed.stdout.splitlines():
         text = line.strip()
-        if not text:
-            continue
-        pid_text, separator, command = text.partition(" ")
-        if separator != " " or not pid_text.isdigit() or not command:
-            continue
-        host_port = _publish_argument(command, "-host-port")
-        container = _publish_argument(command, "-container-ip")
-        if host_port == str(GIGATIME_PORT) and container == container_ip:
-            pids.add(int(pid_text))
-    return pids
+        if text.isdigit():
+            pid = int(text)
+            if pid > 0:
+                pids.add(pid)
+    return pids or None
 
 
 def default_gigatime_container() -> dict | None:
-    """Read gigatime-flash. docker inspect and ps only. Nothing is signalled."""
+    """Read gigatime-flash. docker inspect and docker top only. Nothing is signalled."""
     inspected = _run_readonly(["docker", "inspect", "gigatime-flash"])
     if inspected is None or inspected.returncode != 0 or not inspected.stdout.strip():
         return None
@@ -300,29 +287,27 @@ def default_gigatime_container() -> dict | None:
             host_port = binding.get("HostPort")
             if isinstance(host_ip, str) and isinstance(host_port, str) and host_port.isdigit():
                 mapping.append((host_ip, int(host_port)))
-    container_ip = network.get("IPAddress")
-    if not isinstance(container_ip, str) or container_ip.strip() == "":
-        return None
-    pids = _pids_for_published_container(container_ip)
-    if pids is None:
-        return None
-    return {
+    state = item.get("State") if isinstance(item.get("State"), dict) else {}
+    pids = _docker_associated_pids(container_id, state.get("Pid"))
+    record = {
         "id": container_id,
         "name": name,
         "image": image,
         "ports": mapping,
-        "pids": pids,
     }
+    if pids is not None:
+        record["pids"] = pids
+    return record
 
 
 def live_snapshot(listeners, describe, health, sudo_ok, container) -> dict:
     """Read 8600 and 8602. Does not signal either port.
 
-    An occupied 8600 is confirmed only as the gigatime-flash container:
-    its id, the published mapping for 8600, and a 200 /healthz. Listener
-    pids must be exactly the pids tied to that container. describe is not
-    an identity. An existing listener on 8602 is left untouched and does
-    not by itself stop install. A free 8600 is recorded as free.
+    8600 is confirmed only as the gigatime-flash container: its id, the
+    published mapping for 8600, and a 200 /healthz. That baseline is required
+    even when no listener is bound. Every listener pid must be one Docker
+    associates with the container. describe is not an identity. An existing
+    listener on 8602 is left untouched and does not by itself stop install.
     """
     del describe, sudo_ok
     frozen = listeners(FROZEN_PORT)
@@ -336,15 +321,6 @@ def live_snapshot(listeners, describe, health, sudo_ok, container) -> dict:
         raise ReleaseError(
             "cannot identify the process on 8600; existing processes were left running"
         )
-    if not pids:
-        return {
-            "port8600": "free",
-            "containerId": None,
-            "ports": (),
-            "pids": (),
-            "healthz": None,
-            "port8602": held_8602,
-        }
     confirmed = _confirm_flash(container(), set(pids))
     if confirmed is None:
         raise ReleaseError(
@@ -519,11 +495,7 @@ def _bind_exclusively(sock, family: int) -> None:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
     reuseport = getattr(socket, "SO_REUSEPORT", None)
     if reuseport is not None:
-        try:
-            sock.setsockopt(socket.SOL_SOCKET, reuseport, 0)
-        except OSError as exc:
-            if exc.errno != errno.EINVAL:
-                raise
+        sock.setsockopt(socket.SOL_SOCKET, reuseport, 0)
     exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
     if exclusive is not None:
         sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
