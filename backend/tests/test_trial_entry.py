@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -15,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from src.api.main import app as open_demo_app
 from src.rbqm.service import get_store
+from src.trial.bind import _refuse_config, is_legacy_uvicorn_target
 from src.trial.server import (
     BindRefused,
     assert_bind_allowed,
@@ -278,3 +281,190 @@ def test_authenticated_trial_rejects_writes(tmp_path, monkeypatch):
     assert "不写研究级 QTL" in page.text
     assert "不合并" in page.text
     assert "不声称临床最优或监管最优" in page.text
+
+
+class _ListenConfig:
+    def __init__(self, app, host, loaded_app=None):
+        self.app = app
+        self.host = host
+        self.loaded_app = loaded_app
+
+
+def test_legacy_import_refuses_wildcard_even_with_password(monkeypatch):
+    def blocked(*_args, **_kwargs):
+        raise AssertionError("socket opened")
+
+    monkeypatch.setattr(socket, "socket", blocked)
+    configured = secret()
+    monkeypatch.setenv("RBM_TRIAL_PASSWORD", configured)
+    for host in ("0.0.0.0", "::", "192.0.2.10"):
+        with pytest.raises(BindRefused, match="loopback-only"):
+            _refuse_config(_ListenConfig("src.api.main:app", host), None)
+        with pytest.raises(BindRefused, match="loopback-only"):
+            _refuse_config(_ListenConfig(open_demo_app, host), None)
+    _refuse_config(_ListenConfig("src.api.main:app", "127.0.0.1"), None)
+    _refuse_config(_ListenConfig(build_trial_app(configured), "0.0.0.0"), None)
+    assert is_legacy_uvicorn_target(_ListenConfig("src.api.main:app", "127.0.0.1"))
+    assert not is_legacy_uvicorn_target(_ListenConfig(build_trial_app(configured), "0.0.0.0"))
+
+
+def _http_scope(method: str, path: str, server: str, headers: list[tuple[bytes, bytes]] | None = None):
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": headers or [],
+        "client": ("192.0.2.8", 12345),
+        "server": (server, 80),
+    }
+
+
+def _call_app(method: str, path: str, server: str, headers=None, body: bytes = b""):
+    messages = []
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if sent:
+            return {"type": "http.disconnect"}
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(open_demo_app(_http_scope(method, path, server, headers), receive, send))
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    return start["status"]
+
+
+def test_loopback_request_stays_on_the_open_demo():
+    assert _call_app("GET", "/api/health", "127.0.0.1") == 200
+    assert _call_app("GET", "/api/health", "testclient") == 200
+
+
+@pytest.mark.parametrize("server", ["0.0.0.0", "::", "192.0.2.10"])
+def test_public_socket_uses_auth_and_read_whitelist(tmp_path, monkeypatch, server):
+    configured = secret()
+    monkeypatch.setenv("RBM_TRIAL_PASSWORD", configured)
+    monkeypatch.setenv("RBM_CTQ_STORE", str(tmp_path / "plan.json"))
+    before = get_store().config_version
+    assert _call_app("GET", "/api/health", server) == 401
+    assert _call_app("POST", "/api/rbqm/thresholds", server, body=b"{}") == 401
+    authed = [(b"authorization", f"Bearer {configured}".encode("ascii"))]
+    assert _call_app("POST", "/api/rbqm/thresholds", server, headers=authed, body=b"{}") == 405
+    assert _call_app("POST", "/api/ctq/extract", server, headers=authed, body=b"{}") == 405
+    assert _call_app("POST", "/api/ctq/drafts/DR-0001/approve", server, headers=authed, body=b"{}") == 405
+    assert _call_app("POST", "/api/ctq/drafts/DR-0001/reject", server, headers=authed, body=b"{}") == 405
+    assert _call_app("POST", "/api/ctq/active/rollback", server, headers=authed, body=b"{}") == 405
+    assert _call_app("GET", RECORD, server, headers=authed) == 200
+    assert _call_app("GET", "/trial", server, headers=authed) == 200
+    assert _call_app("GET", "/api/health", server, headers=authed) == 404
+    assert get_store().config_version == before
+    assert not (tmp_path / "plan.json").exists()
+    monkeypatch.delenv("RBM_TRIAL_PASSWORD", raising=False)
+    assert _call_app("POST", "/api/rbqm/thresholds", server, body=b"{}") == 401
+    assert get_store().config_version == before
+
+
+def _legacy_command(mode: str, host: str, port: int, program: list[str]) -> list[str]:
+    command = [*program, "src.api.main:app", "--host", host, "--port", str(port)]
+    if mode == "reload":
+        command.append("--reload")
+    elif mode == "workers":
+        command.extend(["--workers", "2"])
+    elif mode != "plain":
+        raise AssertionError(mode)
+    return command
+
+
+def _run_legacy(command: list[str], env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise AssertionError(f"uvicorn stayed up: {command}")
+    return subprocess.CompletedProcess(command, proc.returncode or 0, stdout, stderr)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+@pytest.mark.parametrize("mode", ["plain", "reload", "workers"])
+@pytest.mark.parametrize("with_password", [False, True])
+def test_legacy_entrypoint_does_not_bind_off_loopback(tmp_path, host, mode, with_password):
+    port = free_port()
+    assert port != 8611
+    trace = tmp_path / f"binds-{mode}-{with_password}-{host.replace(':', '6')}"
+    env = env_without_password()
+    configured = ""
+    if with_password:
+        configured = secret()
+        env["RBM_TRIAL_PASSWORD"] = configured
+    env["RBM_BIND_TRACE"] = str(trace)
+    command = _legacy_command(
+        mode,
+        host,
+        port,
+        [sys.executable, "-m", "uvicorn"],
+    )
+    completed = _run_legacy(command, env, BACKEND)
+    assert completed.returncode == 2
+    if with_password:
+        assert "loopback-only" in completed.stderr
+        assert configured not in completed.stderr
+        assert configured not in completed.stdout
+    else:
+        assert "without a configured trial password" in completed.stderr
+    assert "Uvicorn running" not in completed.stdout
+    assert "Uvicorn running" not in completed.stderr
+    assert not trace.exists()
+    assert_port_closed(port)
+
+
+@pytest.mark.parametrize("mode,host,with_password", [
+    ("reload", "0.0.0.0", False),
+    ("workers", "::", False),
+    ("reload", "0.0.0.0", True),
+    ("workers", "::", True),
+])
+def test_uvicorn_script_from_another_directory_does_not_bind(tmp_path, mode, host, with_password):
+    program = Path(sys.executable).with_name("uvicorn")
+    if not program.is_file():
+        pytest.skip("uvicorn console script is not installed next to this interpreter")
+    port = free_port()
+    assert port != 8611
+    trace = tmp_path / "binds"
+    env = env_without_password()
+    configured = ""
+    if with_password:
+        configured = secret()
+        env["RBM_TRIAL_PASSWORD"] = configured
+    env["RBM_BIND_TRACE"] = str(trace)
+    completed = _run_legacy(
+        _legacy_command(mode, host, port, [str(program)]),
+        env,
+        tmp_path,
+    )
+    assert completed.returncode == 2
+    if with_password:
+        assert "loopback-only" in completed.stderr
+        assert configured not in completed.stderr
+    else:
+        assert "without a configured trial password" in completed.stderr
+    assert "Uvicorn running" not in completed.stderr
+    assert not trace.exists()
+    assert_port_closed(port)

@@ -1,7 +1,9 @@
-"""Refuse a non-loopback listen unless an out-of-repo password is configured.
+"""Refuse a listen that would expose the synthetic API.
 
-Importing the API installs this guard on uvicorn. It runs before a socket is
-opened. Loopback demo starts stay allowed without a password.
+The trial process may listen off loopback only when an out-of-repo password is
+configured. The legacy ``uvicorn src.api.main:app`` entry is loopback-only even
+then. The guard is installed on interpreter startup, before Uvicorn's parent
+process binds a socket for ``--reload`` or ``--workers``.
 """
 
 from __future__ import annotations
@@ -9,10 +11,14 @@ from __future__ import annotations
 import ipaddress
 import os
 import sys
+import tempfile
+from pathlib import Path
 
 
 class BindRefused(RuntimeError):
     """The process must not open a socket."""
+
+LEGACY_APP_IMPORT = "src.api.main:app"
 
 
 def normalize_secret(value: str | None) -> str | None:
@@ -46,6 +52,37 @@ def assert_bind_allowed(host: str, password: str | None) -> None:
         )
 
 
+def is_public_bind_host(host: object) -> bool:
+    """True for a real non-loopback IP, including wildcard binds.
+
+    Names that are not IP addresses stay false so the local demo and test
+    clients are unchanged.
+    """
+    if not isinstance(host, str):
+        return False
+    value = host.strip().lower()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    if "%" in value:
+        value = value.split("%", 1)[0]
+    if value == "":
+        return False
+    try:
+        return not ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def is_legacy_uvicorn_target(config) -> bool:
+    app = getattr(config, "app", None)
+    if isinstance(app, str) and app.strip() == LEGACY_APP_IMPORT:
+        return True
+    for candidate in (app, getattr(config, "loaded_app", None)):
+        if getattr(candidate, "_rbm_legacy_open_demo", False):
+            return True
+    return False
+
+
 def _refuse_config(config, sockets) -> None:
     password = os.environ.get("RBM_TRIAL_PASSWORD")
     hosts: list[str] = []
@@ -63,12 +100,48 @@ def _refuse_config(config, sockets) -> None:
             hosts.append(str(sockaddr[0]))
         else:
             hosts.append("non-ip-socket")
+    legacy = is_legacy_uvicorn_target(config)
     for candidate in hosts:
         assert_bind_allowed(candidate, password)
+        if legacy and not is_loopback(candidate):
+            raise BindRefused(
+                f"refusing to listen on host {candidate!r}: the legacy API entry is loopback-only"
+            )
+
+
+def _arm_bind_trace() -> None:
+    """Record bind() calls when a test points RBM_BIND_TRACE at a temp file.
+
+    The file is created only if something actually binds. Production starts do
+    not set the variable, and paths outside the system temp directory are ignored.
+    """
+    raw = os.environ.get("RBM_BIND_TRACE")
+    if not raw or getattr(sys.modules[__name__], "_bind_trace_armed", False):
+        return
+    import socket
+
+    try:
+        target = Path(raw).expanduser().resolve()
+        temp_root = Path(tempfile.gettempdir()).resolve()
+    except OSError:
+        return
+    if target != temp_root and temp_root not in target.parents:
+        return
+    original = socket.socket.bind
+
+    def bind(self, address):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(repr(address) + "\n")
+        return original(self, address)
+
+    socket.socket.bind = bind
+    sys.modules[__name__]._bind_trace_armed = True  # type: ignore[attr-defined]
 
 
 def install_server_bind_guard() -> None:
     """Patch uvicorn so every backend entry checks the bind before listening."""
+    _arm_bind_trace()
     import uvicorn.config
     import uvicorn.server
 

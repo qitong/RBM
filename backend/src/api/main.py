@@ -8,11 +8,12 @@ from src.edc.forecast import linear_forecast
 from src.api.ctq_routes import router as ctq_router
 from src.api.rbqm_routes import router as rbqm_router
 from src.api.threshold_source_routes import router as threshold_source_router
-from src.trial.bind import install_server_bind_guard
+from src.trial.bind import install_server_bind_guard, is_public_bind_host
 
 install_server_bind_guard()
 
 app = FastAPI(title="RBM API", version="0.1.0")
+app._rbm_legacy_open_demo = True  # type: ignore[attr-defined]
 app.include_router(ctq_router)
 app.include_router(rbqm_router)
 app.include_router(threshold_source_router)
@@ -23,6 +24,37 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class ReadOnlyOffLoopback:
+    """If this process is already bound off loopback, do not serve the write API.
+
+    Startup refuses that bind. This is the request path for a socket that was
+    opened anyway: authentication and the trial read whitelist, not the demo routes.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            extensions = scope.get("extensions")
+            if not isinstance(extensions, dict):
+                extensions = {}
+                scope["extensions"] = extensions
+            server = scope.get("server")
+            host = server[0] if isinstance(server, (tuple, list)) and server else ""
+            if not extensions.get("rbm.skip_public_guard") and is_public_bind_host(host):
+                extensions["rbm.skip_public_guard"] = True
+                import os
+                from src.trial.server import build_trial_app
+                guarded = build_trial_app(os.environ.get("RBM_TRIAL_PASSWORD"))
+                await guarded(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(ReadOnlyOffLoopback)
 
 
 @app.get("/api/health")
