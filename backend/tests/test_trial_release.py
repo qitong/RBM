@@ -299,6 +299,45 @@ def test_this_process_bind_is_visible_when_linux_would_allow_another_bind(monkey
     assert found == {os.getpid()}
 
 
+@pytest.mark.parametrize("table", [None, (False, set())])
+def test_port_is_free_when_lsof_reports_nobody(monkeypatch, table):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: table)
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    assert release.default_listeners(PORT) == set()
+
+
+def test_other_process_occupancy_is_unknown_when_lsof_is_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+
+    def refuse_signal(*_args, **_kwargs):
+        raise AssertionError("must not signal")
+
+    monkeypatch.setattr(release.os, "kill", refuse_signal)
+    for port in (8600, 8602, PORT):
+        assert release.default_listeners(port) is None
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            PORT,
+            listeners=release.default_listeners,
+            runner=runner,
+        )
+    assert calls == []
+
+
 def test_unnamed_bind_still_stops_install_without_a_signal(monkeypatch, tmp_path):
     monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
     monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))

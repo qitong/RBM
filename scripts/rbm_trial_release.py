@@ -261,6 +261,13 @@ def lsof_tcp_pids(port: int) -> set[int] | None:
 
 
 def default_listeners(port: int) -> set[int] | None:
+    """Pids on this port, an empty set only when it is shown to be free, else None.
+
+    None stops install and does not signal anyone. On Linux a socket that has
+    bind() but not listen() can be missing from the TCP table while another
+    bind() still succeeds. If that holder is another process and lsof is
+    missing or its query fails, the port is not known to be free.
+    """
     pids = set(sockets_bound_by_this_process(port))
     occupancy = linux_tcp_occupancy(port)
     if occupancy is not None:
@@ -278,7 +285,7 @@ def default_listeners(port: int) -> set[int] | None:
         return pids
     if port_is_bound(port):
         return None
-    if occupancy is None and named is None:
+    if named is None:
         return None
     return set()
 
