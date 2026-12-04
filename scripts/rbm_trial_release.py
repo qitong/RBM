@@ -6,9 +6,11 @@ gigatime-flash container is the 8600 baseline even when nothing is listening
 there: its container id, the published mapping for 8600, and a 200 /healthz.
 Install and rollback compare those three before and after, and all three
 must stay the same. They do not signal, restart, or change that container.
-Listener pids are accepted only when Docker associates them with that
-container. A process name, a path such as /tmp/docker-proxy, or a command
-line that copies -host-port and -container-ip is not that association. An
+Listener pids are accepted when docker top lists them, or when the
+executable is docker-proxy and its published container IP is the one
+Docker inspect reports. A process name, a path such as /tmp/docker-proxy,
+or a command line that only looks like docker-proxy is not that
+association. An
 unknown pid is not that identity. If the baseline is missing, or /healthz
 is not 200, the command exits and does not signal anything. Port 8602 stays frozen with no listener: the command
 does not start it and does not signal it. The requested port must be free,
@@ -207,10 +209,82 @@ def _known_pids(record: dict) -> set[int] | None:
     return pids
 
 
-def _confirm_flash(record, listener_pids: set[int]) -> dict | None:
-    """Container id, 8600 mapping, and the exact listener pid set.
+def _publish_argument(command: str, flag: str) -> str | None:
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    for index, arg in enumerate(argv):
+        if arg == flag and index + 1 < len(argv):
+            return argv[index + 1]
+        prefix = flag + "="
+        if arg.startswith(prefix):
+            return arg[len(prefix):]
+    return None
 
-    The process name and the executable basename are not consulted.
+
+def default_process_identity(pid: int) -> dict | None:
+    """Read /proc for an executable and command. Never signals the process."""
+    try:
+        executable = os.readlink(f"/proc/{pid}/exe")
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    command = raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+    return {"executable": executable, "command": command}
+
+
+def _trusted_proxy_executable(executable) -> bool:
+    """True when the kernel executable path is docker-proxy outside temporary dirs.
+
+    A command line that merely looks like docker-proxy is not an executable.
+    """
+    if not isinstance(executable, str) or executable.strip() == "" or "\x00" in executable:
+        return False
+    raw = Path(executable.strip())
+    if not raw.is_absolute() or ".." in raw.parts or any(part == "tmp" for part in raw.parts):
+        return False
+    try:
+        resolved = raw.resolve()
+    except OSError:
+        return False
+    return (
+        resolved.name == "docker-proxy"
+        and ".." not in resolved.parts
+        and all(part != "tmp" for part in resolved.parts)
+    )
+
+
+def _is_container_proxy(pid: int, container_ip, read_process) -> bool:
+    """True when this pid is docker-proxy for the inspected container IP.
+
+    The executable is checked first. The command line is used only after that,
+    and only to match the IP and host port Docker published. nginx with the
+    same arguments is not a proxy. Nothing is signalled.
+    """
+    if not isinstance(container_ip, str) or container_ip.strip() == "":
+        return False
+    try:
+        info = read_process(pid)
+    except OSError:
+        return False
+    if not isinstance(info, dict) or not _trusted_proxy_executable(info.get("executable")):
+        return False
+    command = info.get("command")
+    if not isinstance(command, str):
+        return False
+    return (
+        _publish_argument(command, "-host-port") == str(GIGATIME_PORT)
+        and _publish_argument(command, "-container-ip") == container_ip
+    )
+
+
+def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None:
+    """Container id, 8600 mapping, and listener pids Docker accounts for.
+
+    An in-container pid from docker top is accepted. A host docker-proxy is
+    accepted only when its executable and the inspected container IP agree.
+    A command line alone is not an identity.
     """
     if not isinstance(record, dict):
         return None
@@ -227,9 +301,13 @@ def _confirm_flash(record, listener_pids: set[int]) -> dict | None:
     mapping = _port_mapping(record)
     if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
         return None
-    known = _known_pids(record)
-    if listener_pids and (known is None or not set(listener_pids) <= known):
-        return None
+    known = _known_pids(record) or set()
+    container_ip = record.get("ip")
+    for pid in listener_pids:
+        if pid in known:
+            continue
+        if not _is_container_proxy(pid, container_ip, read_process):
+            return None
     return {"id": normalized, "ports": mapping, "pids": tuple(sorted(listener_pids))}
 
 
@@ -289,18 +367,21 @@ def default_gigatime_container() -> dict | None:
                 mapping.append((host_ip, int(host_port)))
     state = item.get("State") if isinstance(item.get("State"), dict) else {}
     pids = _docker_associated_pids(container_id, state.get("Pid"))
+    container_ip = network.get("IPAddress")
     record = {
         "id": container_id,
         "name": name,
         "image": image,
         "ports": mapping,
     }
+    if isinstance(container_ip, str) and container_ip.strip() != "":
+        record["ip"] = container_ip
     if pids is not None:
         record["pids"] = pids
     return record
 
 
-def live_snapshot(listeners, describe, health, sudo_ok, container) -> dict:
+def live_snapshot(listeners, describe, health, sudo_ok, container, read_process=default_process_identity) -> dict:
     """Read 8600 and 8602. Does not signal either port.
 
     8600 is confirmed only as the gigatime-flash container: its id, the
@@ -321,7 +402,7 @@ def live_snapshot(listeners, describe, health, sudo_ok, container) -> dict:
         raise ReleaseError(
             "cannot identify the process on 8600; existing processes were left running"
         )
-    confirmed = _confirm_flash(container(), set(pids))
+    confirmed = _confirm_flash(container(), set(pids), read_process)
     if confirmed is None:
         raise ReleaseError(
             "cannot identify the process on 8600; existing processes were left running"
@@ -1073,13 +1154,14 @@ def install_release(
     health=default_healthz,
     sudo_ok=default_sudo_ok,
     container=default_gigatime_container,
+    read_process=default_process_identity,
 ) -> None:
     sha = validate_sha(sha)
     port = validate_port(port)
     assert_trial_port_allowed(port)
     destination = Path(dest)
     state = classify_dest(destination, sha, runner)
-    before = live_snapshot(listeners, describe, health, sudo_ok, container)
+    before = live_snapshot(listeners, describe, health, sudo_ok, container, read_process)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -1089,7 +1171,7 @@ def install_release(
     )
     if state != "current":
         materialize(repo, sha, destination, port, runner)
-    after = live_snapshot(listeners, describe, health, sudo_ok, container)
+    after = live_snapshot(listeners, describe, health, sudo_ok, container, read_process)
     assert_live_unchanged(before, after)
 
 
@@ -1106,6 +1188,7 @@ def rollback_release(
     health=default_healthz,
     sudo_ok=default_sudo_ok,
     container=default_gigatime_container,
+    read_process=default_process_identity,
 ) -> None:
     sha = validate_sha(sha)
     port = validate_port(port)
@@ -1120,7 +1203,7 @@ def rollback_release(
     ):
         raise ReleaseError("destination is not an rbm-synthetic-trial release")
     own_pid = read_own_pid(destination)
-    before = live_snapshot(listeners, describe, health, sudo_ok, container)
+    before = live_snapshot(listeners, describe, health, sudo_ok, container, read_process)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -1137,10 +1220,10 @@ def rollback_release(
         raise ReleaseError("checkout does not match the requested release")
     write_start_script(destination)
     write_marker(destination, sha, port)
-    after = live_snapshot(listeners, describe, health, sudo_ok, container)
+    after = live_snapshot(listeners, describe, health, sudo_ok, container, read_process)
     assert_live_unchanged(before, after)
     restart_owned(destination, port, kill, spawn, identify)
-    assert_live_unchanged(before, live_snapshot(listeners, describe, health, sudo_ok, container))
+    assert_live_unchanged(before, live_snapshot(listeners, describe, health, sudo_ok, container, read_process))
 
 
 def main(argv: list[str]) -> int:

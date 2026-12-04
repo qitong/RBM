@@ -2157,3 +2157,142 @@ def test_reuseport_einval_does_not_leave_8611_free(monkeypatch, tmp_path):
         )
     assert calls == []
     assert signaled == []
+
+
+def _flash_inspect(container_id: str) -> str:
+    return json.dumps([{
+        "Id": container_id,
+        "Name": "/gigatime-flash",
+        "State": {"Pid": 5150},
+        "Config": {"Image": "gigatime-flash:local"},
+        "NetworkSettings": {
+            "IPAddress": "172.17.0.8",
+            "Ports": {
+                "8600/tcp": [
+                    {"HostIp": "0.0.0.0", "HostPort": "8600"},
+                    {"HostIp": "::", "HostPort": "8600"},
+                ]
+            },
+        },
+    }])
+
+
+def _proxy_command() -> str:
+    return (
+        "/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 "
+        "-host-port 8600 -container-ip 172.17.0.8 -container-port 8600"
+    )
+
+
+def test_two_real_docker_proxies_keep_the_flash_baseline(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    container_id = "d" * 64
+    inspected = _flash_inspect(container_id)
+
+    def run(argv):
+        if argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["docker", "top"]:
+            return subprocess.CompletedProcess(argv, 0, "PID\n5150\n", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+
+    def read_process(pid: int):
+        if pid in {4100, 4101}:
+            return {"executable": "/usr/bin/docker-proxy", "command": _proxy_command()}
+        return None
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4100, 4101}
+        return set()
+
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    before = release.live_snapshot(
+        listeners, lambda *_args: None, lambda: (200, "ok"), lambda: False,
+        release.default_gigatime_container, read_process,
+    )
+    assert before["containerId"] == container_id
+    assert ("0.0.0.0", 8600) in before["ports"]
+    assert before["healthz"] == [200, "ok"]
+    assert before["pids"] == (4100, 4101)
+    release.install_release(
+        str(origin), second, dest, 8611,
+        listeners=listeners,
+        health=lambda: (200, "ok"),
+        container=release.default_gigatime_container,
+        read_process=read_process,
+    )
+    after = release.live_snapshot(
+        listeners, lambda *_args: None, lambda: (200, "ok"), lambda: False,
+        release.default_gigatime_container, read_process,
+    )
+    assert after["containerId"] == before["containerId"]
+    assert after["ports"] == before["ports"]
+    assert after["healthz"] == before["healthz"]
+    signaled = []
+    release.rollback_release(
+        dest, first, 8611,
+        listeners=listeners,
+        health=lambda: (200, "ok"),
+        container=release.default_gigatime_container,
+        read_process=read_process,
+        kill=lambda pid, _sig: signaled.append(pid),
+        spawn=lambda destination, port: signaled.append(("spawn", port)),
+        identify=lambda _pid, _dest: False,
+    )
+    assert signaled == [("spawn", 8611)]
+    assert 4100 not in signaled and 4101 not in signaled
+
+
+def test_command_line_docker_proxy_does_not_impersonate_the_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    inspected = _flash_inspect("e" * 64)
+
+    def run(argv):
+        if argv[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["docker", "top"]:
+            return subprocess.CompletedProcess(argv, 0, "PID\n5150\n", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+
+    def read_process(_pid: int):
+        return {"executable": "/usr/sbin/nginx", "command": _proxy_command()}
+
+    def listeners(port: int):
+        if port == 8600:
+            return {9999}
+        return set()
+
+    calls = []
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git", SHA_A, tmp_path / "empty", 8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+            read_process=read_process,
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest, SHA_B, 8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+            read_process=read_process,
+        )
+    assert calls == []
+    assert signaled == []
