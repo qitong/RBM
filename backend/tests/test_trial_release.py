@@ -426,6 +426,8 @@ def test_unprivileged_lsof_does_not_treat_a_hidden_bind_as_free(monkeypatch, tmp
 
 
 def test_other_process_occupancy_is_unknown_when_lsof_is_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(release.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(release, "default_sudo_ok", lambda: False)
     monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
     monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
     monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
