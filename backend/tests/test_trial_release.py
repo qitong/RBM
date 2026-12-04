@@ -1573,3 +1573,185 @@ def test_confirmed_docker_proxy_with_stable_healthz_can_stay(tmp_path, monkeypat
         ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
     ).strip()
     assert head == first
+
+
+def _quiet_socket_views(monkeypatch) -> None:
+    _hide_other_socket_views(monkeypatch)
+    monkeypatch.setattr(release, "privileged_ss_tcp", lambda _port: set())
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+
+
+def test_probe_failure_does_not_treat_8611_as_free(monkeypatch, tmp_path):
+    def refuse_socket(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    _quiet_socket_views(monkeypatch)
+    monkeypatch.setattr(release.socket, "socket", refuse_socket)
+    assert release.exclusive_bind_probe(8611) == "failed"
+    assert release.default_listeners(8611) is None
+    calls = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert calls == []
+    assert signaled == []
+
+
+def test_only_an_exclusive_bind_can_prove_8611_is_free(monkeypatch):
+    class Probe:
+        def __init__(self):
+            self.exclusive = False
+
+        def setsockopt(self, level, option, value):
+            if level == socket.SOL_SOCKET and option == socket.SO_REUSEADDR and value == 0:
+                self.exclusive = True
+
+        def bind(self, _address):
+            if not self.exclusive:
+                raise OSError(errno.EADDRINUSE, "Address already in use")
+
+        def close(self):
+            return None
+
+    _quiet_socket_views(monkeypatch)
+    monkeypatch.setattr(release.socket, "socket", lambda *_args, **_kwargs: Probe())
+    assert release.exclusive_bind_probe(8611) == "free"
+    assert release.default_listeners(8611) == set()
+
+
+@pytest.mark.parametrize(
+    ("errno_value", "verdict"),
+    [(errno.EADDRINUSE, "held"), (errno.EACCES, "held"), (errno.ENOBUFS, "failed")],
+)
+def test_bind_errno_is_classified_and_never_means_8611_is_free(monkeypatch, errno_value, verdict):
+    class Probe:
+        def setsockopt(self, *_args, **_kwargs):
+            return None
+
+        def bind(self, address):
+            if address[1] == 8611:
+                raise OSError(errno_value, "bind failed")
+
+        def close(self):
+            return None
+
+    _quiet_socket_views(monkeypatch)
+    monkeypatch.setattr(release.socket, "socket", lambda *_args, **_kwargs: Probe())
+    assert release.exclusive_bind_probe(8611) == verdict
+    assert release.default_listeners(8611) is None
+
+
+def test_live_bind_without_listen_is_not_a_free_8611(monkeypatch):
+    _quiet_socket_views(monkeypatch)
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        held.bind(("127.0.0.1", 8611))
+    except OSError:
+        held.close()
+        pytest.skip("8611 is already taken on this machine")
+    try:
+        assert release.exclusive_bind_probe(8611) == "held"
+        assert release.default_listeners(8611) is None
+    finally:
+        held.close()
+
+
+def _two_docker_proxy_listeners(port: int):
+    if port == 8600:
+        return {4100, 4101}
+    return set()
+
+
+def test_untrusted_docker_proxy_paths_stop_install_and_rollback(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    link = tmp_path / "docker-proxy"
+    link.symlink_to("/usr/sbin/nginx")
+    untrusted = [
+        "docker-proxy",
+        "/usr/bin/../../tmp/docker-proxy",
+        str(link),
+    ]
+    calls = []
+    for executable in untrusted:
+        def describe(_pid, sudo, path=executable):
+            assert sudo is False
+            return {
+                "command": "/usr/bin/docker-proxy -proto tcp -host-port 8600",
+                "executable": path,
+            }
+
+        with pytest.raises(release.ReleaseError, match="left running"):
+            release.install_release(
+                "https://example.invalid/RBM.git",
+                SHA_A,
+                tmp_path / "empty",
+                8611,
+                listeners=_two_docker_proxy_listeners,
+                runner=lambda *_args, **_kwargs: calls.append("git"),
+                describe=describe,
+                health=lambda: (200, "ok"),
+                sudo_ok=lambda: False,
+            )
+    assert calls == []
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+
+    def describe_relative(_pid, sudo):
+        assert sudo is False
+        return {"command": "docker-proxy", "executable": "docker-proxy"}
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=_two_docker_proxy_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            describe=describe_relative,
+            health=lambda: (200, "ok"),
+            sudo_ok=lambda: False,
+        )
+    assert calls == []
+    assert signaled == []
+
+
+def test_two_docker_proxies_need_a_stable_healthz(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+    with pytest.raises(release.ReleaseError, match="healthz"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=_two_docker_proxy_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            describe=_docker_proxy_describe,
+            health=lambda: (500, "down"),
+            sudo_ok=lambda: False,
+        )
+    assert calls == []

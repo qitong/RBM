@@ -6,23 +6,27 @@ may be held by the existing GigaTIME process, or by docker-proxy in front
 of it when /healthz stays 200. Install and rollback read the listen
 fingerprint and /healthz before and after, and both must stay the same.
 They do not signal, restart, or change that process. Identity comes from
-the executable path, not from a command line that merely mentions the
-name. If the listener cannot be identified, including when sudo is
-unavailable, the command exits. A different process on 8600 also exits
-without a signal. Port 8602 stays frozen with no listener: the command
-does not start it and does not signal it. The requested port must be
-free, including a socket that is bound but not yet listening. An empty
-privileged ss result shows that only when the query included bound
-inactive sockets and a second bind succeeded. Any other bind error means
-the port was not shown to be free. The command then exits and does not
-spawn or signal any process. A non-empty directory that is not this
-release is refused. Rollback only signals this trial's own pid. Nothing
-here talks to a remote host.
+the resolved executable path, not from a command line that merely mentions
+the name. A relative path, a path with '..', or a symlink that resolves
+to another program is not that identity. Both docker-proxy listeners have
+to be confirmed together. If the listener cannot be identified, including
+when sudo is unavailable, the command exits. A different process on 8600
+also exits without a signal. Port 8602 stays frozen with no listener: the
+command does not start it and does not signal it. The requested port must
+be free, including a socket that is bound but not yet listening. ss -tanp
+alone cannot show that. An empty privileged ss result counts only when
+the query also included bound inactive sockets and an exclusive bind
+probe returned free. EADDRINUSE and EACCES mean the port is held. Any
+other probe error means it was not shown to be free. The command then
+exits and does not spawn or signal any process. A non-empty directory
+that is not this release is refused. Rollback only signals this trial's
+own pid. Nothing here talks to a remote host.
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -170,43 +174,68 @@ def default_healthz() -> tuple[int, str] | None:
     return int(parts[1]), body.decode("utf-8", errors="replace")
 
 
-def _executable_base(identity: dict) -> str:
+def _executable_text(identity: dict | None) -> str:
+    if not isinstance(identity, dict):
+        return ""
     executable = identity.get("executable")
     if not isinstance(executable, str):
         return ""
-    text = executable.strip()
-    if text == "":
-        return ""
-    return Path(text).name.lower()
+    return executable.strip()
+
+
+def _trusted_executable(identity: dict | None) -> Path | None:
+    """Absolute executable path, or None when the path cannot be trusted.
+
+    A relative path, a path that climbs with '..', or a symlink whose
+    resolved name is different, is not an identity. The command line is
+    not consulted.
+    """
+    text = _executable_text(identity)
+    if text == "" or "\x00" in text:
+        return None
+    raw = Path(text)
+    if not raw.is_absolute() or ".." in raw.parts:
+        return None
+    try:
+        resolved = raw.resolve()
+    except OSError:
+        return None
+    if not resolved.is_absolute() or ".." in resolved.parts or resolved.name == "":
+        return None
+    return resolved
 
 
 def _is_gigatime(identity: dict) -> bool:
-    """True only when the executable itself is the GigaTIME program.
+    """True only when the resolved executable itself is the GigaTIME program.
 
     A command line that merely mentions gigatime, such as a log path, is
     not an identity. nginx is never that program.
     """
-    base = _executable_base(identity)
-    if base == "" or base == "nginx" or base.endswith(".log"):
+    path = _trusted_executable(identity)
+    if path is None:
+        return False
+    base = path.name.lower()
+    if base == "nginx" or base.endswith(".log"):
         return False
     return "gigatime" in base
 
 
 def _is_docker_proxy(identity: dict) -> bool:
-    """True only when the executable is docker-proxy.
+    """True only when the resolved executable is docker-proxy.
 
     The command line is not an identity, including one that contains the
-    GigaTIME name.
+    GigaTIME name. Every listener pid has to match, not just one of them.
     """
-    return _executable_base(identity) == "docker-proxy"
+    path = _trusted_executable(identity)
+    return path is not None and path.name.lower() == "docker-proxy"
 
 
 def _read_listener_identity(pid: int, describe, sudo_ok) -> dict | None:
     identity = describe(pid, False)
-    if identity is None and sudo_ok():
-        identity = describe(pid, True)
-    if identity is None or _executable_base(identity) == "":
-        return None
+    if _trusted_executable(identity) is None and sudo_ok():
+        elevated = describe(pid, True)
+        if elevated is not None:
+            identity = elevated
     return identity
 
 
@@ -235,9 +264,13 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
     identified: list[tuple[int, dict]] = []
     for pid in sorted(pids):
         identity = _read_listener_identity(pid, describe, sudo_ok)
-        if identity is None:
+        if identity is None or _executable_text(identity) == "":
             raise ReleaseError(
                 "cannot identify the process on 8600; existing processes were left running"
+            )
+        if _trusted_executable(identity) is None:
+            raise ReleaseError(
+                "cannot trust the executable path on 8600; existing processes were left running"
             )
         identified.append((pid, identity))
     docker = all(_is_docker_proxy(identity) for _pid, identity in identified)
@@ -400,29 +433,79 @@ def sockets_bound_by_this_process(port: int) -> set[int]:
     return set()
 
 
-def port_is_bound(port: int) -> bool:
-    """True when a bind probe does not show this port is free.
+_HELD_BIND_ERRNOS = frozenset({errno.EADDRINUSE, errno.EACCES})
+_SKIP_BIND_ERRNOS = frozenset({
+    errno.EADDRNOTAVAIL,
+    errno.EAFNOSUPPORT,
+    errno.EPROTONOSUPPORT,
+})
 
-    EADDRINUSE and EACCES mean another socket holds the port. Any other
-    error from bind also means the probe did not prove the port is free.
-    On Linux a socket that has bind() but not listen() often lets the next
-    bind() succeed, so a false result still needs the socket query. Each
-    probe socket is closed. Nothing here signals another process.
+
+def _bind_exclusively(sock, family: int) -> None:
+    """Ask the kernel for an exclusive bind before the probe calls bind().
+
+    SO_REUSEADDR stays off. SO_REUSEPORT stays off where it exists.
+    SO_EXCLUSIVEADDRUSE is set on platforms that have it. A failure here
+    is a failed probe, not a free port.
     """
+    if family == socket.AF_INET6:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+    reuseport = getattr(socket, "SO_REUSEPORT", None)
+    if reuseport is not None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, reuseport, 0)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                raise
+    exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    if exclusive is not None:
+        sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+
+
+def exclusive_bind_probe(port: int) -> str:
+    """Classify an exclusive bind of this port as free, held, or failed.
+
+    ``held`` is only EADDRINUSE or EACCES. ``failed`` is any other probe
+    error, including a socket that could not be opened. ``free`` requires
+    at least one exclusive bind to succeed and no held or failed address.
+    An address that is not configured is skipped, and a probe that could
+    not try any address is failed. Each probe socket is closed. Nothing
+    here signals another process. ``ss -tanp`` is not this answer.
+    """
+    saw_free = False
     for family, host in _bind_addresses():
         try:
             sock = socket.socket(family, socket.SOCK_STREAM)
-        except OSError:
-            continue
+        except OSError as exc:
+            if exc.errno in _SKIP_BIND_ERRNOS:
+                continue
+            return "failed"
         try:
-            if family == socket.AF_INET6:
-                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            sock.bind((host, port))
-        except OSError:
-            return True
+            try:
+                _bind_exclusively(sock, family)
+                sock.bind((host, port))
+            except OSError as exc:
+                if exc.errno in _HELD_BIND_ERRNOS:
+                    return "held"
+                if exc.errno in _SKIP_BIND_ERRNOS:
+                    continue
+                return "failed"
+            saw_free = True
         finally:
             sock.close()
-    return False
+    if not saw_free:
+        return "failed"
+    return "free"
+
+
+def port_is_bound(port: int) -> bool:
+    """True unless an exclusive bind probe showed this port is free.
+
+    Held and failed are both true. A false result still needs a privileged
+    ss query that included bound inactive sockets. Nothing is signalled.
+    """
+    return exclusive_bind_probe(port) != "free"
 
 
 def _lsof_tcp_pids(port: int, argv: list[str]) -> set[int] | None:
