@@ -101,8 +101,8 @@ def required_ports(target: int) -> list[int]:
 
 
 def assert_trial_port_allowed(port: int) -> None:
-    if port == FROZEN_PORT:
-        raise ReleaseError("8602 is frozen and must not be started")
+    if port in (GIGATIME_PORT, FROZEN_PORT):
+        raise ReleaseError("8600 and 8602 cannot be the trial port")
 
 
 def _run_readonly(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
@@ -176,24 +176,23 @@ def _is_gigatime(identity: dict) -> bool:
 def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
     """Read 8600 and 8602. Does not signal either port.
 
-    An unreadable 8600 listener is not confirmed as GigaTIME. 8602 must
-    have no listener. A free 8600 is recorded as free and is not required
-    to be occupied.
+    An unreadable 8600 listener is not confirmed as GigaTIME. An existing
+    listener on 8602 is left untouched and does not by itself stop install.
+    A free 8600 is recorded as free and is not required to be occupied.
     """
     frozen = listeners(FROZEN_PORT)
     if frozen is None:
         raise ReleaseError(
             "cannot tell whether 8602 is listening; existing processes were left running"
         )
-    if frozen:
-        raise ReleaseError("8602 is listening; existing processes were left running")
+    held_8602 = tuple(sorted(frozen))
     pids = listeners(GIGATIME_PORT)
     if pids is None:
         raise ReleaseError(
             "cannot identify the process on 8600; existing processes were left running"
         )
     if not pids:
-        return {"port8600": "free", "port8602": "silent"}
+        return {"port8600": "free", "port8602": held_8602}
     if len(pids) != 1:
         raise ReleaseError(
             "8600 is not the existing GigaTIME process; existing processes were left running"
@@ -222,7 +221,7 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
         "command": identity.get("command") or "",
         "executable": identity.get("executable") or "",
         "healthz": [status, body],
-        "port8602": "silent",
+        "port8602": held_8602,
     }
 
 
@@ -384,16 +383,10 @@ def port_is_bound(port: int) -> bool:
     return False
 
 
-def lsof_tcp_pids(port: int) -> set[int] | None:
-    """Pids with any TCP socket on this port, including bound but not listening."""
+def _lsof_tcp_pids(port: int, argv: list[str]) -> set[int] | None:
     try:
-        result = subprocess.run(
-            ["lsof", "-nP", f"-iTCP:{port}", "-t"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError:
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except (OSError, FileNotFoundError):
         return None
     if result.returncode not in (0, 1):
         return None
@@ -404,13 +397,49 @@ def lsof_tcp_pids(port: int) -> set[int] | None:
     return pids
 
 
+def lsof_tcp_pids(port: int) -> set[int] | None:
+    """Pids with any TCP socket on this port, including bound but not listening."""
+    return _lsof_tcp_pids(port, ["lsof", "-nP", f"-iTCP:{port}", "-t"])
+
+
+def _socket_view_is_complete() -> bool:
+    """True when lsof can see other users' sockets.
+
+    Root can. Otherwise only a non-interactive sudo read can. An empty
+    unprivileged lsof result is not proof that nobody holds the port.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
+        return True
+    return default_sudo_ok()
+
+
+def listeners_visible_across_users(port: int) -> set[int] | None:
+    """Pids from lsof, or None when the view cannot prove the port is free.
+
+    A bind that has not called listen() can be missing from the Linux TCP
+    table while another bind() still succeeds. Without a root-capable lsof,
+    exit status 1 and no output does not show that other user's socket, so
+    the port is not known to be free. Nothing here signals a process.
+    """
+    if _socket_view_is_complete() and getattr(os, "geteuid", lambda: 1)() == 0:
+        return lsof_tcp_pids(port)
+    named = lsof_tcp_pids(port)
+    if named:
+        return named
+    if not _socket_view_is_complete():
+        return None
+    return _lsof_tcp_pids(port, ["sudo", "-n", "lsof", "-nP", f"-iTCP:{port}", "-t"])
+
+
 def default_listeners(port: int) -> set[int] | None:
     """Pids on this port, an empty set only when it is shown to be free, else None.
 
     None stops install and does not signal anyone. On Linux a socket that has
     bind() but not listen() can be missing from the TCP table while another
-    bind() still succeeds. If that holder is another process and lsof is
-    missing or its query fails, the port is not known to be free.
+    bind() still succeeds. An unprivileged lsof that prints nobody is the
+    same result it prints when it cannot see that other user's descriptor,
+    so the port is not known to be free.
     """
     pids = set(sockets_bound_by_this_process(port))
     occupancy = linux_tcp_occupancy(port)
@@ -418,11 +447,11 @@ def default_listeners(port: int) -> set[int] | None:
         listed, table_pids = occupancy
         pids.update(table_pids)
         if listed and not pids:
-            named = lsof_tcp_pids(port)
+            named = listeners_visible_across_users(port)
             if named:
                 return named
             return None
-    named = lsof_tcp_pids(port)
+    named = listeners_visible_across_users(port)
     if named:
         pids.update(named)
     if pids:

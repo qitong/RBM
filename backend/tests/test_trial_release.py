@@ -389,12 +389,40 @@ def test_this_process_bind_is_visible_when_linux_would_allow_another_bind(monkey
 
 
 @pytest.mark.parametrize("table", [None, (False, set())])
-def test_port_is_free_when_lsof_reports_nobody(monkeypatch, table):
+def test_port_is_free_when_a_complete_lsof_view_reports_nobody(monkeypatch, table):
+    monkeypatch.setattr(release.os, "geteuid", lambda: 0)
     monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
     monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: table)
     monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
     monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
-    assert release.default_listeners(PORT) == set()
+    assert release.default_listeners(8611) == set()
+
+
+def test_unprivileged_lsof_does_not_treat_a_hidden_bind_as_free(monkeypatch, tmp_path):
+    monkeypatch.setattr(release.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(release, "default_sudo_ok", lambda: False)
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    assert release.default_listeners(8611) is None
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=runner,
+        )
+    assert calls == []
 
 
 def test_other_process_occupancy_is_unknown_when_lsof_is_unavailable(monkeypatch, tmp_path):
@@ -864,34 +892,48 @@ def test_install_fails_when_8600_healthz_changes(tmp_path, monkeypatch):
         )
 
 
-def test_install_does_not_start_or_signal_8602(tmp_path, monkeypatch):
-    monkeypatch.setattr(release.os, "kill", _refuse_signal)
-    with pytest.raises(release.ReleaseError, match="must not be started"):
+@pytest.mark.parametrize("reserved", [8600, 8602])
+def test_install_and_rollback_reject_reserved_ports(tmp_path, reserved):
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="cannot be the trial port"):
         release.install_release(
             "https://example.invalid/RBM.git",
             SHA_A,
             tmp_path / "empty",
-            8602,
+            reserved,
             listeners=free_listeners,
         )
+    with pytest.raises(release.ReleaseError, match="cannot be the trial port"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            reserved,
+            listeners=free_listeners,
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert signaled == []
 
-    calls = []
+
+def test_existing_8602_listener_does_not_stop_install_or_get_signalled(tmp_path, monkeypatch):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
 
     def listeners(port: int):
         if port == 8602:
             return {77}
         return set()
 
-    with pytest.raises(release.ReleaseError, match="8602 is listening"):
-        release.install_release(
-            "https://example.invalid/RBM.git",
-            SHA_A,
-            tmp_path / "other",
-            8611,
-            listeners=listeners,
-            runner=lambda *_args, **_kwargs: calls.append("git") or (_ for _ in ()).throw(AssertionError("git")),
-        )
-    assert calls == []
+    release.install_release(str(origin), second, dest, 8611, listeners=listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
 
 
 def test_install_fails_when_8602_listener_cannot_be_classified(tmp_path, monkeypatch):
@@ -1021,6 +1063,49 @@ def test_install_fails_when_8611_is_bound_without_listening(tmp_path, monkeypatc
             sock.close()
 
 
+def test_rollback_keeps_the_8600_listener_fingerprint_and_healthz(tmp_path):
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, 8611, listeners=free_listeners)
+    signaled = []
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4242}
+        if port == 8602:
+            return {77}
+        return set()
+
+    def health():
+        return (200, "ok")
+
+    def describe(pid, sudo):
+        assert sudo is False
+        assert pid == 4242
+        return {"command": "gigatime-server", "executable": "/opt/gigatime/bin/server"}
+
+    release.rollback_release(
+        dest,
+        first,
+        8611,
+        listeners=listeners,
+        kill=lambda pid, _sig: signaled.append(pid),
+        spawn=lambda destination, port: signaled.append(("spawn", port)),
+        describe=describe,
+        health=health,
+        sudo_ok=lambda: False,
+        identify=lambda _pid, _dest: False,
+    )
+    assert 4242 not in signaled
+    assert 77 not in signaled
+    assert signaled == [("spawn", 8611)]
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first
+
+
 def test_rollback_does_not_signal_a_foreign_8600_or_start_8602(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     first, second = make_repo(origin)
@@ -1061,7 +1146,7 @@ def test_rollback_does_not_signal_a_foreign_8600_or_start_8602(tmp_path, monkeyp
     ).strip() == before
 
     signaled.clear()
-    with pytest.raises(release.ReleaseError, match="must not be started"):
+    with pytest.raises(release.ReleaseError, match="cannot be the trial port"):
         release.rollback_release(
             dest,
             first,
