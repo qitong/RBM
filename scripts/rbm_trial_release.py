@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Install or roll back the synthetic trial from a fixed git SHA.
 
-The process and compose project name are rbm-synthetic-trial. Ports 8600,
-8602, and the requested port must be free before install. A non-empty
-directory that is not this release is refused. Rollback only signals this
-trial's own pid. Nothing here talks to a remote host.
+The process and compose project name are rbm-synthetic-trial. Ports 8600
+and 8602 belong to other processes and may already be listening. Install
+and rollback only read those ports. They do not fail because those ports
+are listening, and they do not signal, restart, or change those processes.
+The requested port must be free, including a socket that is bound but not
+yet listening. If that port cannot be shown to be free, the command exits
+and does not signal any process. A non-empty directory that is not this
+release is refused. Rollback only signals this trial's own pid. Nothing
+here talks to a remote host.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from pathlib import Path
 PROCESS_NAME = "rbm-synthetic-trial"
 COMPOSE_PROJECT_NAME = "rbm-synthetic-trial"
 MARKER_NAME = ".rbm-trial-release"
-RESERVED_PORTS = (8600, 8602)
+EXTERNAL_PORTS = (8600, 8602)
 START_SCRIPT = '''#!/usr/bin/env python3
 import os
 import sys
@@ -75,12 +80,30 @@ def assert_isolated_name(value: str) -> None:
         raise ReleaseError("name collides with another service")
 
 
-def required_ports(target: int) -> list[int]:
+def external_ports(target: int) -> list[int]:
+    """Live ports other processes may hold. The trial port is never included."""
     ports: list[int] = []
-    for port in (*RESERVED_PORTS, target):
-        if port not in ports:
+    for port in EXTERNAL_PORTS:
+        if port != target and port not in ports:
             ports.append(port)
     return ports
+
+
+def required_ports(target: int) -> list[int]:
+    """Only the requested trial port must be free."""
+    return [target]
+
+
+def observe_external_ports(target: int, listeners) -> dict[int, set[int] | None]:
+    """Read live ports. The result does not gate install or rollback.
+
+    Callers must not signal the returned pids. None means the port could
+    not be classified, which is not a failure for these ports.
+    """
+    observed: dict[int, set[int] | None] = {}
+    for port in external_ports(target):
+        observed[port] = listeners(port)
+    return observed
 
 
 def assert_dest_isolated(dest: Path) -> None:
@@ -640,6 +663,7 @@ def install_release(
     port = validate_port(port)
     destination = Path(dest)
     state = classify_dest(destination, sha, runner)
+    observe_external_ports(port, listeners)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -674,6 +698,7 @@ def rollback_release(
     ):
         raise ReleaseError("destination is not an rbm-synthetic-trial release")
     own_pid = read_own_pid(destination)
+    observe_external_ports(port, listeners)
     ensure_ports_available(
         required_ports(port),
         port,

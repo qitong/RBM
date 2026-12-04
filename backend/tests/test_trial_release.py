@@ -95,8 +95,13 @@ def assert_still_listening(sock: socket.socket, port: int) -> None:
     probe.close()
 
 
-def test_guarded_ports_include_reserved_and_candidate():
-    assert release.required_ports(8611) == [8600, 8602, 8611]
+def test_only_the_trial_port_must_be_free():
+    assert release.required_ports(8611) == [8611]
+    assert release.external_ports(8611) == [8600, 8602]
+    assert 8600 not in release.required_ports(8611)
+    assert 8602 not in release.required_ports(8611)
+    assert release.external_ports(8600) == [8602]
+    assert release.required_ports(8600) == [8600]
     assert "emulatrx" not in release.PROCESS_NAME
     assert "gigatime" not in release.PROCESS_NAME
     assert release.COMPOSE_PROJECT_NAME == release.PROCESS_NAME
@@ -487,16 +492,17 @@ def test_install_refuses_a_bound_socket_that_is_not_listening(tmp_path, host):
         sock.close()
 
 
-@pytest.mark.parametrize("busy", [8600, 8602, PORT])
-def test_install_stops_before_git_when_a_guarded_port_is_busy(tmp_path, busy):
+def test_install_stops_before_git_when_the_target_port_is_busy(tmp_path):
     calls = []
+    seen = []
 
     def runner(args, **_kwargs):
         calls.append(args)
         raise AssertionError("git should not run")
 
     def listeners(port: int):
-        return {4242} if port == busy else set()
+        seen.append(port)
+        return {4242} if port == PORT else set()
 
     with pytest.raises(release.ReleaseError, match="left running"):
         release.install_release(
@@ -508,6 +514,8 @@ def test_install_stops_before_git_when_a_guarded_port_is_busy(tmp_path, busy):
             runner=runner,
         )
     assert calls == []
+    assert 8600 in seen
+    assert PORT in seen
 
 
 def test_install_refuses_another_service_directory(tmp_path):
@@ -689,3 +697,210 @@ def test_install_and_rollback_switch_sha_without_listening(tmp_path):
     assert spawned == [(dest, PORT)]
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", PORT), timeout=0.2)
+
+
+def _refuse_signal(*_args, **_kwargs):
+    raise AssertionError("must not signal")
+
+
+@pytest.mark.parametrize("busy", [8600, 8602])
+def test_install_continues_when_a_live_port_has_an_external_listener(tmp_path, busy, monkeypatch):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    seen = []
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+
+    def listeners(port: int):
+        seen.append(port)
+        if port == busy:
+            return {4242}
+        return set()
+
+    release.install_release(str(origin), second, dest, PORT, listeners=listeners)
+    assert busy in seen
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
+    assert (dest / "bin" / release.PROCESS_NAME).is_file()
+
+
+def test_install_continues_when_8600_cannot_be_classified(tmp_path, monkeypatch):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+
+    def listeners(port: int):
+        if port in (8600, 8602):
+            return None
+        return set()
+
+    release.install_release(str(origin), second, dest, 8611, listeners=listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
+
+
+def test_install_fails_when_8611_occupancy_cannot_be_determined(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    def listeners(port: int):
+        if port == 8611:
+            return None
+        if port == 8600:
+            return {5150}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=runner,
+        )
+    assert calls == []
+
+
+def test_install_leaves_a_real_listener_on_8600_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    owned = False
+    try:
+        sock.bind(("127.0.0.1", 8600))
+        sock.listen(1)
+        owned = True
+    except OSError:
+        sock.close()
+        sock = None
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    try:
+        release.install_release(str(origin), second, dest, PORT)
+        head = subprocess.check_output(
+            ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+        ).strip()
+        assert head == second
+        if owned:
+            assert_still_listening(sock, 8600)
+        else:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                probe.bind(("127.0.0.1", 8600))
+            except OSError:
+                pass
+            else:
+                raise AssertionError("8600 was not held")
+            finally:
+                probe.close()
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def test_install_fails_when_8611_is_bound_without_listening(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    owned = False
+    try:
+        sock.bind(("127.0.0.1", 8611))
+        owned = True
+    except OSError:
+        sock.close()
+        sock = None
+    dest = tmp_path / "empty"
+    dest.mkdir()
+    try:
+        with pytest.raises(release.ReleaseError, match="left running"):
+            release.install_release(
+                "https://example.invalid/RBM.git",
+                SHA_A,
+                dest,
+                8611,
+            )
+        assert list(dest.iterdir()) == []
+        if owned:
+            assert_still_bound(sock, 8611, "127.0.0.1")
+        else:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                probe.bind(("127.0.0.1", 8611))
+            except OSError:
+                pass
+            else:
+                raise AssertionError("8611 became free")
+            finally:
+                probe.close()
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def test_rollback_continues_when_8600_and_8602_are_busy(tmp_path, monkeypatch):
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    signaled = []
+    monkeypatch.setattr(release.os, "kill", lambda *args, **_kwargs: signaled.append(args))
+
+    def listeners(port: int):
+        if port == 8600:
+            return {86001}
+        if port == 8602:
+            return {86002}
+        return set()
+
+    release.rollback_release(
+        dest,
+        first,
+        PORT,
+        listeners=listeners,
+        kill=lambda pid, _sig: signaled.append(pid),
+        spawn=lambda destination, port: signaled.append(("spawn", port)),
+        identify=lambda _pid, _dest: False,
+    )
+    assert 86001 not in signaled
+    assert 86002 not in signaled
+    assert signaled == [("spawn", PORT)]
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first
+
+
+def test_rollback_fails_when_8611_cannot_be_classified(tmp_path):
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+
+    def listeners(port: int):
+        if port == 8611:
+            return None
+        if port == 8600:
+            return {5150}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert signaled == []
+    assert release.read_marker(dest)["sha"] == SHA_A
