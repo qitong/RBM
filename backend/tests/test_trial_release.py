@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import os
 import socket
@@ -1375,3 +1376,200 @@ def test_only_8611_is_accepted_and_nothing_is_spawned(tmp_path, port):
             spawn=lambda *_args, **_kwargs: spawned.append("spawn"),
         )
     assert spawned == []
+
+
+def _ss_query_covers_bound_inactive(argv: list[str]) -> bool:
+    for arg in argv:
+        if arg == "--bound-inactive":
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and "B" in arg[1:]:
+            return True
+    return False
+
+
+def _hide_other_socket_views(monkeypatch) -> None:
+    monkeypatch.setattr(release.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
+    monkeypatch.setattr(release, "_lsof_tcp_pids", lambda _port, _argv: set())
+
+
+def test_empty_ss_is_free_only_when_bound_inactive_was_queried_and_bind_succeeds(monkeypatch):
+    issued: list[list[str]] = []
+
+    def run(argv):
+        issued.append(list(argv))
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="")
+
+    _hide_other_socket_views(monkeypatch)
+    monkeypatch.setattr(release, "_run_readonly", run)
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    assert release.default_listeners(8611) == set()
+    assert any(_ss_query_covers_bound_inactive(argv) for argv in issued)
+
+    issued.clear()
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: True)
+    assert release.default_listeners(8611) is None
+    assert any(_ss_query_covers_bound_inactive(argv) for argv in issued)
+
+
+def test_ss_tanp_misses_a_cross_user_bound_socket_so_install_and_rollback_stop(monkeypatch, tmp_path):
+    """ss -tanp omits a bound inactive socket. -B shows the other user's pid."""
+
+    def run(argv):
+        if not _ss_query_covers_bound_inactive(argv):
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout="")
+        return subprocess.CompletedProcess(
+            args=argv,
+            returncode=0,
+            stdout='UNCONN 0 0 127.0.0.1:8611 0.0.0.0:* users:(("python",pid=9091,fd=4))\n',
+        )
+
+    _hide_other_socket_views(monkeypatch)
+    monkeypatch.setattr(release, "_run_readonly", run)
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    assert release.default_listeners(8611) == {9091}
+
+    calls = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+        )
+    assert calls == []
+
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert calls == []
+    assert signaled == []
+    assert release.read_marker(dest)["sha"] == SHA_A
+
+
+def test_bind_errors_other_than_in_use_do_not_prove_8611_is_free(monkeypatch, tmp_path):
+    class Probe:
+        def setsockopt(self, *_args, **_kwargs):
+            return None
+
+        def bind(self, address):
+            if address[1] == 8611:
+                raise OSError(errno.ENOBUFS, "No buffer space available")
+
+        def close(self):
+            return None
+
+    _hide_other_socket_views(monkeypatch)
+    monkeypatch.setattr(release, "privileged_ss_tcp", lambda _port: set())
+    monkeypatch.setattr(release.socket, "socket", lambda *_args, **_kwargs: Probe())
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    assert release.port_is_bound(8611) is True
+    assert release.default_listeners(8611) is None
+
+    calls = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    signaled = []
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert calls == []
+    assert signaled == []
+    assert release.read_marker(dest)["sha"] == SHA_A
+
+
+def _docker_proxy_describe(pid, sudo):
+    assert sudo is False
+    command = "/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 8600 -container-port 8080"
+    assert "gigatime" not in command
+    return {"command": command, "executable": "/usr/bin/docker-proxy", "pid": pid}
+
+
+def test_confirmed_docker_proxy_with_stable_healthz_can_stay(tmp_path, monkeypatch):
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    health = []
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4100, 4101}
+        if port == 8602:
+            return set()
+        return set()
+
+    def describe(pid, sudo):
+        found = _docker_proxy_describe(pid, sudo)
+        assert found["executable"] == "/usr/bin/docker-proxy"
+        return found
+
+    def read_health():
+        health.append((200, "ok"))
+        return (200, "ok")
+
+    dest = tmp_path / "trial"
+    release.install_release(
+        str(origin),
+        second,
+        dest,
+        8611,
+        listeners=listeners,
+        describe=describe,
+        health=read_health,
+        sudo_ok=lambda: False,
+    )
+    signaled = []
+    release.rollback_release(
+        dest,
+        first,
+        8611,
+        listeners=listeners,
+        describe=describe,
+        health=read_health,
+        sudo_ok=lambda: False,
+        kill=lambda pid, _sig: signaled.append(pid),
+        spawn=lambda destination, port: signaled.append(("spawn", port)),
+        identify=lambda _pid, _dest: False,
+    )
+    assert health
+    assert set(health) == {(200, "ok")}
+    assert 4100 not in signaled
+    assert 4101 not in signaled
+    assert signaled == [("spawn", 8611)]
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first

@@ -2,24 +2,27 @@
 """Install or roll back the synthetic trial from a fixed git SHA.
 
 The process and compose project name are rbm-synthetic-trial. Port 8600
-may be held by the existing GigaTIME process. Install and rollback read
-its listen fingerprint and /healthz before and after, and both must stay
-the same. They do not signal, restart, or change that process. If the
-listener cannot be identified, including when sudo is unavailable, the
-command exits and does not treat the port as confirmed GigaTIME. A
-different process on 8600 also exits the command without a signal. Port
-8602 stays frozen with no listener: the command does not start it and
-does not signal it. The requested port must be free, including a socket
-that is bound but not yet listening. If that port cannot be shown to be
-free, the command exits and does not signal any process. A non-empty
-directory that is not this release is refused. Rollback only signals this
-trial's own pid. Nothing here talks to a remote host.
+may be held by the existing GigaTIME process, or by docker-proxy in front
+of it when /healthz stays 200. Install and rollback read the listen
+fingerprint and /healthz before and after, and both must stay the same.
+They do not signal, restart, or change that process. Identity comes from
+the executable path, not from a command line that merely mentions the
+name. If the listener cannot be identified, including when sudo is
+unavailable, the command exits. A different process on 8600 also exits
+without a signal. Port 8602 stays frozen with no listener: the command
+does not start it and does not signal it. The requested port must be
+free, including a socket that is bound but not yet listening. An empty
+privileged ss result shows that only when the query included bound
+inactive sockets and a second bind succeeded. Any other bind error means
+the port was not shown to be free. The command then exits and does not
+spawn or signal any process. A non-empty directory that is not this
+release is refused. Rollback only signals this trial's own pid. Nothing
+here talks to a remote host.
 """
 
 from __future__ import annotations
 
 import argparse
-import errno
 import hashlib
 import json
 import os
@@ -167,27 +170,54 @@ def default_healthz() -> tuple[int, str] | None:
     return int(parts[1]), body.decode("utf-8", errors="replace")
 
 
+def _executable_base(identity: dict) -> str:
+    executable = identity.get("executable")
+    if not isinstance(executable, str):
+        return ""
+    text = executable.strip()
+    if text == "":
+        return ""
+    return Path(text).name.lower()
+
+
 def _is_gigatime(identity: dict) -> bool:
     """True only when the executable itself is the GigaTIME program.
 
     A command line that merely mentions gigatime, such as a log path, is
     not an identity. nginx is never that program.
     """
-    executable = identity.get("executable")
-    if not isinstance(executable, str) or executable.strip() == "":
-        return False
-    base = Path(executable).name.lower()
-    if base == "nginx" or base.endswith(".log"):
+    base = _executable_base(identity)
+    if base == "" or base == "nginx" or base.endswith(".log"):
         return False
     return "gigatime" in base
+
+
+def _is_docker_proxy(identity: dict) -> bool:
+    """True only when the executable is docker-proxy.
+
+    The command line is not an identity, including one that contains the
+    GigaTIME name.
+    """
+    return _executable_base(identity) == "docker-proxy"
+
+
+def _read_listener_identity(pid: int, describe, sudo_ok) -> dict | None:
+    identity = describe(pid, False)
+    if identity is None and sudo_ok():
+        identity = describe(pid, True)
+    if identity is None or _executable_base(identity) == "":
+        return None
+    return identity
 
 
 def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
     """Read 8600 and 8602. Does not signal either port.
 
-    An unreadable 8600 listener is not confirmed as GigaTIME. An existing
-    listener on 8602 is left untouched and does not by itself stop install.
-    A free 8600 is recorded as free and is not required to be occupied.
+    An unreadable 8600 listener is not confirmed. docker-proxy is confirmed
+    only from its executable, and every listener pid must be that program.
+    An existing listener on 8602 is left untouched and does not by itself
+    stop install. A free 8600 is recorded as free and is not required to be
+    occupied.
     """
     frozen = listeners(FROZEN_PORT)
     if frozen is None:
@@ -202,24 +232,17 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
         )
     if not pids:
         return {"port8600": "free", "port8602": held_8602}
-    if len(pids) != 1:
-        raise ReleaseError(
-            "8600 is not the existing GigaTIME process; existing processes were left running"
-        )
-    pid = next(iter(pids))
-    identity = describe(pid, False)
-    if identity is None and sudo_ok():
-        identity = describe(pid, True)
-    if identity is None:
-        raise ReleaseError(
-            "cannot identify the process on 8600; existing processes were left running"
-        )
-    executable = identity.get("executable")
-    if not isinstance(executable, str) or executable.strip() == "":
-        raise ReleaseError(
-            "cannot identify the process on 8600; existing processes were left running"
-        )
-    if not _is_gigatime(identity):
+    identified: list[tuple[int, dict]] = []
+    for pid in sorted(pids):
+        identity = _read_listener_identity(pid, describe, sudo_ok)
+        if identity is None:
+            raise ReleaseError(
+                "cannot identify the process on 8600; existing processes were left running"
+            )
+        identified.append((pid, identity))
+    docker = all(_is_docker_proxy(identity) for _pid, identity in identified)
+    gigatime = len(identified) == 1 and _is_gigatime(identified[0][1])
+    if not docker and not gigatime:
         raise ReleaseError(
             "8600 is not the existing GigaTIME process; existing processes were left running"
         )
@@ -234,10 +257,10 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
             "GigaTIME /healthz is not healthy; existing processes were left running"
         )
     return {
-        "port8600": "gigatime",
-        "pid": pid,
-        "command": identity.get("command") or "",
-        "executable": identity.get("executable") or "",
+        "port8600": "docker-proxy" if docker else "gigatime",
+        "pids": tuple(pid for pid, _identity in identified),
+        "commands": tuple((identity.get("command") or "") for _pid, identity in identified),
+        "executables": tuple(identity.get("executable") or "" for _pid, identity in identified),
         "healthz": [status, body],
         "port8602": held_8602,
     }
@@ -378,11 +401,13 @@ def sockets_bound_by_this_process(port: int) -> set[int]:
 
 
 def port_is_bound(port: int) -> bool:
-    """True when this process cannot bind the port.
+    """True when a bind probe does not show this port is free.
 
-    On Linux a socket that has bind() but not listen() often does not make
-    the next bind() fail. Callers must also read the kernel TCP table.
-    Each probe socket is closed. Nothing here signals another process.
+    EADDRINUSE and EACCES mean another socket holds the port. Any other
+    error from bind also means the probe did not prove the port is free.
+    On Linux a socket that has bind() but not listen() often lets the next
+    bind() succeed, so a false result still needs the socket query. Each
+    probe socket is closed. Nothing here signals another process.
     """
     for family, host in _bind_addresses():
         try:
@@ -393,9 +418,8 @@ def port_is_bound(port: int) -> bool:
             if family == socket.AF_INET6:
                 sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             sock.bind((host, port))
-        except OSError as exc:
-            if exc.errno in (errno.EADDRINUSE, errno.EACCES):
-                return True
+        except OSError:
+            return True
         finally:
             sock.close()
     return False
@@ -461,24 +485,31 @@ def _ss_local_port(address: str) -> int | None:
     return None
 
 
-def privileged_ss_tcp(port: int) -> set[int] | None:
-    """Pids from a privileged ``ss -tanp``, or an empty set when it shows none.
+def _ss_commands() -> list[list[str]]:
+    """TCP queries whose union covers listening sockets and bound inactive ones.
 
-    None means ss could not prove anything. An empty lsof listing, an empty
-    ``/proc`` table, or a successful second bind is not this answer. A socket
-    with no visible pid is not proof that the port is free. Nothing is signalled.
+    ``ss -a`` still omits TCP bound-inactive sockets. ``-B`` shows only that
+    state, and putting it on the same command replaces the ``-a`` mask, so
+    the two queries stay separate.
     """
-    argv = ["ss", "-H", "-tanp"]
-    geteuid = getattr(os, "geteuid", lambda: 1)
-    if geteuid() != 0:
-        if not default_sudo_ok():
-            return None
-        argv = ["sudo", "-n", *argv]
-    result = _run_readonly(argv)
-    if result is None or result.returncode != 0:
-        return None
+    return [
+        ["ss", "-H", "-tanp"],
+        ["ss", "-H", "-tnpB"],
+    ]
+
+
+def _ss_covers_bound_inactive(argv: list[str]) -> bool:
+    for arg in argv:
+        if arg == "--bound-inactive":
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and "B" in arg[1:]:
+            return True
+    return False
+
+
+def _pids_from_ss_stdout(text: str, port: int) -> set[int] | None:
     pids: set[int] = set()
-    for line in result.stdout.splitlines():
+    for line in text.splitlines():
         fields = line.split()
         if len(fields) < 5 or _ss_local_port(fields[3]) != port:
             continue
@@ -493,13 +524,50 @@ def privileged_ss_tcp(port: int) -> set[int] | None:
     return pids
 
 
+def privileged_ss_tcp(port: int) -> set[int] | None:
+    """Pids from privileged ss, or an empty set only when bound inactive was queried.
+
+    ``ss -tanp`` alone omits a bound socket that has not called listen().
+    An empty result is free only after the bound-inactive query also returned
+    no socket. None means ss could not prove anything. An empty lsof listing,
+    an empty ``/proc`` table, or a successful second bind is not this answer.
+    A socket with no visible pid is not proof that the port is free. Nothing
+    is signalled.
+    """
+    geteuid = getattr(os, "geteuid", lambda: 1)
+    use_sudo = geteuid() != 0
+    if use_sudo and not default_sudo_ok():
+        return None
+    covered = False
+    failed = False
+    pids: set[int] = set()
+    for command in _ss_commands():
+        argv = ["sudo", "-n", *command] if use_sudo else list(command)
+        if _ss_covers_bound_inactive(argv):
+            covered = True
+        result = _run_readonly(argv)
+        if result is None or result.returncode != 0:
+            failed = True
+            continue
+        parsed = _pids_from_ss_stdout(result.stdout, port)
+        if parsed is None:
+            return None
+        pids.update(parsed)
+    if pids:
+        return pids
+    if failed or not covered:
+        return None
+    return set()
+
+
 def default_listeners(port: int) -> set[int] | None:
-    """Pids on this port, an empty set only when privileged ss shows it free.
+    """Pids on this port, an empty set only when it is shown to be free.
 
     None stops install and does not signal anyone. Empty lsof output, an
     empty kernel TCP table, and a successful second bind do not prove the
-    port is free. Privileged ``ss -tanp`` can: no matching socket means free,
-    and a listed pid means occupied.
+    port is free. Privileged ss does only when its query included bound
+    inactive sockets and every bind probe succeeded. A bind error other
+    than a successful second bind means the port is not known to be free.
     """
     pids = set(sockets_bound_by_this_process(port))
     occupancy = linux_tcp_occupancy(port)
