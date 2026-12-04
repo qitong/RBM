@@ -450,14 +450,56 @@ def listeners_visible_across_users(port: int) -> set[int] | None:
     return _lsof_tcp_pids(port, ["sudo", "-n", "lsof", "-nP", f"-iTCP:{port}", "-t"])
 
 
-def default_listeners(port: int) -> set[int] | None:
-    """Pids on this port, an empty set only when it is shown to be free, else None.
+def _ss_local_port(address: str) -> int | None:
+    if address.startswith("["):
+        mark = address.rfind("]:")
+        text = address[mark + 2:] if mark != -1 else ""
+    else:
+        text = address.rsplit(":", 1)[-1]
+    if text.isdigit():
+        return int(text)
+    return None
 
-    None stops install and does not signal anyone. On Linux a socket that has
-    bind() but not listen() can be missing from the TCP table while another
-    bind() still succeeds. An unprivileged lsof that prints nobody is the
-    same result it prints when it cannot see that other user's descriptor,
-    so the port is not known to be free.
+
+def privileged_ss_tcp(port: int) -> set[int] | None:
+    """Pids from a privileged ``ss -tanp``, or an empty set when it shows none.
+
+    None means ss could not prove anything. An empty lsof listing, an empty
+    ``/proc`` table, or a successful second bind is not this answer. A socket
+    with no visible pid is not proof that the port is free. Nothing is signalled.
+    """
+    argv = ["ss", "-H", "-tanp"]
+    geteuid = getattr(os, "geteuid", lambda: 1)
+    if geteuid() != 0:
+        if not default_sudo_ok():
+            return None
+        argv = ["sudo", "-n", *argv]
+    result = _run_readonly(argv)
+    if result is None or result.returncode != 0:
+        return None
+    pids: set[int] = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 5 or _ss_local_port(fields[3]) != port:
+            continue
+        found: set[int] = set()
+        for token in line.split("pid=")[1:]:
+            number = token.split(",", 1)[0]
+            if number.isdigit():
+                found.add(int(number))
+        if not found:
+            return None
+        pids.update(found)
+    return pids
+
+
+def default_listeners(port: int) -> set[int] | None:
+    """Pids on this port, an empty set only when privileged ss shows it free.
+
+    None stops install and does not signal anyone. Empty lsof output, an
+    empty kernel TCP table, and a successful second bind do not prove the
+    port is free. Privileged ``ss -tanp`` can: no matching socket means free,
+    and a listed pid means occupied.
     """
     pids = set(sockets_bound_by_this_process(port))
     occupancy = linux_tcp_occupancy(port)
@@ -474,9 +516,7 @@ def default_listeners(port: int) -> set[int] | None:
         pids.update(named)
     if pids:
         return pids
-    # An empty lsof listing, a successful second bind, or an empty kernel
-    # table does not prove the port is free. A hidden bind stays invisible.
-    return None
+    return privileged_ss_tcp(port)
 
 
 def marker_path(dest: Path) -> Path:

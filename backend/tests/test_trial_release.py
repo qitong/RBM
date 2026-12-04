@@ -395,6 +395,7 @@ def test_port_is_free_when_a_complete_lsof_view_reports_nobody(monkeypatch, tabl
     monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: table)
     monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
     monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    monkeypatch.setattr(release, "privileged_ss_tcp", lambda _port: None)
     assert release.default_listeners(8611) is None
 
 
@@ -1263,6 +1264,7 @@ def test_empty_lsof_and_a_second_bind_do_not_mean_8611_is_free(monkeypatch, tmp_
     monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
     monkeypatch.setattr(release, "_lsof_tcp_pids", lambda _port, _argv: set())
     monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    monkeypatch.setattr(release, "privileged_ss_tcp", lambda _port: None)
     monkeypatch.setattr(release.os, "kill", _refuse_signal)
     assert release.default_listeners(8611) is None
     calls = []
@@ -1276,6 +1278,76 @@ def test_empty_lsof_and_a_second_bind_do_not_mean_8611_is_free(monkeypatch, tmp_
             runner=lambda *_args, **_kwargs: calls.append("git"),
         )
     assert calls == []
+
+
+def test_privileged_ss_names_a_pid_and_blank_output_is_free(monkeypatch):
+    monkeypatch.setattr(release.os, "geteuid", lambda: 0)
+
+    def occupied(_argv):
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='CLOSE 0 0 127.0.0.1:8600 0.0.0.0:* users:(("gigatime-server",pid=50,fd=3))\n',
+        )
+        return completed
+
+    monkeypatch.setattr(release, "_run_readonly", occupied)
+    assert release.privileged_ss_tcp(8600) == {50}
+    monkeypatch.setattr(
+        release,
+        "_run_readonly",
+        lambda _argv: subprocess.CompletedProcess(args=[], returncode=0, stdout=""),
+    )
+    assert release.privileged_ss_tcp(8611) == set()
+
+
+def test_proven_free_8611_keeps_a_stable_listener(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    monkeypatch.setattr(release.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+
+    def ss(port: int):
+        if port == 8600:
+            return {50}
+        return set()
+
+    monkeypatch.setattr(release, "privileged_ss_tcp", ss)
+    assert release.default_listeners(8611) == set()
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(
+        str(origin),
+        second,
+        dest,
+        8611,
+        listeners=release.default_listeners,
+        describe=_gigatime_describe,
+        health=lambda: (200, "ok"),
+        sudo_ok=lambda: False,
+    )
+    signaled = []
+    release.rollback_release(
+        dest,
+        first,
+        8611,
+        listeners=release.default_listeners,
+        describe=_gigatime_describe,
+        health=lambda: (200, "ok"),
+        sudo_ok=lambda: False,
+        kill=lambda pid, _sig: signaled.append(pid),
+        spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        identify=lambda _pid, _dest: False,
+    )
+    assert signaled == ["spawn"]
+    assert 50 not in signaled
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first
 
 
 @pytest.mark.parametrize("port", [8600, 8602, 18761])
