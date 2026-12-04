@@ -10,6 +10,7 @@ trial's own pid. Nothing here talks to a remote host.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shlex
@@ -87,19 +88,41 @@ def assert_dest_isolated(dest: Path) -> None:
     assert_isolated_name(COMPOSE_PROJECT_NAME)
 
 
-def port_is_open(port: int) -> bool:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.2)
-            return sock.connect_ex(("127.0.0.1", port)) == 0
-    except OSError:
-        return True
+def _bind_addresses() -> list[tuple[int, str]]:
+    addresses = [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0")]
+    if socket.has_ipv6:
+        addresses.extend([(socket.AF_INET6, "::1"), (socket.AF_INET6, "::")])
+    return addresses
 
 
-def lsof_listen_pids(port: int) -> set[int] | None:
+def port_is_bound(port: int) -> bool:
+    """True when another socket already holds the port, even before listen().
+
+    Each address is probed on its own socket and then closed. A successful
+    probe does not keep the port, and a failed probe does not stop the holder.
+    """
+    for family, host in _bind_addresses():
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+        except OSError:
+            continue
+        try:
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind((host, port))
+        except OSError as exc:
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+                return True
+        finally:
+            sock.close()
+    return False
+
+
+def lsof_tcp_pids(port: int) -> set[int] | None:
+    """Pids with any TCP socket on this port, including bound but not listening."""
     try:
         result = subprocess.run(
-            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            ["lsof", "-nP", f"-iTCP:{port}", "-t"],
             capture_output=True,
             text=True,
             check=False,
@@ -116,12 +139,13 @@ def lsof_listen_pids(port: int) -> set[int] | None:
 
 
 def default_listeners(port: int) -> set[int] | None:
-    opened = port_is_open(port)
-    pids = lsof_listen_pids(port)
-    if pids is None:
+    pids = lsof_tcp_pids(port)
+    if port_is_bound(port):
+        if pids:
+            return pids
         return None
-    if opened and not pids:
-        return None
+    if not pids:
+        return pids
     return pids
 
 
@@ -154,7 +178,25 @@ def write_marker(dest: Path, sha: str, port: int) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def classify_dest(dest: Path, sha: str) -> str:
+def start_script_path(dest: Path) -> Path:
+    return dest / "bin" / PROCESS_NAME
+
+
+def checked_out_release(dest: Path, sha: str, runner) -> bool:
+    """True only when this directory is a git checkout of sha with the launcher."""
+    if not (dest / ".git").exists():
+        return False
+    script = start_script_path(dest)
+    if not script.is_file():
+        return False
+    try:
+        head = run_git(["git", "-C", str(dest), "rev-parse", "HEAD"], runner)
+    except ReleaseError:
+        return False
+    return head.stdout.strip() == sha
+
+
+def classify_dest(dest: Path, sha: str, runner=subprocess.run) -> str:
     assert_dest_isolated(dest)
     if not dest.exists():
         return "absent"
@@ -171,7 +213,7 @@ def classify_dest(dest: Path, sha: str) -> str:
         and marker.get("process") == PROCESS_NAME
         and marker.get("composeProject") == COMPOSE_PROJECT_NAME
     )
-    if same_release:
+    if same_release and checked_out_release(dest, sha, runner):
         return "current"
     raise ReleaseError("destination is not empty and is not this release")
 
@@ -206,7 +248,7 @@ def run_git(args: list[str], runner) -> subprocess.CompletedProcess[str]:
 
 
 def write_start_script(dest: Path) -> None:
-    path = dest / "bin" / PROCESS_NAME
+    path = start_script_path(dest)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(START_SCRIPT, encoding="utf-8")
     path.chmod(0o755)
@@ -373,7 +415,7 @@ def install_release(
     sha = validate_sha(sha)
     port = validate_port(port)
     destination = Path(dest)
-    state = classify_dest(destination, sha)
+    state = classify_dest(destination, sha, runner)
     ensure_ports_available(
         required_ports(port),
         port,

@@ -119,6 +119,101 @@ def test_install_refuses_nonempty_directory_that_is_not_this_release(tmp_path):
     assert not (dest / release.MARKER_NAME).exists()
 
 
+def bind_held(host: str = "127.0.0.1") -> tuple[socket.socket, int]:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind((host, 0))
+    return sock, sock.getsockname()[1]
+
+
+def assert_still_bound(sock: socket.socket, port: int, host: str) -> None:
+    assert sock.getsockname()[1] == port
+    other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        other.bind((host, port))
+    except OSError:
+        return
+    else:
+        other.close()
+        raise AssertionError("bound socket was released")
+    finally:
+        if other.fileno() != -1:
+            other.close()
+
+
+def test_install_refuses_a_marker_that_is_not_a_checkout(tmp_path):
+    dest = tmp_path / "marked"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, PORT)
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            dest,
+            PORT,
+            listeners=free_listeners,
+            runner=runner,
+        )
+    assert calls == []
+    assert release.read_marker(dest)["sha"] == SHA_A
+    assert not (dest / ".git").exists()
+    assert not (dest / "bin" / release.PROCESS_NAME).exists()
+
+
+def test_install_refuses_a_checkout_without_the_launcher(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    script.unlink()
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
+    assert not script.exists()
+
+
+def test_install_refuses_a_marker_whose_head_differs(tmp_path):
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    subprocess.run(
+        ["git", "-C", str(dest), "checkout", "--detach", first],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first
+    assert release.read_marker(dest)["sha"] == second
+
+
+def test_install_accepts_the_same_checkout_again(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
+    assert (dest / "bin" / release.PROCESS_NAME).is_file()
+
+
 def test_install_refuses_a_busy_target_port_without_stopping_it(tmp_path):
     sock, port = bind_local()
     dest = tmp_path / "empty"
@@ -135,6 +230,34 @@ def test_install_refuses_a_busy_target_port_without_stopping_it(tmp_path):
         assert "left running" in result.stderr
         assert list(dest.iterdir()) == []
         assert_still_listening(sock, port)
+    finally:
+        sock.close()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_install_refuses_a_bound_socket_that_is_not_listening(tmp_path, host):
+    sock, port = bind_held(host)
+    assert port not in {8600, 8602, 8611}
+    dest = tmp_path / "empty"
+    dest.mkdir()
+    try:
+        probe = socket.socket()
+        probe.settimeout(0.2)
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
+        probe.close()
+        found = release.default_listeners(port)
+        assert found not in (set(), None)
+        result = cli([
+            "install",
+            "--repo", "https://example.invalid/RBM.git",
+            "--sha", SHA_A,
+            "--dest", str(dest),
+            "--port", str(port),
+        ])
+        assert result.returncode != 0
+        assert "left running" in result.stderr
+        assert list(dest.iterdir()) == []
+        assert_still_bound(sock, port, host)
     finally:
         sock.close()
 
