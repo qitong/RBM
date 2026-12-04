@@ -101,8 +101,8 @@ def required_ports(target: int) -> list[int]:
 
 
 def assert_trial_port_allowed(port: int) -> None:
-    if port in (GIGATIME_PORT, FROZEN_PORT):
-        raise ReleaseError("8600 and 8602 cannot be the trial port")
+    if port != 8611:
+        raise ReleaseError("trial port must be 8611")
 
 
 def _run_readonly(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
@@ -168,9 +168,18 @@ def default_healthz() -> tuple[int, str] | None:
 
 
 def _is_gigatime(identity: dict) -> bool:
-    command = identity.get("command") or ""
-    executable = identity.get("executable") or ""
-    return "gigatime" in f"{command} {executable}".lower()
+    """True only when the executable itself is the GigaTIME program.
+
+    A command line that merely mentions gigatime, such as a log path, is
+    not an identity. nginx is never that program.
+    """
+    executable = identity.get("executable")
+    if not isinstance(executable, str) or executable.strip() == "":
+        return False
+    base = Path(executable).name.lower()
+    if base == "nginx" or base.endswith(".log"):
+        return False
+    return "gigatime" in base
 
 
 def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
@@ -205,6 +214,11 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
         raise ReleaseError(
             "cannot identify the process on 8600; existing processes were left running"
         )
+    executable = identity.get("executable")
+    if not isinstance(executable, str) or executable.strip() == "":
+        raise ReleaseError(
+            "cannot identify the process on 8600; existing processes were left running"
+        )
     if not _is_gigatime(identity):
         raise ReleaseError(
             "8600 is not the existing GigaTIME process; existing processes were left running"
@@ -215,6 +229,10 @@ def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
             "cannot read GigaTIME /healthz; existing processes were left running"
         )
     status, body = probed
+    if status != 200:
+        raise ReleaseError(
+            "GigaTIME /healthz is not healthy; existing processes were left running"
+        )
     return {
         "port8600": "gigatime",
         "pid": pid,
@@ -456,11 +474,9 @@ def default_listeners(port: int) -> set[int] | None:
         pids.update(named)
     if pids:
         return pids
-    if port_is_bound(port):
-        return None
-    if named is None:
-        return None
-    return set()
+    # An empty lsof listing, a successful second bind, or an empty kernel
+    # table does not prove the port is free. A hidden bind stays invisible.
+    return None
 
 
 def marker_path(dest: Path) -> Path:
