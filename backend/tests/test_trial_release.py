@@ -234,6 +234,51 @@ def test_install_refuses_a_busy_target_port_without_stopping_it(tmp_path):
         sock.close()
 
 
+def test_this_process_bind_is_visible_when_linux_would_allow_another_bind(monkeypatch):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: {os.getpid()})
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    found = release.default_listeners(PORT)
+    assert found == {os.getpid()}
+
+
+def test_unnamed_bind_still_stops_install_without_a_signal(monkeypatch, tmp_path):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
+    monkeypatch.setattr(release, "port_is_bound", lambda port: port == PORT)
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            PORT,
+            listeners=release.default_listeners,
+            runner=runner,
+        )
+    assert calls == []
+
+
+def test_tcp_table_counts_a_bind_that_is_not_listen():
+    port = 18761
+    assert int("4949", 16) == port
+    text = (
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        "   0: 0100007F:4949 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 424242 1 0000000000000000 100 0 0 10 0\n"
+        "   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 99 1 0000000000000000 100 0 0 10 0\n"
+    )
+    assert release._tcp_table_inodes(text, port) == {"424242"}
+    assert release._tcp_table_inodes(text, 0x1F90) == {"99"}
+    assert release._tcp_table_inodes(text, 9) == set()
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
 def test_install_refuses_a_bound_socket_that_is_not_listening(tmp_path, host):
     sock, port = bind_held(host)
@@ -247,6 +292,7 @@ def test_install_refuses_a_bound_socket_that_is_not_listening(tmp_path, host):
         probe.close()
         found = release.default_listeners(port)
         assert found not in (set(), None)
+        assert all(isinstance(pid, int) and pid > 0 for pid in found)
         result = cli([
             "install",
             "--repo", "https://example.invalid/RBM.git",

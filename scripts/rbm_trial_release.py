@@ -95,11 +95,126 @@ def _bind_addresses() -> list[tuple[int, str]]:
     return addresses
 
 
-def port_is_bound(port: int) -> bool:
-    """True when another socket already holds the port, even before listen().
+def _tcp_table_inodes(text: str, port: int) -> set[str]:
+    """Inodes in a /proc/net/tcp table whose local port matches.
 
-    Each address is probed on its own socket and then closed. A successful
-    probe does not keep the port, and a failed probe does not stop the holder.
+    Linux records a bind before listen() as state 07 (TCP_CLOSE). A second
+    bind() can still succeed, so the table is the occupancy record. Any state
+    counts. The probe does not close or signal the holder.
+    """
+    inodes: set[str] = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 10 or not fields[0].endswith(":"):
+            continue
+        local = fields[1]
+        if ":" not in local:
+            continue
+        try:
+            local_port = int(local.rsplit(":", 1)[1], 16)
+        except ValueError:
+            continue
+        inode = fields[9]
+        if local_port == port and inode.isdigit() and int(inode) > 0:
+            inodes.add(inode)
+    return inodes
+
+
+def _pids_for_socket_inodes(inodes: set[str]) -> set[int]:
+    pids: set[int] = set()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return set()
+    for name in names:
+        if not name.isdigit():
+            continue
+        fd_dir = f"/proc/{name}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                if target[len("socket:["):-1] in inodes:
+                    pids.add(int(name))
+                    break
+    return pids
+
+
+def linux_tcp_occupancy(port: int) -> tuple[bool, set[int]] | None:
+    """(listed, pids) from the Linux TCP table, or None when there is no table.
+
+    ``listed`` is true when the port appears in any state. A bound socket that
+    has not called listen() is often absent here; callers still inspect their
+    own descriptors and try bind().
+    """
+    tables = [Path("/proc/net/tcp"), Path("/proc/net/tcp6")]
+    present = [path for path in tables if path.is_file()]
+    if not present:
+        return None
+    inodes: set[str] = set()
+    for path in present:
+        try:
+            text = path.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            return None
+        inodes.update(_tcp_table_inodes(text, port))
+    if not inodes:
+        return False, set()
+    return True, _pids_for_socket_inodes(inodes)
+
+
+def sockets_bound_by_this_process(port: int) -> set[int]:
+    """Return this pid when one of its TCP sockets is already bound to port.
+
+    getsockname() sees the bind itself, including the Linux case where the
+    socket is not listening and a new bind() is still allowed. Only a duplicate
+    descriptor is closed.
+    """
+    fd_dir = "/proc/self/fd"
+    if not os.path.isdir(fd_dir):
+        return set()
+    try:
+        names = os.listdir(fd_dir)
+    except OSError:
+        return set()
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            target = os.readlink(f"{fd_dir}/{name}")
+        except OSError:
+            continue
+        if not (target.startswith("socket:[") and target.endswith("]")):
+            continue
+        fd = int(name)
+        for family in (socket.AF_INET, socket.AF_INET6):
+            try:
+                probed = socket.fromfd(fd, family, socket.SOCK_STREAM)
+            except OSError:
+                continue
+            try:
+                local = probed.getsockname()
+            except OSError:
+                local = None
+            finally:
+                probed.close()
+            if isinstance(local, tuple) and len(local) >= 2 and local[1] == port:
+                return {os.getpid()}
+    return set()
+
+
+def port_is_bound(port: int) -> bool:
+    """True when this process cannot bind the port.
+
+    On Linux a socket that has bind() but not listen() often does not make
+    the next bind() fail. Callers must also read the kernel TCP table.
+    Each probe socket is closed. Nothing here signals another process.
     """
     for family, host in _bind_addresses():
         try:
@@ -139,14 +254,26 @@ def lsof_tcp_pids(port: int) -> set[int] | None:
 
 
 def default_listeners(port: int) -> set[int] | None:
-    pids = lsof_tcp_pids(port)
-    if port_is_bound(port):
-        if pids:
-            return pids
-        return None
-    if not pids:
+    pids = set(sockets_bound_by_this_process(port))
+    occupancy = linux_tcp_occupancy(port)
+    if occupancy is not None:
+        listed, table_pids = occupancy
+        pids.update(table_pids)
+        if listed and not pids:
+            named = lsof_tcp_pids(port)
+            if named:
+                return named
+            return None
+    named = lsof_tcp_pids(port)
+    if named:
+        pids.update(named)
+    if pids:
         return pids
-    return pids
+    if port_is_bound(port):
+        return None
+    if occupancy is None and named is None:
+        return None
+    return set()
 
 
 def marker_path(dest: Path) -> Path:
