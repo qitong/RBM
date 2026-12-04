@@ -703,45 +703,214 @@ def _refuse_signal(*_args, **_kwargs):
     raise AssertionError("must not signal")
 
 
-@pytest.mark.parametrize("busy", [8600, 8602])
-def test_install_continues_when_a_live_port_has_an_external_listener(tmp_path, busy, monkeypatch):
+def _gigatime_describe(pid, sudo):
+    assert sudo is False
+    return {"command": "gigatime-server", "executable": "/opt/gigatime/bin/server"}
+
+
+def test_install_keeps_a_stable_gigatime_listener_on_8600(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)
     dest = tmp_path / "trial"
-    seen = []
     monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    health_calls = []
 
     def listeners(port: int):
-        seen.append(port)
-        if port == busy:
+        if port == 8600:
             return {4242}
         return set()
 
-    release.install_release(str(origin), second, dest, PORT, listeners=listeners)
-    assert busy in seen
+    def health():
+        health_calls.append("healthz")
+        return (200, "ok")
+
+    release.install_release(
+        str(origin),
+        second,
+        dest,
+        8611,
+        listeners=listeners,
+        describe=_gigatime_describe,
+        health=health,
+        sudo_ok=lambda: False,
+    )
+    assert health_calls == ["healthz", "healthz"]
     head = subprocess.check_output(
         ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
     ).strip()
     assert head == second
-    assert (dest / "bin" / release.PROCESS_NAME).is_file()
 
 
-def test_install_continues_when_8600_cannot_be_classified(tmp_path, monkeypatch):
+def test_unreadable_8600_without_sudo_is_not_confirmed_gigatime(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4242}
+        return set()
+
+    def describe(pid, sudo):
+        assert sudo is False
+        assert pid == 4242
+        return None
+
+    with pytest.raises(release.ReleaseError, match="cannot identify the process on 8600") as raised:
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=runner,
+            describe=describe,
+            health=lambda: (200, "ok"),
+            sudo_ok=lambda: False,
+        )
+    assert "existing GigaTIME" not in str(raised.value)
+    assert calls == []
+
+
+def test_sudo_cannot_turn_an_unknown_8600_process_into_gigatime(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+    sudo_reads = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4242}
+        return set()
+
+    def describe(pid, sudo):
+        sudo_reads.append(sudo)
+        if not sudo:
+            return None
+        return {"command": "nginx: master", "executable": "/usr/sbin/nginx"}
+
+    with pytest.raises(release.ReleaseError, match="not the existing GigaTIME") as raised:
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=runner,
+            describe=describe,
+            health=lambda: (200, "ok"),
+            sudo_ok=lambda: True,
+        )
+    assert sudo_reads == [False, True]
+    assert "confirmed" not in str(raised.value)
+    assert calls == []
+
+
+def test_sudo_still_unreadable_8600_is_not_confirmed_gigatime(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    seen = []
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4242}
+        return set()
+
+    def describe(pid, sudo):
+        seen.append(sudo)
+        return None
+
+    with pytest.raises(release.ReleaseError, match="cannot identify the process on 8600") as raised:
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+            describe=describe,
+            sudo_ok=lambda: True,
+        )
+    assert seen == [False, True]
+    assert "existing GigaTIME" not in str(raised.value)
+
+
+def test_install_fails_when_8600_healthz_changes(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)
-    dest = tmp_path / "trial"
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    bodies = iter([(200, "ok"), (200, "changed")])
+
+    def listeners(port: int):
+        if port == 8600:
+            return {4242}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="fingerprint or /healthz changed"):
+        release.install_release(
+            str(origin),
+            second,
+            tmp_path / "trial",
+            8611,
+            listeners=listeners,
+            describe=_gigatime_describe,
+            health=lambda: next(bodies),
+            sudo_ok=lambda: False,
+        )
+
+
+def test_install_does_not_start_or_signal_8602(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    with pytest.raises(release.ReleaseError, match="must not be started"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8602,
+            listeners=free_listeners,
+        )
+
+    calls = []
+
+    def listeners(port: int):
+        if port == 8602:
+            return {77}
+        return set()
+
+    with pytest.raises(release.ReleaseError, match="8602 is listening"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "other",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git") or (_ for _ in ()).throw(AssertionError("git")),
+        )
+    assert calls == []
+
+
+def test_install_fails_when_8602_listener_cannot_be_classified(tmp_path, monkeypatch):
     monkeypatch.setattr(release.os, "kill", _refuse_signal)
 
     def listeners(port: int):
-        if port in (8600, 8602):
+        if port == 8602:
             return None
         return set()
 
-    release.install_release(str(origin), second, dest, 8611, listeners=listeners)
-    head = subprocess.check_output(
-        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
-    ).strip()
-    assert head == second
+    with pytest.raises(release.ReleaseError, match="cannot tell whether 8602"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+        )
 
 
 def test_install_fails_when_8611_occupancy_cannot_be_determined(tmp_path, monkeypatch):
@@ -759,6 +928,11 @@ def test_install_fails_when_8611_occupancy_cannot_be_determined(tmp_path, monkey
             return {5150}
         return set()
 
+    def describe(pid, sudo):
+        assert sudo is False
+        assert pid == 5150
+        return {"command": "gigatime-server", "executable": "/opt/gigatime/bin/server"}
+
     with pytest.raises(release.ReleaseError, match="left running"):
         release.install_release(
             "https://example.invalid/RBM.git",
@@ -767,6 +941,9 @@ def test_install_fails_when_8611_occupancy_cannot_be_determined(tmp_path, monkey
             8611,
             listeners=listeners,
             runner=runner,
+            describe=describe,
+            health=lambda: (200, "ok"),
+            sudo_ok=lambda: False,
         )
     assert calls == []
 
@@ -786,11 +963,9 @@ def test_install_leaves_a_real_listener_on_8600_running(tmp_path, monkeypatch):
     _first, second = make_repo(origin)
     dest = tmp_path / "trial"
     try:
-        release.install_release(str(origin), second, dest, PORT)
-        head = subprocess.check_output(
-            ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
-        ).strip()
-        assert head == second
+        with pytest.raises(release.ReleaseError, match="left running"):
+            release.install_release(str(origin), second, dest, PORT)
+        assert not (dest / ".git").exists()
         if owned:
             assert_still_listening(sock, 8600)
         else:
@@ -846,37 +1021,56 @@ def test_install_fails_when_8611_is_bound_without_listening(tmp_path, monkeypatc
             sock.close()
 
 
-def test_rollback_continues_when_8600_and_8602_are_busy(tmp_path, monkeypatch):
+def test_rollback_does_not_signal_a_foreign_8600_or_start_8602(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     first, second = make_repo(origin)
     dest = tmp_path / "trial"
     release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
     signaled = []
-    monkeypatch.setattr(release.os, "kill", lambda *args, **_kwargs: signaled.append(args))
+    before = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
 
     def listeners(port: int):
         if port == 8600:
             return {86001}
         if port == 8602:
-            return {86002}
+            return set()
         return set()
 
-    release.rollback_release(
-        dest,
-        first,
-        PORT,
-        listeners=listeners,
-        kill=lambda pid, _sig: signaled.append(pid),
-        spawn=lambda destination, port: signaled.append(("spawn", port)),
-        identify=lambda _pid, _dest: False,
-    )
-    assert 86001 not in signaled
-    assert 86002 not in signaled
-    assert signaled == [("spawn", PORT)]
-    head = subprocess.check_output(
+    def describe(pid, sudo):
+        if not sudo:
+            return None
+        return {"command": "nginx", "executable": "/usr/sbin/nginx"}
+
+    with pytest.raises(release.ReleaseError, match="not the existing GigaTIME"):
+        release.rollback_release(
+            dest,
+            first,
+            PORT,
+            listeners=listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda destination, port: signaled.append(("spawn", port)),
+            describe=describe,
+            sudo_ok=lambda: True,
+        )
+    assert signaled == []
+    assert subprocess.check_output(
         ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
-    ).strip()
-    assert head == first
+    ).strip() == before
+
+    signaled.clear()
+    with pytest.raises(release.ReleaseError, match="must not be started"):
+        release.rollback_release(
+            dest,
+            first,
+            8602,
+            listeners=free_listeners,
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda destination, port: signaled.append(("spawn", port)),
+        )
+    assert signaled == []
 
 
 def test_rollback_fails_when_8611_cannot_be_classified(tmp_path):
@@ -901,6 +1095,9 @@ def test_rollback_fails_when_8611_cannot_be_classified(tmp_path):
             runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
             kill=lambda pid, _sig: signaled.append(pid),
             spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            describe=_gigatime_describe,
+            health=lambda: (200, "ok"),
+            sudo_ok=lambda: False,
         )
     assert signaled == []
     assert release.read_marker(dest)["sha"] == SHA_A

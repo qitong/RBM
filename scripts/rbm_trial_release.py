@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Install or roll back the synthetic trial from a fixed git SHA.
 
-The process and compose project name are rbm-synthetic-trial. Ports 8600
-and 8602 belong to other processes and may already be listening. Install
-and rollback only read those ports. They do not fail because those ports
-are listening, and they do not signal, restart, or change those processes.
-The requested port must be free, including a socket that is bound but not
-yet listening. If that port cannot be shown to be free, the command exits
-and does not signal any process. A non-empty directory that is not this
-release is refused. Rollback only signals this trial's own pid. Nothing
-here talks to a remote host.
+The process and compose project name are rbm-synthetic-trial. Port 8600
+may be held by the existing GigaTIME process. Install and rollback read
+its listen fingerprint and /healthz before and after, and both must stay
+the same. They do not signal, restart, or change that process. If the
+listener cannot be identified, including when sudo is unavailable, the
+command exits and does not treat the port as confirmed GigaTIME. A
+different process on 8600 also exits the command without a signal. Port
+8602 stays frozen with no listener: the command does not start it and
+does not signal it. The requested port must be free, including a socket
+that is bound but not yet listening. If that port cannot be shown to be
+free, the command exits and does not signal any process. A non-empty
+directory that is not this release is refused. Rollback only signals this
+trial's own pid. Nothing here talks to a remote host.
 """
 
 from __future__ import annotations
@@ -30,6 +34,8 @@ PROCESS_NAME = "rbm-synthetic-trial"
 COMPOSE_PROJECT_NAME = "rbm-synthetic-trial"
 MARKER_NAME = ".rbm-trial-release"
 EXTERNAL_PORTS = (8600, 8602)
+GIGATIME_PORT = 8600
+FROZEN_PORT = 8602
 START_SCRIPT = '''#!/usr/bin/env python3
 import os
 import sys
@@ -94,16 +100,137 @@ def required_ports(target: int) -> list[int]:
     return [target]
 
 
-def observe_external_ports(target: int, listeners) -> dict[int, set[int] | None]:
-    """Read live ports. The result does not gate install or rollback.
+def assert_trial_port_allowed(port: int) -> None:
+    if port == FROZEN_PORT:
+        raise ReleaseError("8602 is frozen and must not be started")
 
-    Callers must not signal the returned pids. None means the port could
-    not be classified, which is not a failure for these ports.
+
+def _run_readonly(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+
+
+def default_sudo_ok() -> bool:
+    """True only when sudo can run without a password and without a prompt."""
+    result = _run_readonly(["sudo", "-n", "true"])
+    return result is not None and result.returncode == 0
+
+
+def default_describe(pid: int, sudo: bool) -> dict | None:
+    """Read a process command and executable. Never signals the process."""
+    prefix = ["sudo", "-n"] if sudo else []
+    ps = _run_readonly([*prefix, "ps", "-p", str(pid), "-o", "command="])
+    command = None
+    if ps is not None and ps.returncode == 0:
+        command = ps.stdout.strip() or None
+    listed = _run_readonly([*prefix, "lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"])
+    executable = None
+    if listed is not None and listed.returncode == 0:
+        for line in listed.stdout.splitlines():
+            if line.startswith("n") and line[1:]:
+                executable = line[1:]
+                break
+    if command is None and executable is None:
+        return None
+    return {"command": command, "executable": executable}
+
+
+def default_healthz() -> tuple[int, str] | None:
+    """GET http://127.0.0.1:8600/healthz. Read-only; nothing is written."""
+    try:
+        sock = socket.create_connection(("127.0.0.1", GIGATIME_PORT), timeout=2)
+    except OSError:
+        return None
+    try:
+        sock.sendall(
+            b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:8600\r\nConnection: close\r\n\r\n"
+        )
+        chunks: list[bytes] = []
+        while True:
+            block = sock.recv(8192)
+            if not block:
+                break
+            chunks.append(block)
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    head, separator, body = b"".join(chunks).partition(b"\r\n\r\n")
+    if separator != b"\r\n\r\n":
+        return None
+    status_line = head.split(b"\r\n", 1)[0].decode("latin1", errors="replace")
+    parts = status_line.split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        return None
+    return int(parts[1]), body.decode("utf-8", errors="replace")
+
+
+def _is_gigatime(identity: dict) -> bool:
+    command = identity.get("command") or ""
+    executable = identity.get("executable") or ""
+    return "gigatime" in f"{command} {executable}".lower()
+
+
+def live_snapshot(listeners, describe, health, sudo_ok) -> dict:
+    """Read 8600 and 8602. Does not signal either port.
+
+    An unreadable 8600 listener is not confirmed as GigaTIME. 8602 must
+    have no listener. A free 8600 is recorded as free and is not required
+    to be occupied.
     """
-    observed: dict[int, set[int] | None] = {}
-    for port in external_ports(target):
-        observed[port] = listeners(port)
-    return observed
+    frozen = listeners(FROZEN_PORT)
+    if frozen is None:
+        raise ReleaseError(
+            "cannot tell whether 8602 is listening; existing processes were left running"
+        )
+    if frozen:
+        raise ReleaseError("8602 is listening; existing processes were left running")
+    pids = listeners(GIGATIME_PORT)
+    if pids is None:
+        raise ReleaseError(
+            "cannot identify the process on 8600; existing processes were left running"
+        )
+    if not pids:
+        return {"port8600": "free", "port8602": "silent"}
+    if len(pids) != 1:
+        raise ReleaseError(
+            "8600 is not the existing GigaTIME process; existing processes were left running"
+        )
+    pid = next(iter(pids))
+    identity = describe(pid, False)
+    if identity is None and sudo_ok():
+        identity = describe(pid, True)
+    if identity is None:
+        raise ReleaseError(
+            "cannot identify the process on 8600; existing processes were left running"
+        )
+    if not _is_gigatime(identity):
+        raise ReleaseError(
+            "8600 is not the existing GigaTIME process; existing processes were left running"
+        )
+    probed = health()
+    if probed is None:
+        raise ReleaseError(
+            "cannot read GigaTIME /healthz; existing processes were left running"
+        )
+    status, body = probed
+    return {
+        "port8600": "gigatime",
+        "pid": pid,
+        "command": identity.get("command") or "",
+        "executable": identity.get("executable") or "",
+        "healthz": [status, body],
+        "port8602": "silent",
+    }
+
+
+def assert_live_unchanged(before: dict, after: dict) -> None:
+    if before != after:
+        raise ReleaseError(
+            "8600 listen fingerprint or /healthz changed; existing processes were left running"
+        )
 
 
 def assert_dest_isolated(dest: Path) -> None:
@@ -658,12 +785,16 @@ def install_release(
     port: int,
     listeners=default_listeners,
     runner=subprocess.run,
+    describe=default_describe,
+    health=default_healthz,
+    sudo_ok=default_sudo_ok,
 ) -> None:
     sha = validate_sha(sha)
     port = validate_port(port)
+    assert_trial_port_allowed(port)
     destination = Path(dest)
     state = classify_dest(destination, sha, runner)
-    observe_external_ports(port, listeners)
+    before = live_snapshot(listeners, describe, health, sudo_ok)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -671,9 +802,10 @@ def install_release(
         listeners=listeners,
         allow_own=False,
     )
-    if state == "current":
-        return
-    materialize(repo, sha, destination, port, runner)
+    if state != "current":
+        materialize(repo, sha, destination, port, runner)
+    after = live_snapshot(listeners, describe, health, sudo_ok)
+    assert_live_unchanged(before, after)
 
 
 def rollback_release(
@@ -685,9 +817,13 @@ def rollback_release(
     kill=os.kill,
     spawn=default_spawn,
     identify=process_is_ours,
+    describe=default_describe,
+    health=default_healthz,
+    sudo_ok=default_sudo_ok,
 ) -> None:
     sha = validate_sha(sha)
     port = validate_port(port)
+    assert_trial_port_allowed(port)
     destination = Path(dest)
     assert_dest_isolated(destination)
     marker = read_marker(destination)
@@ -698,7 +834,7 @@ def rollback_release(
     ):
         raise ReleaseError("destination is not an rbm-synthetic-trial release")
     own_pid = read_own_pid(destination)
-    observe_external_ports(port, listeners)
+    before = live_snapshot(listeners, describe, health, sudo_ok)
     ensure_ports_available(
         required_ports(port),
         port,
@@ -715,7 +851,10 @@ def rollback_release(
         raise ReleaseError("checkout does not match the requested release")
     write_start_script(destination)
     write_marker(destination, sha, port)
+    after = live_snapshot(listeners, describe, health, sudo_ok)
+    assert_live_unchanged(before, after)
     restart_owned(destination, port, kill, spawn, identify)
+    assert_live_unchanged(before, live_snapshot(listeners, describe, health, sudo_ok))
 
 
 def main(argv: list[str]) -> int:
