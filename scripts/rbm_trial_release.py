@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -265,23 +266,70 @@ def _process_cwd(pid: int) -> str | None:
     return None
 
 
-def process_is_ours(pid: int, dest: Path) -> bool:
-    command = _ps_command(pid)
-    if command is None:
+def _process_executable(pid: int) -> str | None:
+    result = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("n") and line[1:]:
+            return line[1:]
+    return None
+
+
+def command_is_trial(
+    argv: list[str],
+    executable: str | None,
+    cwd: str | None,
+    dest: Path,
+) -> bool:
+    """True only for this trial's python launch, not a reused pid.
+
+    A command that merely contains the process name and the destination path,
+    such as tail following a log under that directory, is not a match.
+    Missing executable or working directory information is not a match.
+    """
+    if not argv or not executable or not cwd:
         return False
-    lowered = command.lower()
+    if not Path(executable).name.lower().startswith("python"):
+        return False
+    lowered = " ".join(argv).lower()
     if "emulatrx" in lowered or "gigatime" in lowered:
         return False
-    if PROCESS_NAME not in command:
+    try:
+        cwd_path = Path(cwd).resolve()
+        resolved = dest.resolve()
+    except OSError:
         return False
-    resolved = dest.resolve()
-    if str(resolved) in command:
-        return True
+    script = resolved / "bin" / PROCESS_NAME
+    backend = resolved / "backend"
+    if argv[0] == PROCESS_NAME and argv[1:3] == ["-m", "src.trial"]:
+        rest = argv[3:]
+        return cwd_path == backend and rest[:1] == ["--host"] and "--port" in rest[1:3]
+    if len(argv) == 2:
+        try:
+            invoked = Path(argv[1]).resolve()
+        except OSError:
+            return False
+        return invoked == script and cwd_path in {resolved, backend}
+    return False
+
+
+def process_is_ours(pid: int, dest: Path) -> bool:
+    command = _ps_command(pid)
+    executable = _process_executable(pid)
     cwd = _process_cwd(pid)
-    if cwd is None:
+    if command is None or executable is None or cwd is None:
         return False
-    cwd_path = Path(cwd).resolve()
-    return cwd_path == resolved or cwd_path == resolved / "backend"
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    return command_is_trial(argv, executable, cwd, dest)
 
 
 def default_spawn(dest: Path, port: int) -> int:

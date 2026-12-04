@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import hmac
 import html
-import ipaddress
 import json
 import os
 import sys
@@ -17,46 +16,11 @@ import uvicorn
 from src.api.main import app as api_app
 from src.rbqm.service import get_store
 from src.rbqm.synthetic import DISCLAIMER
+from src.trial.bind import BindRefused, assert_bind_allowed, normalize_secret
 
 RECORD_ID = "RSK-KRI-101"
 PROCESS_NAME = "rbm-synthetic-trial"
-
-
-class BindRefused(RuntimeError):
-    """The process must not open a socket."""
-
-
-def normalize_secret(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if value.strip() == "":
-        return None
-    return value
-
-
-def is_loopback(host: str) -> bool:
-    value = host.strip().lower()
-    if value.startswith("[") and value.endswith("]"):
-        value = value[1:-1]
-    if "%" in value:
-        value = value.split("%", 1)[0]
-    if value == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(value).is_loopback
-    except ValueError:
-        return False
-
-
-def assert_bind_allowed(host: str, password: str | None) -> None:
-    """Refuse a non-loopback listen when no out-of-repo password is configured.
-
-    This only inspects the host string. It does not open a socket.
-    """
-    if normalize_secret(password) is None and not is_loopback(host):
-        raise BindRefused(
-            f"refusing to listen on host {host!r} without a configured trial password"
-        )
+READ_PATHS = {"/", "/trial", "/trial/", f"/api/rbqm/risks/{RECORD_ID}"}
 
 
 def _digest(value: str) -> bytes:
@@ -160,28 +124,43 @@ def render_trial_page() -> str:
 """
 
 
+def _send_json(status: int, payload: dict, extra_headers: list[tuple[bytes, bytes]] | None = None):
+    body = json.dumps(payload).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"cache-control", b"no-store"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    if extra_headers:
+        headers.extend(extra_headers)
+    return body, headers, status
+
+
 def build_trial_app(password: str | None):
-    """ASGI app: authenticate every request, then show one record or the existing API."""
+    """ASGI app: authenticate, then serve only the one synthetic read."""
 
     async def trial_app(scope, receive, send):
         if scope["type"] != "http":
             await api_app(scope, receive, send)
             return
         if not credentials_match(_header(scope, "authorization"), password):
-            body = b'{"detail":"unauthorized"}'
-            await send({
-                "type": "http.response.start",
-                "status": 401,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"www-authenticate", b'Basic realm="rbm-synthetic-trial", Bearer'),
-                    (b"cache-control", b"no-store"),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                ],
-            })
+            body, headers, status = _send_json(
+                401,
+                {"detail": "unauthorized"},
+                [(b"www-authenticate", b'Basic realm="rbm-synthetic-trial", Bearer')],
+            )
+            await send({"type": "http.response.start", "status": status, "headers": headers})
             await send({"type": "http.response.body", "body": body})
             return
+        method = str(scope.get("method", "GET")).upper()
         path = scope.get("path", "")
+        if method not in {"GET", "HEAD"} or path not in READ_PATHS:
+            status = 405 if method not in {"GET", "HEAD"} else 404
+            detail = "method not allowed" if status == 405 else "not found"
+            body, headers, status = _send_json(status, {"detail": detail})
+            await send({"type": "http.response.start", "status": status, "headers": headers})
+            await send({"type": "http.response.body", "body": body})
+            return
         if path in {"/", "/trial", "/trial/"}:
             body = render_trial_page().encode("utf-8")
             await send({

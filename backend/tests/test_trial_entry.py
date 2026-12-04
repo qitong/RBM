@@ -1,11 +1,20 @@
+import json
+import os
 import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
 from base64 import b64encode
+from pathlib import Path
 from secrets import token_hex
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.api.main import app as open_demo_app
+from src.rbqm.service import get_store
 from src.trial.server import (
     BindRefused,
     assert_bind_allowed,
@@ -13,6 +22,9 @@ from src.trial.server import (
     main,
     parse_args,
 )
+
+BACKEND = Path(__file__).resolve().parents[1]
+PROTOCOL = Path(__file__).resolve().parents[0] / "fixtures" / "synthetic_mist_protocol.txt"
 
 RECORD = "/api/rbqm/risks/RSK-KRI-101"
 
@@ -137,3 +149,132 @@ def test_main_with_password_does_not_bind_wildcard(monkeypatch):
     )
     assert main(["--host", "0.0.0.0", "--port", "9"]) == 0
     assert calls == [{"host": "0.0.0.0", "port": 9, "log_level": "info"}]
+
+
+def env_without_password() -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("RBM_TRIAL_PASSWORD", None)
+    return env
+
+
+def free_port() -> int:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+def assert_port_closed(port: int) -> None:
+    for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        probe = socket.socket(family, socket.SOCK_STREAM)
+        probe.settimeout(0.2)
+        try:
+            assert probe.connect_ex((address, port)) != 0
+        except OSError:
+            pass
+        finally:
+            probe.close()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+def test_demo_entry_refuses_wildcard_without_password(host):
+    port = free_port()
+    assert port != 8611
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "src.api.main:app", "--host", host, "--port", str(port)],
+        cwd=BACKEND,
+        env=env_without_password(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=8)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise AssertionError("uvicorn stayed up on a wildcard host")
+    assert proc.returncode == 2
+    assert "without a configured trial password" in stderr
+    assert stdout == "" or "Uvicorn running" not in stdout
+    assert_port_closed(port)
+
+
+def test_loopback_demo_stays_open_without_password():
+    port = free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "src.api.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=BACKEND,
+        env=env_without_password(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.time() + 10
+        seen = False
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                err = proc.stderr.read() if proc.stderr is not None else ""
+                raise AssertionError(f"loopback demo exited {proc.returncode}: {err}")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.3) as resp:
+                    body = json.loads(resp.read().decode())
+                seen = resp.status == 200 and body == {"status": "ok"}
+                if seen:
+                    break
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                time.sleep(0.1)
+        assert seen
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_authenticated_trial_rejects_writes(tmp_path, monkeypatch):
+    configured = secret()
+    store = tmp_path / "plan.json"
+    monkeypatch.setenv("RBM_CTQ_STORE", str(store))
+    client = TestClient(build_trial_app(configured))
+    headers = bearer(configured)
+    before = get_store().config_version
+    threshold = client.post("/api/rbqm/thresholds", headers=headers, json={
+        "operator": "合成质量员甲",
+        "rules": [{
+            "scope": "site_kri",
+            "ctqId": "CTQ-ICF",
+            "metric": "informed_consent_sd",
+            "dimension": "INFORMED CONSENT",
+            "unit": "SD",
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+            "weight": 0.25,
+            "rationale": "合成",
+        }],
+    })
+    assert threshold.status_code == 405
+    assert get_store().config_version == before
+    protocol = PROTOCOL.read_text(encoding="utf-8")
+    writes = [
+        ("/api/ctq/extract", {"protocolText": protocol}),
+        ("/api/ctq/drafts/DR-0001/approve", {"operator": "合成", "decisions": []}),
+        ("/api/ctq/drafts/DR-0001/reject", {"operator": "合成", "reason": "不批准"}),
+        ("/api/ctq/active/rollback", {"operator": "合成", "reason": "不回滚"}),
+    ]
+    for path, payload in writes:
+        response = client.post(path, headers=headers, json=payload)
+        assert response.status_code == 405
+    assert not store.exists()
+    record = client.get(RECORD, headers=headers)
+    assert record.status_code == 200
+    assert record.json()["data"]["risk"]["id"] == "RSK-KRI-101"
+    page = client.get("/trial", headers=headers)
+    assert "SYN-*" in page.text
+    assert "只读" in page.text
+    assert "不写研究级 QTL" in page.text
+    assert "不合并" in page.text
+    assert "不声称临床最优或监管最优" in page.text

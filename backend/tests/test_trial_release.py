@@ -209,6 +209,58 @@ def test_rollback_leaves_a_foreign_listener_running(tmp_path):
         sock.close()
 
 
+def test_log_tail_is_not_the_trial_process(tmp_path):
+    dest = tmp_path / "trial"
+    command = f"tail -f {dest}/logs/rbm-synthetic-trial.log"
+    assert release.command_is_trial(
+        ["tail", "-f", f"{dest}/logs/{release.PROCESS_NAME}.log"],
+        "/usr/bin/tail",
+        str(dest),
+        dest,
+    ) is False
+    assert command.startswith("tail -f ")
+    assert release.command_is_trial(
+        ["rbm-synthetic-trial", "-m", "src.trial", "--host", "127.0.0.1", "--port", "8611"],
+        sys.executable,
+        str(dest / "backend"),
+        dest,
+    ) is True
+    assert release.command_is_trial(
+        ["rbm-synthetic-trial", "-m", "src.trial", "--host", "127.0.0.1", "--port", "8611"],
+        sys.executable,
+        None,
+        dest,
+    ) is False
+
+
+def test_rollback_does_not_signal_a_reused_pid(tmp_path, monkeypatch):
+    dest = tmp_path / "trial"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, PORT)
+    (dest / "run").mkdir()
+    (dest / "run" / f"{release.PROCESS_NAME}.pid").write_text("424242\n", encoding="utf-8")
+    monkeypatch.setattr(
+        release,
+        "_ps_command",
+        lambda _pid: f"tail -f {dest}/logs/rbm-synthetic-trial.log",
+    )
+    monkeypatch.setattr(release, "_process_executable", lambda _pid: "/usr/bin/tail")
+    monkeypatch.setattr(release, "_process_cwd", lambda _pid: str(dest))
+    signaled = []
+
+    with pytest.raises(release.ReleaseError, match="not signalling"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            PORT,
+            listeners=free_listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert signaled == []
+
+
 def test_rollback_does_not_signal_a_pid_that_is_not_ours(tmp_path):
     dest = tmp_path / "release"
     dest.mkdir()

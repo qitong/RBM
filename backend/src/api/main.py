@@ -8,6 +8,9 @@ from src.edc.forecast import linear_forecast
 from src.api.ctq_routes import router as ctq_router
 from src.api.rbqm_routes import router as rbqm_router
 from src.api.threshold_source_routes import router as threshold_source_router
+from src.trial.bind import install_server_bind_guard
+
+install_server_bind_guard()
 
 app = FastAPI(title="RBM API", version="0.1.0")
 app.include_router(ctq_router)
