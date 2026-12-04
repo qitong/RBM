@@ -1,0 +1,49 @@
+# 合成交互试用的入口、安装和回滚
+
+这份说明只准备以后的试用。现在没有部署，没有试用 URL，也没有在 ymadmin 或 spark-e420 上执行。候选端口是参数 `8611`。GitHub Pages 仍是原来的公开静态演示，不要求登录，也不是这次 GPU 试用。
+
+试用进程名和 compose 项目名都是 `rbm-synthetic-trial`。这个名字不使用 emulatrx 或 gigatime。
+
+## 鉴权覆盖
+
+`python -m src.trial` 是试用进程。`uvicorn src.api.main:app` 始终只在回环地址上作为无登录的本地演示。这个旧入口即使设置了 `RBM_TRIAL_PASSWORD`，也拒绝监听 `0.0.0.0`、`::` 和其他非回环地址，`--reload` 和多个 worker 都在打开套接字之前拒绝启动。没有口令时，试用进程同样拒绝这些地址并且不会打开套接字。若请求实际落在旧入口的非回环套接字上，它不进入原来的写 API，而走试用进程同一套鉴权和只读白名单。GitHub Pages 仍是公开静态演示，不要求登录，也不是这次 GPU 试用。
+
+试用进程默认绑定 `127.0.0.1`。口令只从环境变量 `RBM_TRIAL_PASSWORD` 读取，不设命令行参数，不写入仓库、发布标记、启动脚本或日志。口令缺失、空白、未提供凭据、空凭据或口令错误都返回 401。
+
+已登录的入口只读打开 `/trial` 和合成记录 `GET /api/rbqm/risks/RSK-KRI-101`（研究 `SYN-STUDY-001`，中心 `SYN-SITE-101`）。写方法，包括 `POST /api/rbqm/thresholds` 以及 CtQ 的创建、批准、拒绝和回滚，都会被拒绝，不会转发到原来的 API。页面写明：数据是 SYN-* 合成，点击只读展示，不写研究级 QTL，不合并 CtQ 与 RBQM 两套阈值，不声称临床或监管最优。
+
+## 干净安装
+
+在空目录，或已经装着同一 SHA 的这次发布上执行。这次发布必须是该 SHA 的 Git checkout。核对按该提交的文件清单直接比较工作树内容，不看会被 `assume-unchanged` 跳过的索引状态。`bin/rbm-synthetic-trial` 必须仍是安装时写入的脚本，并且当前用户能够执行它。所有者没有执行权限时失败，即使其他类别仍有执行位。内容或权限不符时失败退出，不改权限、不覆盖它。试用入口文件删掉或改掉也算偏离。只有标记文件不算。目录非空且不是这次发布时失败退出。`8600`、`8602` 和 `--port` 任一被占用时失败退出，包括已经 bind、但还没有 listen 的套接字。无法确认端口空闲时也失败退出，例如占用者是另一进程且 `lsof` 不可用。不停止现有进程。
+
+```bash
+python3 scripts/rbm_trial_release.py install \
+  --repo git@github.com:qitong/RBM.git \
+  --sha <40位小写完整SHA> \
+  --dest /var/lib/rbm-synthetic-trial \
+  --port 8611
+```
+
+安装只检出该 SHA，并写入 `bin/rbm-synthetic-trial`。启动前在目标机的环境里提供口令，不要把口令写进命令行：
+
+```bash
+export RBM_TRIAL_PASSWORD
+export RBM_TRIAL_PORT=8611
+export RBM_TRIAL_HOST=127.0.0.1
+/var/lib/rbm-synthetic-trial/bin/rbm-synthetic-trial
+```
+
+非回环地址必须同时带上未入库的口令，否则进程拒绝启动。
+
+## 回滚
+
+按先前的完整 SHA 切回上一份发布，并只重启 `rbm-synthetic-trial`。端口被其他进程占用，或无法同时确认可执行文件、启动参数和工作目录就是这个试用进程时，命令失败退出，不向那个进程发信号。命令行里只是出现进程名和目录，例如有人在跟踪这个目录下的日志，不会被当成试用进程。
+
+```bash
+python3 scripts/rbm_trial_release.py rollback \
+  --dest /var/lib/rbm-synthetic-trial \
+  --sha <上一份发布的40位小写完整SHA> \
+  --port 8611
+```
+
+回滚同样不会部署到 ymadmin。合并和实际上线要等启曈亲审；合并后的 smoke 和尾网验证都还没有做。

@@ -1,0 +1,691 @@
+import importlib.util
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location(
+    "rbm_trial_release", ROOT / "scripts" / "rbm_trial_release.py"
+)
+release = importlib.util.module_from_spec(SPEC)
+sys.modules["rbm_trial_release"] = release
+SPEC.loader.exec_module(release)
+
+SCRIPT = ROOT / "scripts" / "rbm_trial_release.py"
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+PORT = 18761
+
+
+def free_listeners(_port: int) -> set[int]:
+    return set()
+
+
+def git_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = "RBM Trial Test"
+    env["GIT_AUTHOR_EMAIL"] = "trial-test@example.com"
+    env["GIT_COMMITTER_NAME"] = "RBM Trial Test"
+    env["GIT_COMMITTER_EMAIL"] = "trial-test@example.com"
+    return env
+
+
+def run_git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        env=git_env(),
+        capture_output=True,
+        text=True,
+    )
+
+
+def make_repo(path: Path) -> tuple[str, str]:
+    path.mkdir()
+    subprocess.run(
+        ["git", "init", "-b", "main", str(path)],
+        check=True,
+        env=git_env(),
+        capture_output=True,
+        text=True,
+    )
+    (path / "README").write_text("one\n", encoding="utf-8")
+    run_git(path, "add", "README")
+    run_git(path, "commit", "-m", "one")
+    first = subprocess.check_output(
+        ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    (path / "README").write_text("two\n", encoding="utf-8")
+    run_git(path, "commit", "-am", "two")
+    second = subprocess.check_output(
+        ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    return first, second
+
+
+def cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def bind_local() -> tuple[socket.socket, int]:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    return sock, sock.getsockname()[1]
+
+
+def assert_still_listening(sock: socket.socket, port: int) -> None:
+    sock.settimeout(0.2)
+    while True:
+        try:
+            conn, _addr = sock.accept()
+        except TimeoutError:
+            break
+        conn.close()
+    probe = socket.create_connection(("127.0.0.1", port), timeout=1)
+    probe.close()
+
+
+def test_guarded_ports_include_reserved_and_candidate():
+    assert release.required_ports(8611) == [8600, 8602, 8611]
+    assert "emulatrx" not in release.PROCESS_NAME
+    assert "gigatime" not in release.PROCESS_NAME
+    assert release.COMPOSE_PROJECT_NAME == release.PROCESS_NAME
+
+
+def test_install_refuses_nonempty_directory_that_is_not_this_release(tmp_path):
+    dest = tmp_path / "occupied"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("keep", encoding="utf-8")
+    result = cli([
+        "install",
+        "--repo", "https://example.invalid/RBM.git",
+        "--sha", SHA_A,
+        "--dest", str(dest),
+        "--port", "8611",
+    ])
+    assert result.returncode != 0
+    assert "not this release" in result.stderr
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert not (dest / release.MARKER_NAME).exists()
+
+
+def bind_held(host: str = "127.0.0.1") -> tuple[socket.socket, int]:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind((host, 0))
+    return sock, sock.getsockname()[1]
+
+
+def assert_still_bound(sock: socket.socket, port: int, host: str) -> None:
+    assert sock.getsockname()[1] == port
+    other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        other.bind((host, port))
+    except OSError:
+        return
+    else:
+        other.close()
+        raise AssertionError("bound socket was released")
+    finally:
+        if other.fileno() != -1:
+            other.close()
+
+
+def test_install_refuses_a_marker_that_is_not_a_checkout(tmp_path):
+    dest = tmp_path / "marked"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, PORT)
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            dest,
+            PORT,
+            listeners=free_listeners,
+            runner=runner,
+        )
+    assert calls == []
+    assert release.read_marker(dest)["sha"] == SHA_A
+    assert not (dest / ".git").exists()
+    assert not (dest / "bin" / release.PROCESS_NAME).exists()
+
+
+def test_install_refuses_a_checkout_without_the_launcher(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    script.unlink()
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
+    assert not script.exists()
+
+
+def test_install_refuses_a_marker_whose_head_differs(tmp_path):
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    subprocess.run(
+        ["git", "-C", str(dest), "checkout", "--detach", first],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first
+    assert release.read_marker(dest)["sha"] == second
+
+
+def make_trial_repo(path: Path) -> str:
+    path.mkdir()
+    subprocess.run(
+        ["git", "init", "-b", "main", str(path)],
+        check=True,
+        env=git_env(),
+        capture_output=True,
+        text=True,
+    )
+    entry = path / "backend" / "src" / "trial" / "__main__.py"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    server = path / "backend" / "src" / "trial" / "server.py"
+    server.write_text("APP = 'trial'\n", encoding="utf-8")
+    api = path / "backend" / "src" / "api" / "main.py"
+    api.parent.mkdir(parents=True)
+    api.write_text("APP = 'api'\n", encoding="utf-8")
+    run_git(path, "add", "backend")
+    run_git(path, "commit", "-m", "trial entry")
+    return subprocess.check_output(
+        ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+
+def test_install_refuses_a_deleted_trial_entry_file(tmp_path):
+    origin = tmp_path / "origin"
+    sha = make_trial_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    entry = dest / "backend" / "src" / "trial" / "__main__.py"
+    entry.unlink()
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.classify_dest(dest, sha)
+    assert not entry.exists()
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == sha
+    assert release.read_marker(dest)["sha"] == sha
+
+
+def test_install_refuses_a_modified_trial_entry_file(tmp_path):
+    origin = tmp_path / "origin"
+    sha = make_trial_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    server = dest / "backend" / "src" / "trial" / "server.py"
+    server.write_text("APP = 'changed'\n", encoding="utf-8")
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    assert server.read_text(encoding="utf-8") == "APP = 'changed'\n"
+    assert release.read_marker(dest)["sha"] == sha
+
+
+def test_install_refuses_a_deleted_file_marked_assume_unchanged(tmp_path):
+    origin = tmp_path / "origin"
+    make_trial_repo(origin)
+    bind = origin / "backend" / "src" / "trial" / "bind.py"
+    bind.write_text("BOUND = True\n", encoding="utf-8")
+    run_git(origin, "add", "backend/src/trial/bind.py")
+    run_git(origin, "commit", "-m", "bind")
+    sha = subprocess.check_output(
+        ["git", "-C", str(origin), "rev-parse", "HEAD"], text=True
+    ).strip()
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    installed = dest / "backend" / "src" / "trial" / "bind.py"
+    subprocess.run(
+        ["git", "-C", str(dest), "update-index", "--assume-unchanged", "backend/src/trial/bind.py"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    installed.unlink()
+    quiet = subprocess.run(
+        ["git", "-C", str(dest), "diff", "--quiet", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    assert quiet.returncode == 0
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.classify_dest(dest, sha)
+    assert not installed.exists()
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == sha
+    assert release.read_marker(dest)["sha"] == sha
+
+
+def test_install_refuses_a_replaced_launcher(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    replacement = "#!/bin/sh\necho other\n"
+    script.write_text(replacement, encoding="utf-8")
+    script.chmod(0o755)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    assert script.read_text(encoding="utf-8") == replacement
+    assert script.stat().st_mode & 0o111 != 0
+    assert release.read_marker(dest)["sha"] == second
+
+
+def test_install_refuses_a_launcher_that_is_not_executable(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    script.chmod(0o644)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    assert script.stat().st_mode & 0o111 == 0
+    assert script.read_text(encoding="utf-8") == release.START_SCRIPT
+
+
+def test_install_refuses_a_launcher_the_owner_cannot_execute(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    script.chmod(0o401)
+    assert not os.access(script, os.X_OK)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.classify_dest(dest, second)
+    assert script.stat().st_mode & 0o777 == 0o401
+    assert script.read_text(encoding="utf-8") == release.START_SCRIPT
+    assert release.read_marker(dest)["sha"] == second
+
+
+def test_install_accepts_the_same_checkout_again(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == second
+    assert (dest / "bin" / release.PROCESS_NAME).is_file()
+
+
+def test_install_refuses_a_busy_target_port_without_stopping_it(tmp_path):
+    sock, port = bind_local()
+    dest = tmp_path / "empty"
+    dest.mkdir()
+    try:
+        result = cli([
+            "install",
+            "--repo", "https://example.invalid/RBM.git",
+            "--sha", SHA_A,
+            "--dest", str(dest),
+            "--port", str(port),
+        ])
+        assert result.returncode != 0
+        assert "left running" in result.stderr
+        assert list(dest.iterdir()) == []
+        assert_still_listening(sock, port)
+    finally:
+        sock.close()
+
+
+def test_this_process_bind_is_visible_when_linux_would_allow_another_bind(monkeypatch):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: {os.getpid()})
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    found = release.default_listeners(PORT)
+    assert found == {os.getpid()}
+
+
+@pytest.mark.parametrize("table", [None, (False, set())])
+def test_port_is_free_when_lsof_reports_nobody(monkeypatch, table):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: table)
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+    assert release.default_listeners(PORT) == set()
+
+
+def test_other_process_occupancy_is_unknown_when_lsof_is_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
+    monkeypatch.setattr(release, "port_is_bound", lambda _port: False)
+
+    def refuse_signal(*_args, **_kwargs):
+        raise AssertionError("must not signal")
+
+    monkeypatch.setattr(release.os, "kill", refuse_signal)
+    for port in (8600, 8602, PORT):
+        assert release.default_listeners(port) is None
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            PORT,
+            listeners=release.default_listeners,
+            runner=runner,
+        )
+    assert calls == []
+
+
+def test_unnamed_bind_still_stops_install_without_a_signal(monkeypatch, tmp_path):
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: None)
+    monkeypatch.setattr(release, "port_is_bound", lambda port: port == PORT)
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            PORT,
+            listeners=release.default_listeners,
+            runner=runner,
+        )
+    assert calls == []
+
+
+def test_tcp_table_counts_a_bind_that_is_not_listen():
+    port = 18761
+    assert int("4949", 16) == port
+    text = (
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        "   0: 0100007F:4949 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 424242 1 0000000000000000 100 0 0 10 0\n"
+        "   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 99 1 0000000000000000 100 0 0 10 0\n"
+    )
+    assert release._tcp_table_inodes(text, port) == {"424242"}
+    assert release._tcp_table_inodes(text, 0x1F90) == {"99"}
+    assert release._tcp_table_inodes(text, 9) == set()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_install_refuses_a_bound_socket_that_is_not_listening(tmp_path, host):
+    sock, port = bind_held(host)
+    assert port not in {8600, 8602, 8611}
+    dest = tmp_path / "empty"
+    dest.mkdir()
+    try:
+        probe = socket.socket()
+        probe.settimeout(0.2)
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
+        probe.close()
+        found = release.default_listeners(port)
+        assert found not in (set(), None)
+        assert all(isinstance(pid, int) and pid > 0 for pid in found)
+        result = cli([
+            "install",
+            "--repo", "https://example.invalid/RBM.git",
+            "--sha", SHA_A,
+            "--dest", str(dest),
+            "--port", str(port),
+        ])
+        assert result.returncode != 0
+        assert "left running" in result.stderr
+        assert list(dest.iterdir()) == []
+        assert_still_bound(sock, port, host)
+    finally:
+        sock.close()
+
+
+@pytest.mark.parametrize("busy", [8600, 8602, PORT])
+def test_install_stops_before_git_when_a_guarded_port_is_busy(tmp_path, busy):
+    calls = []
+
+    def runner(args, **_kwargs):
+        calls.append(args)
+        raise AssertionError("git should not run")
+
+    def listeners(port: int):
+        return {4242} if port == busy else set()
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            PORT,
+            listeners=listeners,
+            runner=runner,
+        )
+    assert calls == []
+
+
+def test_install_refuses_another_service_directory(tmp_path):
+    with pytest.raises(release.ReleaseError, match="another service"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "emulatrx-data",
+            PORT,
+            listeners=free_listeners,
+        )
+
+
+def test_rollback_refuses_a_directory_that_is_not_a_release(tmp_path):
+    dest = tmp_path / "notes"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("keep", encoding="utf-8")
+    result = cli([
+        "rollback",
+        "--dest", str(dest),
+        "--sha", SHA_B,
+        "--port", "8611",
+    ])
+    assert result.returncode != 0
+    assert "not an rbm-synthetic-trial release" in result.stderr
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_rollback_leaves_a_foreign_listener_running(tmp_path):
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, PORT)
+    before = (dest / release.MARKER_NAME).read_text(encoding="utf-8")
+    sock, port = bind_local()
+    try:
+        result = cli([
+            "rollback",
+            "--dest", str(dest),
+            "--sha", SHA_B,
+            "--port", str(port),
+        ])
+        assert result.returncode != 0
+        assert "left running" in result.stderr
+        assert (dest / release.MARKER_NAME).read_text(encoding="utf-8") == before
+        assert_still_listening(sock, port)
+    finally:
+        sock.close()
+
+
+def test_log_tail_is_not_the_trial_process(tmp_path):
+    dest = tmp_path / "trial"
+    command = f"tail -f {dest}/logs/rbm-synthetic-trial.log"
+    assert release.command_is_trial(
+        ["tail", "-f", f"{dest}/logs/{release.PROCESS_NAME}.log"],
+        "/usr/bin/tail",
+        str(dest),
+        dest,
+    ) is False
+    assert command.startswith("tail -f ")
+    assert release.command_is_trial(
+        ["rbm-synthetic-trial", "-m", "src.trial", "--host", "127.0.0.1", "--port", "8611"],
+        sys.executable,
+        str(dest / "backend"),
+        dest,
+    ) is True
+    assert release.command_is_trial(
+        ["rbm-synthetic-trial", "-m", "src.trial", "--host", "127.0.0.1", "--port", "8611"],
+        sys.executable,
+        None,
+        dest,
+    ) is False
+
+
+def test_rollback_does_not_signal_a_reused_pid(tmp_path, monkeypatch):
+    dest = tmp_path / "trial"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, PORT)
+    (dest / "run").mkdir()
+    (dest / "run" / f"{release.PROCESS_NAME}.pid").write_text("424242\n", encoding="utf-8")
+    monkeypatch.setattr(
+        release,
+        "_ps_command",
+        lambda _pid: f"tail -f {dest}/logs/rbm-synthetic-trial.log",
+    )
+    monkeypatch.setattr(release, "_process_executable", lambda _pid: "/usr/bin/tail")
+    monkeypatch.setattr(release, "_process_cwd", lambda _pid: str(dest))
+    signaled = []
+
+    with pytest.raises(release.ReleaseError, match="not signalling"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            PORT,
+            listeners=free_listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+        )
+    assert signaled == []
+
+
+def test_rollback_does_not_signal_a_pid_that_is_not_ours(tmp_path):
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, PORT)
+    (dest / "run").mkdir()
+    (dest / "run" / f"{release.PROCESS_NAME}.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    signaled = []
+
+    with pytest.raises(release.ReleaseError, match="not signalling"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            PORT,
+            listeners=free_listeners,
+            runner=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("git should not run")),
+            kill=lambda pid, _sig: signaled.append(pid),
+            spawn=lambda *_args, **_kwargs: signaled.append("spawn"),
+            identify=lambda _pid, _dest: False,
+        )
+    assert signaled == []
+
+
+def test_install_and_rollback_switch_sha_without_listening(tmp_path):
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(
+        str(origin),
+        second,
+        dest,
+        PORT,
+        listeners=free_listeners,
+    )
+    script_path = dest / "bin" / release.PROCESS_NAME
+    script = script_path.read_text(encoding="utf-8")
+    assert "rbm-synthetic-trial" in script
+    assert "emulatrx" not in script.lower()
+    assert "gigatime" not in script.lower()
+    assert 'os.environ.get("RBM_TRIAL_PASSWORD"' in script
+    assert "127.0.0.1" in script
+    marker = release.read_marker(dest)
+    assert marker["sha"] == second
+    assert marker["process"] == "rbm-synthetic-trial"
+    assert marker["composeProject"] == "rbm-synthetic-trial"
+    assert "password" not in marker
+    refused = subprocess.run(
+        [sys.executable, str(script_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "RBM_TRIAL_PASSWORD": "", "RBM_TRIAL_HOST": "127.0.0.1", "RBM_TRIAL_PORT": str(PORT)},
+    )
+    assert refused.returncode == 2
+    assert refused.stderr.strip() == "trial password is not configured"
+
+    spawned = []
+
+    def spawn(destination, port):
+        spawned.append((Path(destination), port))
+
+    def kill(*_args):
+        raise AssertionError("rollback signalled a process")
+
+    release.rollback_release(
+        dest,
+        first,
+        PORT,
+        listeners=free_listeners,
+        kill=kill,
+        spawn=spawn,
+        identify=lambda _pid, _dest: False,
+    )
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == first
+    assert release.read_marker(dest)["sha"] == first
+    assert spawned == [(dest, PORT)]
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", PORT), timeout=0.2)

@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""Install or roll back the synthetic trial from a fixed git SHA.
+
+The process and compose project name are rbm-synthetic-trial. Ports 8600,
+8602, and the requested port must be free before install. A non-empty
+directory that is not this release is refused. Rollback only signals this
+trial's own pid. Nothing here talks to a remote host.
+"""
+
+from __future__ import annotations
+
+import argparse
+import errno
+import hashlib
+import json
+import os
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+PROCESS_NAME = "rbm-synthetic-trial"
+COMPOSE_PROJECT_NAME = "rbm-synthetic-trial"
+MARKER_NAME = ".rbm-trial-release"
+RESERVED_PORTS = (8600, 8602)
+START_SCRIPT = '''#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+def main() -> int:
+    password = os.environ.get("RBM_TRIAL_PASSWORD", "")
+    if password.strip() == "":
+        sys.stderr.write("trial password is not configured\\n")
+        return 2
+    backend = Path(__file__).resolve().parents[1] / "backend"
+    os.chdir(backend)
+    host = os.environ.get("RBM_TRIAL_HOST", "127.0.0.1")
+    port = os.environ.get("RBM_TRIAL_PORT", "")
+    if port.strip() == "":
+        sys.stderr.write("trial port is not configured\\n")
+        return 2
+    os.execv(
+        sys.executable,
+        ["rbm-synthetic-trial", "-m", "src.trial", "--host", host, "--port", port],
+    )
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+class ReleaseError(RuntimeError):
+    pass
+
+
+def validate_sha(sha: str) -> str:
+    if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
+        raise ReleaseError("release must be a full 40-character lowercase git SHA")
+    return sha
+
+
+def validate_port(port: int) -> int:
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise ReleaseError("port must be an integer from 1 to 65535")
+    return port
+
+
+def assert_isolated_name(value: str) -> None:
+    lowered = value.lower()
+    if "emulatrx" in lowered or "gigatime" in lowered:
+        raise ReleaseError("name collides with another service")
+
+
+def required_ports(target: int) -> list[int]:
+    ports: list[int] = []
+    for port in (*RESERVED_PORTS, target):
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def assert_dest_isolated(dest: Path) -> None:
+    assert_isolated_name(str(dest))
+    assert_isolated_name(PROCESS_NAME)
+    assert_isolated_name(COMPOSE_PROJECT_NAME)
+
+
+def _bind_addresses() -> list[tuple[int, str]]:
+    addresses = [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0")]
+    if socket.has_ipv6:
+        addresses.extend([(socket.AF_INET6, "::1"), (socket.AF_INET6, "::")])
+    return addresses
+
+
+def _tcp_table_inodes(text: str, port: int) -> set[str]:
+    """Inodes in a /proc/net/tcp table whose local port matches.
+
+    Linux records a bind before listen() as state 07 (TCP_CLOSE). A second
+    bind() can still succeed, so the table is the occupancy record. Any state
+    counts. The probe does not close or signal the holder.
+    """
+    inodes: set[str] = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 10 or not fields[0].endswith(":"):
+            continue
+        local = fields[1]
+        if ":" not in local:
+            continue
+        try:
+            local_port = int(local.rsplit(":", 1)[1], 16)
+        except ValueError:
+            continue
+        inode = fields[9]
+        if local_port == port and inode.isdigit() and int(inode) > 0:
+            inodes.add(inode)
+    return inodes
+
+
+def _pids_for_socket_inodes(inodes: set[str]) -> set[int]:
+    pids: set[int] = set()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return set()
+    for name in names:
+        if not name.isdigit():
+            continue
+        fd_dir = f"/proc/{name}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                if target[len("socket:["):-1] in inodes:
+                    pids.add(int(name))
+                    break
+    return pids
+
+
+def linux_tcp_occupancy(port: int) -> tuple[bool, set[int]] | None:
+    """(listed, pids) from the Linux TCP table, or None when there is no table.
+
+    ``listed`` is true when the port appears in any state. A bound socket that
+    has not called listen() is often absent here; callers still inspect their
+    own descriptors and try bind().
+    """
+    tables = [Path("/proc/net/tcp"), Path("/proc/net/tcp6")]
+    present = [path for path in tables if path.is_file()]
+    if not present:
+        return None
+    inodes: set[str] = set()
+    for path in present:
+        try:
+            text = path.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            return None
+        inodes.update(_tcp_table_inodes(text, port))
+    if not inodes:
+        return False, set()
+    return True, _pids_for_socket_inodes(inodes)
+
+
+def sockets_bound_by_this_process(port: int) -> set[int]:
+    """Return this pid when one of its TCP sockets is already bound to port.
+
+    getsockname() sees the bind itself, including the Linux case where the
+    socket is not listening and a new bind() is still allowed. Only a duplicate
+    descriptor is closed.
+    """
+    fd_dir = "/proc/self/fd"
+    if not os.path.isdir(fd_dir):
+        return set()
+    try:
+        names = os.listdir(fd_dir)
+    except OSError:
+        return set()
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            target = os.readlink(f"{fd_dir}/{name}")
+        except OSError:
+            continue
+        if not (target.startswith("socket:[") and target.endswith("]")):
+            continue
+        fd = int(name)
+        for family in (socket.AF_INET, socket.AF_INET6):
+            try:
+                probed = socket.fromfd(fd, family, socket.SOCK_STREAM)
+            except OSError:
+                continue
+            try:
+                local = probed.getsockname()
+            except OSError:
+                local = None
+            finally:
+                probed.close()
+            if isinstance(local, tuple) and len(local) >= 2 and local[1] == port:
+                return {os.getpid()}
+    return set()
+
+
+def port_is_bound(port: int) -> bool:
+    """True when this process cannot bind the port.
+
+    On Linux a socket that has bind() but not listen() often does not make
+    the next bind() fail. Callers must also read the kernel TCP table.
+    Each probe socket is closed. Nothing here signals another process.
+    """
+    for family, host in _bind_addresses():
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+        except OSError:
+            continue
+        try:
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind((host, port))
+        except OSError as exc:
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+                return True
+        finally:
+            sock.close()
+    return False
+
+
+def lsof_tcp_pids(port: int) -> set[int] | None:
+    """Pids with any TCP socket on this port, including bound but not listening."""
+    try:
+        result = subprocess.run(
+            ["lsof", "-nP", f"-iTCP:{port}", "-t"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None
+    if result.returncode not in (0, 1):
+        return None
+    pids: set[int] = set()
+    for token in result.stdout.split():
+        if token.isdigit():
+            pids.add(int(token))
+    return pids
+
+
+def default_listeners(port: int) -> set[int] | None:
+    """Pids on this port, an empty set only when it is shown to be free, else None.
+
+    None stops install and does not signal anyone. On Linux a socket that has
+    bind() but not listen() can be missing from the TCP table while another
+    bind() still succeeds. If that holder is another process and lsof is
+    missing or its query fails, the port is not known to be free.
+    """
+    pids = set(sockets_bound_by_this_process(port))
+    occupancy = linux_tcp_occupancy(port)
+    if occupancy is not None:
+        listed, table_pids = occupancy
+        pids.update(table_pids)
+        if listed and not pids:
+            named = lsof_tcp_pids(port)
+            if named:
+                return named
+            return None
+    named = lsof_tcp_pids(port)
+    if named:
+        pids.update(named)
+    if pids:
+        return pids
+    if port_is_bound(port):
+        return None
+    if named is None:
+        return None
+    return set()
+
+
+def marker_path(dest: Path) -> Path:
+    return dest / MARKER_NAME
+
+
+def read_marker(dest: Path) -> dict | None:
+    path = marker_path(dest)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ReleaseError("destination is not empty and is not this release") from exc
+    if not isinstance(data, dict):
+        raise ReleaseError("destination is not empty and is not this release")
+    return data
+
+
+def write_marker(dest: Path, sha: str, port: int) -> None:
+    payload = {
+        "process": PROCESS_NAME,
+        "composeProject": COMPOSE_PROJECT_NAME,
+        "sha": sha,
+        "port": port,
+        "defaultBindHost": "127.0.0.1",
+    }
+    path = marker_path(dest)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def start_script_path(dest: Path) -> Path:
+    return dest / "bin" / PROCESS_NAME
+
+
+def _git_result(dest: Path, args: list[str], runner):
+    try:
+        return runner(
+            ["git", "-C", str(dest), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+
+
+def _blob_sha(data: bytes) -> str:
+    prefix = f"blob {len(data)}\0".encode("ascii")
+    return hashlib.sha1(prefix + data).hexdigest()
+
+
+def _tracked_file_matches(dest: Path, relative: str, mode: str, blob: str) -> bool:
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts:
+        return False
+    file = dest / path
+    try:
+        if mode == "120000":
+            if not file.is_symlink():
+                return False
+            data = os.readlink(file).encode()
+        elif mode in {"100644", "100755", "100664"}:
+            if not file.is_file() or file.is_symlink():
+                return False
+            data = file.read_bytes()
+        else:
+            return False
+    except OSError:
+        return False
+    return _blob_sha(data) == blob
+
+
+def _worktree_matches_head(dest: Path, runner) -> bool:
+    """True when every file listed in HEAD is still present with that blob.
+
+    The list comes from the commit tree, not from git diff or the index, so
+    assume-unchanged and skip-worktree cannot hide a deleted or edited file.
+    Untracked files written by install, such as the marker and the launcher,
+    are not in that list.
+    """
+    listed = _git_result(dest, ["ls-tree", "-r", "-z", "HEAD"], runner)
+    if listed is None or listed.returncode != 0:
+        return False
+    seen: set[str] = set()
+    for record in listed.stdout.split("\0"):
+        if not record:
+            continue
+        meta, separator, relative = record.partition("\t")
+        if separator != "\t" or not relative or relative in seen:
+            return False
+        seen.add(relative)
+        parts = meta.split(" ")
+        if len(parts) != 3:
+            return False
+        mode, kind, blob = parts
+        if kind != "blob":
+            return False
+        if len(blob) != 40 or any(char not in "0123456789abcdef" for char in blob):
+            return False
+        if not _tracked_file_matches(dest, relative, mode, blob):
+            return False
+    return True
+
+
+def start_script_matches(dest: Path) -> bool:
+    """True when the launcher text matches and this user can execute it.
+
+    Permission is the access check for the user running install, not any
+    execute bit on the mode. Mode 0401 is not executable by the owner.
+    """
+    path = start_script_path(dest)
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    if text != START_SCRIPT:
+        return False
+    return os.access(path, os.X_OK)
+
+
+def checked_out_release(dest: Path, sha: str, runner) -> bool:
+    """True only when this directory is a clean checkout of sha with the launcher."""
+    if not (dest / ".git").exists():
+        return False
+    if not start_script_matches(dest):
+        return False
+    try:
+        head = run_git(["git", "-C", str(dest), "rev-parse", "HEAD"], runner)
+    except ReleaseError:
+        return False
+    if head.stdout.strip() != sha:
+        return False
+    return _worktree_matches_head(dest, runner)
+
+
+def classify_dest(dest: Path, sha: str, runner=subprocess.run) -> str:
+    assert_dest_isolated(dest)
+    if not dest.exists():
+        return "absent"
+    if not dest.is_dir():
+        raise ReleaseError("destination is not a directory")
+    children = list(dest.iterdir())
+    marker = read_marker(dest)
+    if not children:
+        return "empty"
+    if marker is None:
+        raise ReleaseError("destination is not empty and is not this release")
+    same_release = (
+        marker.get("sha") == sha
+        and marker.get("process") == PROCESS_NAME
+        and marker.get("composeProject") == COMPOSE_PROJECT_NAME
+    )
+    if same_release and checked_out_release(dest, sha, runner):
+        return "current"
+    raise ReleaseError("destination is not empty and is not this release")
+
+
+def ensure_ports_available(
+    ports: list[int],
+    target: int,
+    own_pid: int | None,
+    listeners,
+    allow_own: bool,
+) -> None:
+    for port in ports:
+        pids = listeners(port)
+        if pids is None:
+            raise ReleaseError(
+                "cannot identify the process on a required port; existing processes were left running"
+            )
+        if not pids:
+            continue
+        if allow_own and port == target and own_pid is not None and pids == {own_pid}:
+            continue
+        raise ReleaseError(
+            "required port is already in use; existing processes were left running"
+        )
+
+
+def run_git(args: list[str], runner) -> subprocess.CompletedProcess[str]:
+    result = runner(args, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise ReleaseError("git command failed")
+    return result
+
+
+def write_start_script(dest: Path) -> None:
+    path = start_script_path(dest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(START_SCRIPT, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def materialize(repo: str, sha: str, dest: Path, port: int, runner) -> None:
+    if dest.exists() and any(dest.iterdir()):
+        raise ReleaseError("destination is not empty and is not this release")
+    run_git(["git", "clone", "--no-checkout", repo, str(dest)], runner)
+    run_git(["git", "-C", str(dest), "checkout", "--detach", sha], runner)
+    head = run_git(["git", "-C", str(dest), "rev-parse", "HEAD"], runner)
+    if head.stdout.strip() != sha:
+        raise ReleaseError("checkout does not match the requested release")
+    write_start_script(dest)
+    write_marker(dest, sha, port)
+
+
+def pidfile(dest: Path) -> Path:
+    return dest / "run" / f"{PROCESS_NAME}.pid"
+
+
+def read_own_pid(dest: Path) -> int | None:
+    path = pidfile(dest)
+    if not path.is_file():
+        return None
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw.isdigit():
+        raise ReleaseError("trial pid file is not a process id; not signalling it")
+    return int(raw)
+
+
+def _ps_command(pid: int) -> str | None:
+    result = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    command = result.stdout.strip()
+    return command or None
+
+
+def _process_cwd(pid: int) -> str | None:
+    result = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("n"):
+            return line[1:]
+    return None
+
+
+def _process_executable(pid: int) -> str | None:
+    result = subprocess.run(
+        ["lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("n") and line[1:]:
+            return line[1:]
+    return None
+
+
+def command_is_trial(
+    argv: list[str],
+    executable: str | None,
+    cwd: str | None,
+    dest: Path,
+) -> bool:
+    """True only for this trial's python launch, not a reused pid.
+
+    A command that merely contains the process name and the destination path,
+    such as tail following a log under that directory, is not a match.
+    Missing executable or working directory information is not a match.
+    """
+    if not argv or not executable or not cwd:
+        return False
+    if not Path(executable).name.lower().startswith("python"):
+        return False
+    lowered = " ".join(argv).lower()
+    if "emulatrx" in lowered or "gigatime" in lowered:
+        return False
+    try:
+        cwd_path = Path(cwd).resolve()
+        resolved = dest.resolve()
+    except OSError:
+        return False
+    script = resolved / "bin" / PROCESS_NAME
+    backend = resolved / "backend"
+    if argv[0] == PROCESS_NAME and argv[1:3] == ["-m", "src.trial"]:
+        rest = argv[3:]
+        return cwd_path == backend and rest[:1] == ["--host"] and "--port" in rest[1:3]
+    if len(argv) == 2:
+        try:
+            invoked = Path(argv[1]).resolve()
+        except OSError:
+            return False
+        return invoked == script and cwd_path in {resolved, backend}
+    return False
+
+
+def process_is_ours(pid: int, dest: Path) -> bool:
+    command = _ps_command(pid)
+    executable = _process_executable(pid)
+    cwd = _process_cwd(pid)
+    if command is None or executable is None or cwd is None:
+        return False
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    return command_is_trial(argv, executable, cwd, dest)
+
+
+def default_spawn(dest: Path, port: int) -> int:
+    script = dest / "bin" / PROCESS_NAME
+    if not script.is_file():
+        raise ReleaseError("trial start script is missing")
+    env = os.environ.copy()
+    env["RBM_TRIAL_PORT"] = str(port)
+    env.setdefault("RBM_TRIAL_HOST", "127.0.0.1")
+    proc = subprocess.Popen(
+        [sys.executable, str(script)],
+        cwd=str(dest),
+        env=env,
+        start_new_session=True,
+    )
+    path = pidfile(dest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{proc.pid}\n", encoding="utf-8")
+    return proc.pid
+
+
+def restart_owned(dest: Path, port: int, kill, spawn, identify) -> None:
+    own_pid = read_own_pid(dest)
+    if own_pid is None:
+        spawn(dest, port)
+        return
+    if not identify(own_pid, dest):
+        raise ReleaseError("pid file is not this trial process; not signalling it")
+    kill(own_pid, signal.SIGTERM)
+    spawn(dest, port)
+
+
+def install_release(
+    repo: str,
+    sha: str,
+    dest: Path | str,
+    port: int,
+    listeners=default_listeners,
+    runner=subprocess.run,
+) -> None:
+    sha = validate_sha(sha)
+    port = validate_port(port)
+    destination = Path(dest)
+    state = classify_dest(destination, sha, runner)
+    ensure_ports_available(
+        required_ports(port),
+        port,
+        own_pid=None,
+        listeners=listeners,
+        allow_own=False,
+    )
+    if state == "current":
+        return
+    materialize(repo, sha, destination, port, runner)
+
+
+def rollback_release(
+    dest: Path | str,
+    sha: str,
+    port: int,
+    listeners=default_listeners,
+    runner=subprocess.run,
+    kill=os.kill,
+    spawn=default_spawn,
+    identify=process_is_ours,
+) -> None:
+    sha = validate_sha(sha)
+    port = validate_port(port)
+    destination = Path(dest)
+    assert_dest_isolated(destination)
+    marker = read_marker(destination)
+    if (
+        marker is None
+        or marker.get("process") != PROCESS_NAME
+        or marker.get("composeProject") != COMPOSE_PROJECT_NAME
+    ):
+        raise ReleaseError("destination is not an rbm-synthetic-trial release")
+    own_pid = read_own_pid(destination)
+    ensure_ports_available(
+        required_ports(port),
+        port,
+        own_pid=own_pid,
+        listeners=listeners,
+        allow_own=True,
+    )
+    if own_pid is not None and not identify(own_pid, destination):
+        raise ReleaseError("pid file is not this trial process; not signalling it")
+    run_git(["git", "-C", str(destination), "fetch", "origin"], runner)
+    run_git(["git", "-C", str(destination), "checkout", "--detach", sha], runner)
+    head = run_git(["git", "-C", str(destination), "rev-parse", "HEAD"], runner)
+    if head.stdout.strip() != sha:
+        raise ReleaseError("checkout does not match the requested release")
+    write_start_script(destination)
+    write_marker(destination, sha, port)
+    restart_owned(destination, port, kill, spawn, identify)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="rbm_trial_release")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    install = sub.add_parser("install")
+    install.add_argument("--repo", required=True)
+    install.add_argument("--sha", required=True)
+    install.add_argument("--dest", required=True)
+    install.add_argument("--port", required=True, type=int)
+
+    rollback = sub.add_parser("rollback")
+    rollback.add_argument("--dest", required=True)
+    rollback.add_argument("--sha", required=True)
+    rollback.add_argument("--port", required=True, type=int)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "install":
+            install_release(args.repo, args.sha, args.dest, args.port)
+        else:
+            rollback_release(args.dest, args.sha, args.port)
+    except ReleaseError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
