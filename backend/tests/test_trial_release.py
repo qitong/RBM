@@ -2215,6 +2215,7 @@ def test_two_real_docker_proxies_keep_the_flash_baseline(tmp_path, monkeypatch):
                 f"{executable} -proto tcp -host-ip {host_ip} -host-port 8600 "
                 "-container-ip 172.17.0.8 -container-port 8600 -use-listen-fd"
             ),
+            "listens": [(host_ip, 8600)],
         }
 
     def listeners(port: int):
@@ -2538,3 +2539,40 @@ def test_proxy_filename_without_forwarding_endpoint_stops_install_and_rollback(t
         monkeypatch,
         _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8", command=False),
     )
+
+
+def test_proc_listen_table_keeps_only_this_pids_listen_socket():
+    text = "\n".join([
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+        "   0: 00000000:2198 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12345 1 0000000000000000 100 0 0 10 0",
+        "   1: 0100007F:2198 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 99999 1 0000000000000000 100 0 0 10 0",
+        "   2: 00000000:2198 0100007F:01BB 01 00000000:00000000 00:00000000 00000000     0        0 12345 1 0000000000000000 100 0 0 10 0",
+    ])
+    ipv6 = "\n".join([
+        "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+        "   0: 00000000000000000000000000000000:2198 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12345 1 0000000000000000 100 0 0 10 0",
+    ])
+    assert release._listen_sockets_in_table(text, {"12345"}) == {("0.0.0.0", 8600)}
+    assert release._listen_sockets_in_table(ipv6, {"12345"}) == {("::", 8600)}
+
+
+def test_proxy_command_without_its_listen_socket_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("d1" * 32, running=True))
+    _assert_gate_stops(
+        tmp_path,
+        monkeypatch,
+        _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8"),
+    )
+
+
+def test_listen_socket_that_disagrees_with_the_proxy_stops_install_and_rollback(tmp_path, monkeypatch):
+    _stub_flash_docker(monkeypatch, _inspect_flash("e1" * 32, running=True))
+
+    def read_process(pid: int):
+        info = _proxy_reader("/usr/bin/docker-proxy", "172.17.0.8")(pid)
+        if not isinstance(info, dict):
+            return None
+        info["listens"] = [("127.0.0.1", 8600)]
+        return info
+
+    _assert_gate_stops(tmp_path, monkeypatch, read_process)

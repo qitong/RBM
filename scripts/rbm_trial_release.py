@@ -8,9 +8,9 @@ Install and rollback compare those three before and after, and all three
 must stay the same. They do not signal, restart, or change that container.
 Listener pids inside the container may come from docker top. A host
 docker-proxy does not have to appear there or in State.Pid. It counts only
-when the container is running, the executable is an installed docker-proxy,
-and that pid's host address and container address are the forwarding
-endpoint inspect records for this container. A stopped container can still
+when the container is running and /healthz is 200, the executable is an
+installed docker-proxy, the command names this container's address, and the
+process has a listening socket on that same host address. A stopped container can still
 show the same id and PortBindings; another listener on 8600 is not its
 proxy. A copy named docker-proxy in any other directory is not the
 installed proxy. A command line by itself is not an executable. Install
@@ -221,7 +221,11 @@ def default_process_identity(pid: int) -> dict | None:
     except OSError:
         return None
     command = raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
-    return {"executable": executable, "command": command}
+    return {
+        "executable": executable,
+        "command": command,
+        "listens": _process_listen_sockets(pid),
+    }
 
 
 # Installed locations of the Docker userland proxy. A basename match is not
@@ -346,12 +350,112 @@ def _parse_proxy_command(command) -> dict | None:
     }
 
 
+def _normalize_ip(value) -> str | None:
+    if not _is_ip_address(value):
+        return None
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            packed = socket.inet_pton(family, value)
+        except OSError:
+            continue
+        return socket.inet_ntop(family, packed)
+    return None
+
+
+def _decode_proc_local(local: str) -> tuple[str, int] | None:
+    """Decode one /proc/net/tcp local_address. Nothing is signalled."""
+    ip_hex, separator, port_hex = local.partition(":")
+    if separator != ":" or ip_hex == "" or port_hex == "":
+        return None
+    try:
+        port = int(port_hex, 16)
+    except ValueError:
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    try:
+        if len(ip_hex) == 8:
+            raw = bytes.fromhex(ip_hex)[::-1]
+            family = socket.AF_INET
+        elif len(ip_hex) == 32:
+            raw = b"".join(bytes.fromhex(ip_hex[index:index + 8])[::-1] for index in range(0, 32, 8))
+            family = socket.AF_INET6
+        else:
+            return None
+        address = socket.inet_ntop(family, raw)
+    except (OSError, ValueError):
+        return None
+    return address, port
+
+
+def _listen_sockets_in_table(text: str, inodes: set[str]) -> set[tuple[str, int]]:
+    """LISTEN sockets in one tcp table whose inode this pid holds."""
+    found: set[tuple[str, int]] = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 10 or not fields[0].endswith(":"):
+            continue
+        if fields[3].upper() != "0A" or fields[9] not in inodes:
+            continue
+        decoded = _decode_proc_local(fields[1])
+        if decoded is not None:
+            found.add(decoded)
+    return found
+
+
+def _process_listen_sockets(pid: int) -> list[list[object]]:
+    """Addresses this pid is listening on. Unreadable proc yields nothing.
+
+    Only sockets in TCP_LISTEN count. Nothing is signalled.
+    """
+    inodes: set[str] = set()
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return []
+    for name in names:
+        try:
+            target = os.readlink(f"/proc/{pid}/fd/{name}")
+        except OSError:
+            continue
+        if target.startswith("socket:[") and target.endswith("]"):
+            inode = target[len("socket:["):-1]
+            if inode.isdigit() and int(inode) > 0:
+                inodes.add(inode)
+    found: set[tuple[str, int]] = set()
+    if inodes:
+        for table in (f"/proc/{pid}/net/tcp", f"/proc/{pid}/net/tcp6"):
+            try:
+                text = Path(table).read_text(encoding="ascii", errors="replace")
+            except OSError:
+                continue
+            found.update(_listen_sockets_in_table(text, inodes))
+    return [[address, port] for address, port in sorted(found)]
+
+
+def _listen_bindings(raw) -> set[tuple[str, int]] | None:
+    if not isinstance(raw, (list, tuple)):
+        return None
+    found: set[tuple[str, int]] = set()
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        host, port = item
+        address = _normalize_ip(host)
+        if address is None or isinstance(port, bool) or not isinstance(port, int):
+            return None
+        if not 1 <= port <= 65535:
+            return None
+        found.add((address, port))
+    return found
+
+
 def _proxy_target(pid: int, read_process) -> dict | None:
     """Forwarding endpoint of one host proxy pid. Nothing is signalled.
 
-    The executable and the command have to agree: the kernel path must be
-    an installed docker-proxy, and the command must name the addresses that
-    process is configured to forward. Either one alone is not the endpoint.
+    The installed executable, the command's container address, and a
+    listening socket on the command's host address all have to describe the
+    same proxy. Any one of them alone is not enough.
     """
     try:
         info = read_process(pid)
@@ -359,7 +463,19 @@ def _proxy_target(pid: int, read_process) -> dict | None:
         return None
     if not isinstance(info, dict) or not _trusted_proxy_executable(info.get("executable")):
         return None
-    return _parse_proxy_command(info.get("command"))
+    parsed = _parse_proxy_command(info.get("command"))
+    if parsed is None:
+        return None
+    listens = _listen_bindings(info.get("listens"))
+    host_ip = _normalize_ip(parsed["host_ip"])
+    container_ip = _normalize_ip(parsed["container_ip"])
+    if listens is None or host_ip is None or container_ip is None:
+        return None
+    if (host_ip, parsed["host_port"]) not in listens:
+        return None
+    parsed["host_ip"] = host_ip
+    parsed["container_ip"] = container_ip
+    return parsed
 
 
 def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None:
@@ -367,9 +483,9 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
 
     The container has to be running. docker top and State.Pid are
     in-container processes. A host docker-proxy is accepted only when its
-    pid is listening on a host address this container publishes and its
-    command forwards to this container's address. A matching file name in
-    another directory is not that proxy.
+    installed executable, its command, and its listening socket all name a
+    host address this container publishes and the container address inspect
+    records. A matching file name in another directory is not that proxy.
     """
     if not isinstance(record, dict) or record.get("running") is not True:
         return None
@@ -387,14 +503,22 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
     if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
         return None
     endpoint = record.get("endpoint")
-    if not isinstance(endpoint, dict) or not _is_ip_address(endpoint.get("ip")):
+    endpoint_ip = _normalize_ip(endpoint.get("ip")) if isinstance(endpoint, dict) else None
+    if endpoint_ip is None:
         return None
     container_port = endpoint.get("port")
     if isinstance(container_port, bool) or not isinstance(container_port, int):
         return None
     if not 1 <= container_port <= 65535:
         return None
-    host_bindings = {(host, port) for host, port in mapping if port == GIGATIME_PORT}
+    host_bindings: set[tuple[str, int]] = set()
+    for host, port in mapping:
+        if port != GIGATIME_PORT:
+            continue
+        address = _normalize_ip(host)
+        if address is None:
+            return None
+        host_bindings.add((address, port))
     known = _known_pids(record) or set()
     claimed: list[tuple[str, int]] = []
     for pid in listener_pids:
@@ -406,7 +530,7 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
         host_key = (target["host_ip"], target["host_port"])
         if host_key not in host_bindings or target["host_port"] != GIGATIME_PORT:
             return None
-        if target["container_ip"] != endpoint["ip"] or target["container_port"] != container_port:
+        if target["container_ip"] != endpoint_ip or target["container_port"] != container_port:
             return None
         claimed.append(host_key)
     if listener_pids - known:
@@ -565,7 +689,8 @@ def live_snapshot(listeners, describe, health, sudo_ok, container, read_process=
     the published mapping for 8600, the container address that mapping
     forwards to, and a 200 /healthz. That baseline is required even when no
     listener is bound. A host listener must be the installed docker-proxy
-    for that same forwarding endpoint. describe is not an identity. An
+    for that same forwarding endpoint, and its listening socket must be that
+    host address. describe is not an identity. An
     existing listener on 8602 is left untouched and does not by itself stop
     install.
     """
