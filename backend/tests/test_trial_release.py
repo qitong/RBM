@@ -201,6 +201,62 @@ def test_install_refuses_a_marker_whose_head_differs(tmp_path):
     assert release.read_marker(dest)["sha"] == second
 
 
+def make_trial_repo(path: Path) -> str:
+    path.mkdir()
+    subprocess.run(
+        ["git", "init", "-b", "main", str(path)],
+        check=True,
+        env=git_env(),
+        capture_output=True,
+        text=True,
+    )
+    entry = path / "backend" / "src" / "trial" / "__main__.py"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    server = path / "backend" / "src" / "trial" / "server.py"
+    server.write_text("APP = 'trial'\n", encoding="utf-8")
+    api = path / "backend" / "src" / "api" / "main.py"
+    api.parent.mkdir(parents=True)
+    api.write_text("APP = 'api'\n", encoding="utf-8")
+    run_git(path, "add", "backend")
+    run_git(path, "commit", "-m", "trial entry")
+    return subprocess.check_output(
+        ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+
+def test_install_refuses_a_deleted_trial_entry_file(tmp_path):
+    origin = tmp_path / "origin"
+    sha = make_trial_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    entry = dest / "backend" / "src" / "trial" / "__main__.py"
+    entry.unlink()
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.classify_dest(dest, sha)
+    assert not entry.exists()
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == sha
+    assert release.read_marker(dest)["sha"] == sha
+
+
+def test_install_refuses_a_modified_trial_entry_file(tmp_path):
+    origin = tmp_path / "origin"
+    sha = make_trial_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    server = dest / "backend" / "src" / "trial" / "server.py"
+    server.write_text("APP = 'changed'\n", encoding="utf-8")
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    assert server.read_text(encoding="utf-8") == "APP = 'changed'\n"
+    assert release.read_marker(dest)["sha"] == sha
+
+
 def test_install_accepts_the_same_checkout_again(tmp_path):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)

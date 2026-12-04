@@ -14,7 +14,7 @@
 
 ## 干净安装
 
-在空目录，或已经装着同一 SHA 的这次发布上执行。这次发布必须是该 SHA 的 Git checkout，并且 `bin/rbm-synthetic-trial` 已经在目录里。只有标记文件不算。目录非空且不是这次发布时失败退出。`8600`、`8602` 和 `--port` 任一被占用时失败退出，包括已经 bind、但还没有 listen 的套接字。不停止现有进程。
+在空目录，或已经装着同一 SHA 的这次发布上执行。这次发布必须是该 SHA 的 Git checkout，`bin/rbm-synthetic-trial` 已经在目录里，而且这个提交里受跟踪的文件还在、内容没有偏离。试用入口文件属于这个提交时，删掉或改掉也算偏离。只有标记文件不算。目录非空且不是这次发布时失败退出。`8600`、`8602` 和 `--port` 任一被占用时失败退出，包括已经 bind、但还没有 listen 的套接字。不停止现有进程。
 
 ```bash
 python3 scripts/rbm_trial_release.py install \

@@ -24,6 +24,13 @@ PROCESS_NAME = "rbm-synthetic-trial"
 COMPOSE_PROJECT_NAME = "rbm-synthetic-trial"
 MARKER_NAME = ".rbm-trial-release"
 RESERVED_PORTS = (8600, 8602)
+# The launcher runs `python -m src.trial` from backend. These tracked files
+# are part of that entry when the commit contains them.
+TRIAL_ENTRY_PATHS = (
+    "backend/src/trial/__main__.py",
+    "backend/src/trial/server.py",
+    "backend/src/api/main.py",
+)
 START_SCRIPT = '''#!/usr/bin/env python3
 import os
 import sys
@@ -309,8 +316,53 @@ def start_script_path(dest: Path) -> Path:
     return dest / "bin" / PROCESS_NAME
 
 
+def _git_result(dest: Path, args: list[str], runner):
+    try:
+        return runner(
+            ["git", "-C", str(dest), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+
+
+def _blob_at_head(dest: Path, relative: str, runner) -> str | None:
+    result = _git_result(dest, ["rev-parse", "-q", "--verify", f"HEAD:{relative}"], runner)
+    if result is None or result.returncode != 0:
+        return None
+    blob = result.stdout.strip()
+    if len(blob) != 40 or any(char not in "0123456789abcdef" for char in blob):
+        return None
+    return blob
+
+
+def _worktree_matches_head(dest: Path, runner) -> bool:
+    """True when every tracked file still matches HEAD.
+
+    Untracked files written by install, such as the marker and the launcher,
+    are ignored. A deleted or edited tracked file is not this release.
+    Trial-entry paths that belong to the commit are checked on their own as well.
+    """
+    diff = _git_result(dest, ["diff", "--quiet", "HEAD"], runner)
+    if diff is None or diff.returncode != 0:
+        return False
+    for relative in TRIAL_ENTRY_PATHS:
+        blob = _blob_at_head(dest, relative, runner)
+        if blob is None:
+            continue
+        path = dest / relative
+        if not path.is_file():
+            return False
+        hashed = _git_result(dest, ["hash-object", "--", str(path)], runner)
+        if hashed is None or hashed.returncode != 0 or hashed.stdout.strip() != blob:
+            return False
+    return True
+
+
 def checked_out_release(dest: Path, sha: str, runner) -> bool:
-    """True only when this directory is a git checkout of sha with the launcher."""
+    """True only when this directory is a clean checkout of sha with the launcher."""
     if not (dest / ".git").exists():
         return False
     script = start_script_path(dest)
@@ -320,7 +372,9 @@ def checked_out_release(dest: Path, sha: str, runner) -> bool:
         head = run_git(["git", "-C", str(dest), "rev-parse", "HEAD"], runner)
     except ReleaseError:
         return False
-    return head.stdout.strip() == sha
+    if head.stdout.strip() != sha:
+        return False
+    return _worktree_matches_head(dest, runner)
 
 
 def classify_dest(dest: Path, sha: str, runner=subprocess.run) -> str:
