@@ -516,7 +516,12 @@ def default_listeners(port: int) -> set[int] | None:
         pids.update(named)
     if pids:
         return pids
-    return privileged_ss_tcp(port)
+    proven = privileged_ss_tcp(port)
+    if proven:
+        return proven
+    if port_is_bound(port):
+        return None
+    return proven
 
 
 def marker_path(dest: Path) -> Path:
