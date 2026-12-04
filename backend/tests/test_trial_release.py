@@ -257,6 +257,73 @@ def test_install_refuses_a_modified_trial_entry_file(tmp_path):
     assert release.read_marker(dest)["sha"] == sha
 
 
+def test_install_refuses_a_deleted_file_marked_assume_unchanged(tmp_path):
+    origin = tmp_path / "origin"
+    make_trial_repo(origin)
+    bind = origin / "backend" / "src" / "trial" / "bind.py"
+    bind.write_text("BOUND = True\n", encoding="utf-8")
+    run_git(origin, "add", "backend/src/trial/bind.py")
+    run_git(origin, "commit", "-m", "bind")
+    sha = subprocess.check_output(
+        ["git", "-C", str(origin), "rev-parse", "HEAD"], text=True
+    ).strip()
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    installed = dest / "backend" / "src" / "trial" / "bind.py"
+    subprocess.run(
+        ["git", "-C", str(dest), "update-index", "--assume-unchanged", "backend/src/trial/bind.py"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    installed.unlink()
+    quiet = subprocess.run(
+        ["git", "-C", str(dest), "diff", "--quiet", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    assert quiet.returncode == 0
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), sha, dest, PORT, listeners=free_listeners)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.classify_dest(dest, sha)
+    assert not installed.exists()
+    head = subprocess.check_output(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert head == sha
+    assert release.read_marker(dest)["sha"] == sha
+
+
+def test_install_refuses_a_replaced_launcher(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    replacement = "#!/bin/sh\necho other\n"
+    script.write_text(replacement, encoding="utf-8")
+    script.chmod(0o755)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    assert script.read_text(encoding="utf-8") == replacement
+    assert script.stat().st_mode & 0o111 != 0
+    assert release.read_marker(dest)["sha"] == second
+
+
+def test_install_refuses_a_launcher_that_is_not_executable(tmp_path):
+    origin = tmp_path / "origin"
+    _first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    script = dest / "bin" / release.PROCESS_NAME
+    script.chmod(0o644)
+    with pytest.raises(release.ReleaseError, match="not this release"):
+        release.install_release(str(origin), second, dest, PORT, listeners=free_listeners)
+    assert script.stat().st_mode & 0o111 == 0
+    assert script.read_text(encoding="utf-8") == release.START_SCRIPT
+
+
 def test_install_accepts_the_same_checkout_again(tmp_path):
     origin = tmp_path / "origin"
     _first, second = make_repo(origin)

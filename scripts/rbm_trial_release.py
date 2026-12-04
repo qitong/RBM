@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import json
 import os
 import shlex
@@ -24,13 +25,6 @@ PROCESS_NAME = "rbm-synthetic-trial"
 COMPOSE_PROJECT_NAME = "rbm-synthetic-trial"
 MARKER_NAME = ".rbm-trial-release"
 RESERVED_PORTS = (8600, 8602)
-# The launcher runs `python -m src.trial` from backend. These tracked files
-# are part of that entry when the commit contains them.
-TRIAL_ENTRY_PATHS = (
-    "backend/src/trial/__main__.py",
-    "backend/src/trial/server.py",
-    "backend/src/api/main.py",
-)
 START_SCRIPT = '''#!/usr/bin/env python3
 import os
 import sys
@@ -335,45 +329,84 @@ def _git_result(dest: Path, args: list[str], runner):
         return None
 
 
-def _blob_at_head(dest: Path, relative: str, runner) -> str | None:
-    result = _git_result(dest, ["rev-parse", "-q", "--verify", f"HEAD:{relative}"], runner)
-    if result is None or result.returncode != 0:
-        return None
-    blob = result.stdout.strip()
-    if len(blob) != 40 or any(char not in "0123456789abcdef" for char in blob):
-        return None
-    return blob
+def _blob_sha(data: bytes) -> str:
+    prefix = f"blob {len(data)}\0".encode("ascii")
+    return hashlib.sha1(prefix + data).hexdigest()
+
+
+def _tracked_file_matches(dest: Path, relative: str, mode: str, blob: str) -> bool:
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts:
+        return False
+    file = dest / path
+    try:
+        if mode == "120000":
+            if not file.is_symlink():
+                return False
+            data = os.readlink(file).encode()
+        elif mode in {"100644", "100755", "100664"}:
+            if not file.is_file() or file.is_symlink():
+                return False
+            data = file.read_bytes()
+        else:
+            return False
+    except OSError:
+        return False
+    return _blob_sha(data) == blob
 
 
 def _worktree_matches_head(dest: Path, runner) -> bool:
-    """True when every tracked file still matches HEAD.
+    """True when every file listed in HEAD is still present with that blob.
 
+    The list comes from the commit tree, not from git diff or the index, so
+    assume-unchanged and skip-worktree cannot hide a deleted or edited file.
     Untracked files written by install, such as the marker and the launcher,
-    are ignored. A deleted or edited tracked file is not this release.
-    Trial-entry paths that belong to the commit are checked on their own as well.
+    are not in that list.
     """
-    diff = _git_result(dest, ["diff", "--quiet", "HEAD"], runner)
-    if diff is None or diff.returncode != 0:
+    listed = _git_result(dest, ["ls-tree", "-r", "-z", "HEAD"], runner)
+    if listed is None or listed.returncode != 0:
         return False
-    for relative in TRIAL_ENTRY_PATHS:
-        blob = _blob_at_head(dest, relative, runner)
-        if blob is None:
+    seen: set[str] = set()
+    for record in listed.stdout.split("\0"):
+        if not record:
             continue
-        path = dest / relative
-        if not path.is_file():
+        meta, separator, relative = record.partition("\t")
+        if separator != "\t" or not relative or relative in seen:
             return False
-        hashed = _git_result(dest, ["hash-object", "--", str(path)], runner)
-        if hashed is None or hashed.returncode != 0 or hashed.stdout.strip() != blob:
+        seen.add(relative)
+        parts = meta.split(" ")
+        if len(parts) != 3:
+            return False
+        mode, kind, blob = parts
+        if kind != "blob":
+            return False
+        if len(blob) != 40 or any(char not in "0123456789abcdef" for char in blob):
+            return False
+        if not _tracked_file_matches(dest, relative, mode, blob):
             return False
     return True
+
+
+def start_script_matches(dest: Path) -> bool:
+    """True when the generated launcher is the expected script and is executable."""
+    path = start_script_path(dest)
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        mode = path.stat().st_mode
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    if mode & 0o111 == 0:
+        return False
+    return text == START_SCRIPT
 
 
 def checked_out_release(dest: Path, sha: str, runner) -> bool:
     """True only when this directory is a clean checkout of sha with the launcher."""
     if not (dest / ".git").exists():
         return False
-    script = start_script_path(dest)
-    if not script.is_file():
+    if not start_script_matches(dest):
         return False
     try:
         head = run_git(["git", "-C", str(dest), "rev-parse", "HEAD"], runner)
