@@ -2638,3 +2638,302 @@ def test_listen_socket_that_disagrees_with_the_proxy_stops_install_and_rollback(
         return info
 
     _assert_gate_stops(tmp_path, monkeypatch, read_process)
+
+
+_SS_HELP_WITHOUT_BOUND_INACTIVE = "Usage: ss [ OPTIONS ]\n\t-t, --tcp          display TCP sockets\n"
+_SS_REJECTS_BOUND_INACTIVE = "ss: invalid option -- 'B'\n"
+_SS_8600_LISTENER = 'LISTEN 0 128 127.0.0.1:8600 0.0.0.0:* users:(("gigatime-server",pid=50,fd=3))\n'
+_SS_8602_LISTENER = 'LISTEN 0 128 127.0.0.1:8602 0.0.0.0:* users:(("other",pid=77,fd=3))\n'
+
+
+class _ExclusiveProbe:
+    """Stand-in socket. A plain bind succeeds; an exclusive bind follows modes."""
+
+    live: list["_ExclusiveProbe"] = []
+    modes: dict[int, str] = {}
+
+    def __init__(self, *_args, **_kwargs):
+        self.closed = False
+        self.reuseaddr = None
+        _ExclusiveProbe.live.append(self)
+
+    def setsockopt(self, _level, option, value):
+        if option == socket.SO_REUSEADDR:
+            self.reuseaddr = value
+
+    def bind(self, address):
+        if self.reuseaddr != 0:
+            return
+        mode = _ExclusiveProbe.modes.get(address[1], "free")
+        if mode == "held":
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+        if mode == "failed":
+            raise OSError(errno.ENOBUFS, "No buffer space available")
+
+    def close(self):
+        self.closed = True
+
+
+def _assert_exclusive_probes_closed() -> None:
+    assert _ExclusiveProbe.live
+    assert all(probe.closed for probe in _ExclusiveProbe.live)
+
+
+def _rejecting_ss(
+    monkeypatch,
+    *,
+    lines: str,
+    bound_rc: int = 255,
+    bound_stderr: str = _SS_REJECTS_BOUND_INACTIVE,
+    bound_stdout: str = "",
+    help_text: str = _SS_HELP_WITHOUT_BOUND_INACTIVE,
+    listen_rc: int = 0,
+    listen_stderr: str = "",
+    modes: dict[int, str] | None = None,
+) -> list[list[str]]:
+    _ExclusiveProbe.live = []
+    _ExclusiveProbe.modes = dict(modes or {})
+    issued: list[list[str]] = []
+    monkeypatch.setattr(release.socket, "socket", _ExclusiveProbe)
+    monkeypatch.setattr(release.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(release, "sockets_bound_by_this_process", lambda _port: set())
+    monkeypatch.setattr(release, "linux_tcp_occupancy", lambda _port: (False, set()))
+    monkeypatch.setattr(release, "lsof_tcp_pids", lambda _port: set())
+    monkeypatch.setattr(release, "_lsof_tcp_pids", lambda _port, _argv: set())
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+
+    def run(argv):
+        issued.append(list(argv))
+        if argv == ["sudo", "-n", "true"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[-1] == "--help":
+            return subprocess.CompletedProcess(argv, 0, help_text, "")
+        if _ss_query_covers_bound_inactive(argv):
+            return subprocess.CompletedProcess(argv, bound_rc, bound_stdout, bound_stderr)
+        if "ss" in argv:
+            return subprocess.CompletedProcess(argv, listen_rc, lines, listen_stderr)
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+    return issued
+
+
+def _flash_snapshot():
+    container = _flash_container({50})
+    health = lambda: (200, "ok")
+
+    def take():
+        return release.live_snapshot(
+            release.default_listeners,
+            _gigatime_describe,
+            health,
+            lambda: True,
+            container,
+        )
+
+    return container, health, take
+
+
+def test_docs_describe_the_bound_inactive_fallback():
+    text = (ROOT / "docs" / "SYNTHETIC_TRIAL.md").read_text(encoding="utf-8")
+    assert "ss 不认识 bound-inactive 时，替代证据是成功的监听查询加上一次成功且随即释放的独占 bind。" in text
+    assert "单独的 `ss -tanp` 可以证明" not in text
+    assert "ss -tanp 可以证明 `8611` 空闲" not in text
+
+
+def test_listening_8602_survives_install_and_rollback_when_ss_rejects_bound_inactive(tmp_path, monkeypatch):
+    _rejecting_ss(monkeypatch, lines=_SS_8600_LISTENER + _SS_8602_LISTENER)
+    assert release.privileged_ss_tcp(8602) == {77}
+    container, health, snapshot = _flash_snapshot()
+    before = snapshot()
+    assert before["port8602"] == (77,)
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(
+        str(origin),
+        second,
+        dest,
+        8611,
+        listeners=release.default_listeners,
+        describe=_gigatime_describe,
+        health=health,
+        container=container,
+    )
+    _assert_exclusive_probes_closed()
+    assert snapshot() == before
+    spawned = []
+    release.rollback_release(
+        dest,
+        first,
+        8611,
+        listeners=release.default_listeners,
+        describe=_gigatime_describe,
+        health=health,
+        container=container,
+        kill=lambda pid, _sig: (_ for _ in ()).throw(AssertionError(pid)),
+        spawn=lambda _dest, port: spawned.append(port),
+        identify=lambda _pid, _dest: False,
+    )
+    assert spawned == [8611]
+    assert snapshot() == before
+    assert 77 not in spawned
+
+
+def test_rejected_bound_inactive_and_a_released_exclusive_bind_leave_8602_free(tmp_path, monkeypatch):
+    issued = _rejecting_ss(
+        monkeypatch,
+        lines=_SS_8600_LISTENER,
+        bound_stdout='UNCONN 0 0 127.0.0.1:8602 0.0.0.0:* users:(("python",pid=999,fd=4))\n',
+    )
+    assert release.privileged_ss_tcp(8602) == set()
+    assert release.privileged_ss_tcp(8611) == set()
+    assert any(_ss_query_covers_bound_inactive(argv) for argv in issued)
+    _assert_exclusive_probes_closed()
+    container, health, snapshot = _flash_snapshot()
+    before = snapshot()
+    assert before["port8602"] == ()
+    origin = tmp_path / "origin"
+    first, second = make_repo(origin)
+    dest = tmp_path / "trial"
+    release.install_release(
+        str(origin),
+        second,
+        dest,
+        8611,
+        listeners=release.default_listeners,
+        describe=_gigatime_describe,
+        health=health,
+        container=container,
+    )
+    assert dest.is_dir()
+    assert snapshot() == before
+    spawned = []
+    release.rollback_release(
+        dest,
+        first,
+        8611,
+        listeners=release.default_listeners,
+        describe=_gigatime_describe,
+        health=health,
+        container=container,
+        kill=lambda pid, _sig: (_ for _ in ()).throw(AssertionError(pid)),
+        spawn=lambda _dest, port: spawned.append(port),
+    )
+    assert spawned == [8611]
+    assert snapshot() == before
+
+
+def test_held_8611_stays_occupied_when_ss_rejects_bound_inactive(tmp_path, monkeypatch):
+    _rejecting_ss(monkeypatch, lines=_SS_8600_LISTENER, modes={8611: "held"})
+    assert release.privileged_ss_tcp(8602) == set()
+    assert release.privileged_ss_tcp(8611) is None
+    assert release.default_listeners(8611) is None
+    _assert_exclusive_probes_closed()
+    calls = []
+    container, health, _snapshot = _flash_snapshot()
+    with pytest.raises(release.ReleaseError, match="required port") as caught:
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            describe=_gigatime_describe,
+            health=health,
+            container=container,
+        )
+    assert "8602" not in str(caught.value)
+    assert calls == []
+    assert not (tmp_path / "empty").exists()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["listen", "supported-option", "bind"],
+)
+def test_ss_probe_failure_stops_before_git_without_a_signal(tmp_path, monkeypatch, failure):
+    if failure == "listen":
+        _rejecting_ss(
+            monkeypatch,
+            lines="",
+            listen_rc=255,
+            listen_stderr="ss: netlink receive error\n",
+        )
+    elif failure == "supported-option":
+        _rejecting_ss(
+            monkeypatch,
+            lines=_SS_8600_LISTENER,
+            bound_rc=255,
+            bound_stderr="ss: netlink receive error\n",
+            help_text="Usage: ss [ OPTIONS ]\n\t-B, --bound-inactive\n",
+        )
+    else:
+        _rejecting_ss(monkeypatch, lines=_SS_8600_LISTENER, modes={8602: "failed"})
+    assert release.privileged_ss_tcp(8602) is None
+    calls = []
+    container, health, _snapshot = _flash_snapshot()
+    with pytest.raises(release.ReleaseError, match="cannot tell whether 8602"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            describe=_gigatime_describe,
+            health=health,
+            container=container,
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    spawned = []
+    with pytest.raises(release.ReleaseError, match="cannot tell whether 8602"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            describe=_gigatime_describe,
+            health=health,
+            container=container,
+            kill=lambda pid, _sig: spawned.append(pid),
+            spawn=lambda *_args, **_kwargs: spawned.append("spawn"),
+        )
+    assert calls == []
+    assert spawned == []
+    assert not (tmp_path / "empty").exists()
+    assert release.read_marker(dest)["sha"] == SHA_A
+
+
+def test_a_supported_empty_bound_inactive_query_is_still_required(monkeypatch):
+    issued = _rejecting_ss(
+        monkeypatch,
+        lines="",
+        bound_rc=0,
+        bound_stderr="",
+        modes={8611: "failed"},
+    )
+    assert release.privileged_ss_tcp(8611) == set()
+    assert any(_ss_query_covers_bound_inactive(argv) for argv in issued)
+    assert _ExclusiveProbe.live == []
+
+
+def test_plain_bind_does_not_free_8611_when_ss_rejects_bound_inactive(monkeypatch):
+    _rejecting_ss(monkeypatch, lines="", modes={8611: "held"})
+    assert release.linux_tcp_occupancy(8611) == (False, set())
+    assert release.lsof_tcp_pids(8611) == set()
+    assert release.privileged_ss_tcp(8611) is None
+    assert release.default_listeners(8611) is None
+
+
+def test_rejected_option_is_not_unsupported_when_help_lists_bound_inactive(monkeypatch):
+    _rejecting_ss(
+        monkeypatch,
+        lines="",
+        help_text="Usage: ss [ OPTIONS ]\n\t-B, --bound-inactive\n",
+    )
+    assert release.privileged_ss_tcp(8611) is None
