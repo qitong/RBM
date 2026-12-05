@@ -539,7 +539,7 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
         return None
     name = str(record.get("name") or "").lstrip("/")
     image = _image_name(str(record.get("image") or ""))
-    if name != "gigatime-flash" and image != "gigatime-flash":
+    if name != "gigatime-flash" or image != "gigatime-flash":
         return None
     mapping = _port_mapping(record)
     if mapping is None or not any(port == GIGATIME_PORT for _host, port in mapping):
@@ -603,21 +603,34 @@ def _docker_associated_pids(container_id: str, state_pid) -> set[int] | None:
     return pids or None
 
 
-def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...]] | None:
-    """Container port and host addresses published to 8600. Nothing is signalled."""
+def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None:
+    """Container port, explicit host addresses, and whether HostIp was empty.
+
+    A null value means that container port is not published and is skipped.
+    Any other non-list, a missing HostIp or HostPort, or a port that is not
+    a number fails the whole table. An empty HostIp means all interfaces and
+    is not stored as 0.0.0.0 or ::. Nothing is signalled.
+    """
     if not isinstance(raw, dict):
         return None
     container_port = None
-    mapping: list[tuple[str, int]] = []
+    explicit: list[tuple[str, int]] = []
+    empty_host = 0
     for key, bindings in raw.items():
-        text = str(key)
-        left, slash, proto = text.partition("/")
-        if slash != "/" or proto != "tcp" or not left.isdigit():
+        if bindings is None:
             continue
         if not isinstance(bindings, list):
             return None
+        text = str(key)
+        left, slash, proto = text.partition("/")
+        if slash != "/" or proto != "tcp":
+            continue
+        if not left.isdigit():
+            return None
         for binding in bindings:
             if not isinstance(binding, dict):
+                return None
+            if "HostIp" not in binding or "HostPort" not in binding:
                 return None
             host_ip = binding.get("HostIp")
             host_port = binding.get("HostPort")
@@ -630,10 +643,35 @@ def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...]] | None:
                 container_port = port
             elif container_port != port:
                 return None
-            mapping.append((host_ip, GIGATIME_PORT))
-    if container_port is None or not mapping:
+            if host_ip == "":
+                empty_host += 1
+                continue
+            explicit.append((host_ip, GIGATIME_PORT))
+    if container_port is None or empty_host > 1 or (empty_host and explicit):
         return None
-    return container_port, tuple(sorted(mapping))
+    if empty_host == 0 and not explicit:
+        return None
+    return container_port, tuple(sorted(explicit)), empty_host == 1
+
+
+def _accept_published_8600(parsed, other) -> tuple[tuple[str, int], ...] | None:
+    """Host bindings for one published 8600 table. Nothing is signalled.
+
+    Empty HostIp is all interfaces, and only the observed pair 0.0.0.0 and
+    :: on port 8600 is that publication. A written 0.0.0.0 or :: stays that
+    one address. The returned bindings are those addresses, never an empty
+    HostIp, because later address normalization rejects the empty string.
+    """
+    port, explicit, empty_host = parsed
+    if port != GIGATIME_PORT:
+        return None
+    if empty_host:
+        other_port, other_explicit, other_empty = other
+        dual_stack = (("0.0.0.0", GIGATIME_PORT), ("::", GIGATIME_PORT))
+        if other_empty or other_port != GIGATIME_PORT or other_explicit != dual_stack:
+            return None
+        return dual_stack
+    return explicit
 
 
 def _primary_container_ip(network: dict) -> str | None:
@@ -686,13 +724,16 @@ def default_gigatime_container() -> dict | None:
     network = item.get("NetworkSettings") if isinstance(item.get("NetworkSettings"), dict) else {}
     configured = _published_8600(bindings)
     live = _published_8600(network.get("Ports"))
-    if configured is None or live is None or configured != live:
+    if configured is None or live is None:
         return None
-    container_port, _host_bindings = configured
+    mapping = _accept_published_8600(configured, live)
+    observed = _accept_published_8600(live, configured)
+    if mapping is None or observed is None or mapping != observed:
+        return None
+    container_port = configured[0]
     address = _primary_container_ip(network)
     if address is None:
         return None
-    mapping = _published_bindings(bindings)
     pids = _docker_associated_pids(container_id, state.get("Pid"))
     record = {
         "id": container_id,
@@ -705,23 +746,6 @@ def default_gigatime_container() -> dict | None:
     if pids is not None:
         record["pids"] = pids
     return record
-
-
-def _published_bindings(raw: dict) -> list[tuple[str, int]]:
-    """Host ports from Docker HostConfig.PortBindings. Nothing is signalled."""
-    mapping: list[tuple[str, int]] = []
-    for key, bindings in raw.items():
-        published = str(key).split("/", 1)[0]
-        if not published.isdigit() or not isinstance(bindings, list):
-            continue
-        for binding in bindings:
-            if not isinstance(binding, dict):
-                continue
-            host_ip = binding.get("HostIp")
-            host_port = binding.get("HostPort")
-            if isinstance(host_ip, str) and isinstance(host_port, str) and host_port.isdigit():
-                mapping.append((host_ip, int(host_port)))
-    return mapping
 
 
 def live_snapshot(listeners, describe, health, sudo_ok, container, read_process=default_process_identity) -> dict:

@@ -2983,3 +2983,192 @@ def test_rejected_option_is_not_unsupported_when_help_lists_bound_inactive(monke
         help_text="Usage: ss [ OPTIONS ]\n\t-B, --bound-inactive\n",
     )
     assert release.privileged_ss_tcp(8611) is None
+
+
+def _machine_flash_inspect(
+    *,
+    name: str = "/gigatime-flash",
+    image: str = "gigatime-flash:local",
+    container_port: str = "8600",
+    host_port: str = "8600",
+    host_ip: str = "",
+    live_bindings: list[dict[str, str]] | None = None,
+) -> str:
+    """Running gigatime-flash as inspected on the host. Nothing is signalled."""
+    if live_bindings is None:
+        live_bindings = [
+            {"HostIp": "0.0.0.0", "HostPort": host_port},
+            {"HostIp": "::", "HostPort": host_port},
+        ]
+    published = [{"HostIp": host_ip, "HostPort": host_port}]
+
+    def table(bindings):
+        return {
+            f"{container_port}/tcp": bindings,
+            "6006/tcp": None,
+            "8888/tcp": None,
+        }
+
+    return json.dumps([{
+        "Id": "9ad62dd060d4" + ("a" * 52),
+        "Name": name,
+        "State": {
+            "Status": "running",
+            "Running": True,
+            "Paused": False,
+            "Restarting": False,
+            "Pid": 5150,
+            "Health": None,
+        },
+        "Config": {"Image": image},
+        "HostConfig": {"PortBindings": table(published)},
+        "NetworkSettings": {
+            "IPAddress": "172.19.0.2",
+            "Ports": table(live_bindings),
+        },
+    }])
+
+
+def _stub_machine_flash(monkeypatch, inspected: str) -> None:
+    def run(argv):
+        if argv[:2] == ["docker", "inspect"]:
+            assert argv[2:] == ["gigatime-flash"]
+            return subprocess.CompletedProcess(argv, 0, inspected, "")
+        if argv[:2] == ["docker", "top"]:
+            return subprocess.CompletedProcess(argv, 0, "PID\n5150\n", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(release, "_run_readonly", run)
+
+
+def _dual_stack_proxy(pid: int):
+    proxies = {
+        4100: ("/usr/bin/docker-proxy", "0.0.0.0"),
+        4101: ("/usr/libexec/docker/docker-proxy", "::"),
+    }
+    if pid not in proxies:
+        return None
+    executable, host_ip = proxies[pid]
+    return {
+        "executable": executable,
+        "command": (
+            f"{executable} -proto tcp -host-ip {host_ip} -host-port 8600 "
+            "-container-ip 172.19.0.2 -container-port 8600"
+        ),
+        "sockets": [{"ip": host_ip, "port": 8600, "state": "LISTEN"}],
+    }
+
+
+def _both_stack_listeners(port: int):
+    if port == 8600:
+        return {4100, 4101}
+    return set()
+
+
+def test_empty_host_ip_dual_stack_confirms_running_flash(monkeypatch):
+    _stub_machine_flash(monkeypatch, _machine_flash_inspect())
+    found = release.default_gigatime_container()
+    assert found is not None
+    assert found["id"].startswith("9ad62dd060d4")
+    assert found["name"] == "gigatime-flash"
+    assert found["image"] == "gigatime-flash:local"
+    assert found["endpoint"] == {"ip": "172.19.0.2", "port": 8600}
+    assert found["ports"] == (("0.0.0.0", 8600), ("::", 8600))
+    assert all(host != "" for host, _port in found["ports"])
+    snapshot = release.live_snapshot(
+        _both_stack_listeners,
+        lambda *_args: None,
+        lambda: (200, "ok"),
+        lambda: False,
+        release.default_gigatime_container,
+        _dual_stack_proxy,
+    )
+    assert snapshot["containerId"].startswith("9ad62dd060d4")
+    assert snapshot["ports"] == (("0.0.0.0", 8600), ("::", 8600))
+    assert snapshot["pids"] == (4100, 4101)
+    assert snapshot["healthz"] == [200, "ok"]
+
+
+def _install_stops_before_git(tmp_path, monkeypatch, *, health, inspected: str) -> None:
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    _stub_machine_flash(monkeypatch, inspected)
+    calls = []
+
+    def runner(*_args, **_kwargs):
+        calls.append("git")
+        raise AssertionError("git ran")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=free_listeners,
+            runner=runner,
+            health=health,
+            container=release.default_gigatime_container,
+        )
+    assert calls == []
+    assert not (tmp_path / "empty").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "image"),
+    [("/other-service", "gigatime-flash:local"), ("/gigatime-flash", "nginx:latest")],
+)
+def test_wrong_flash_name_or_image_stops_before_git(tmp_path, monkeypatch, name, image):
+    _install_stops_before_git(
+        tmp_path,
+        monkeypatch,
+        health=lambda: (200, "ok"),
+        inspected=_machine_flash_inspect(name=name, image=image),
+    )
+
+
+@pytest.mark.parametrize(
+    ("container_port", "host_port"),
+    [("8600", "8601"), ("8080", "8600")],
+)
+def test_wrong_8600_publish_stops_before_git(tmp_path, monkeypatch, container_port, host_port):
+    _install_stops_before_git(
+        tmp_path,
+        monkeypatch,
+        health=lambda: (200, "ok"),
+        inspected=_machine_flash_inspect(container_port=container_port, host_port=host_port),
+    )
+
+
+def test_healthz_other_than_200_stops_before_git(tmp_path, monkeypatch):
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    _stub_machine_flash(monkeypatch, _machine_flash_inspect())
+    calls = []
+
+    def runner(*_args, **_kwargs):
+        calls.append("git")
+        raise AssertionError("git ran")
+
+    with pytest.raises(release.ReleaseError, match="healthz"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=free_listeners,
+            runner=runner,
+            health=lambda: (500, "down"),
+            container=release.default_gigatime_container,
+        )
+    assert calls == []
+    assert not (tmp_path / "empty").exists()
+
+
+def test_empty_host_ip_without_ipv6_stops_before_git(tmp_path, monkeypatch):
+    _install_stops_before_git(
+        tmp_path,
+        monkeypatch,
+        health=lambda: (200, "ok"),
+        inspected=_machine_flash_inspect(live_bindings=[
+            {"HostIp": "0.0.0.0", "HostPort": "8600"},
+        ]),
+    )
