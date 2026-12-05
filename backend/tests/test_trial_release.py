@@ -2993,6 +2993,7 @@ def _machine_flash_inspect(
     host_port: str = "8600",
     host_ip: str = "",
     live_bindings: list[dict[str, str]] | None = None,
+    extra_ports: dict | None = None,
 ) -> str:
     """Running gigatime-flash as inspected on the host. Nothing is signalled."""
     if live_bindings is None:
@@ -3003,11 +3004,14 @@ def _machine_flash_inspect(
     published = [{"HostIp": host_ip, "HostPort": host_port}]
 
     def table(bindings):
-        return {
+        ports = {
             f"{container_port}/tcp": bindings,
             "6006/tcp": None,
             "8888/tcp": None,
         }
+        if extra_ports:
+            ports.update(extra_ports)
+        return ports
 
     return json.dumps([{
         "Id": "9ad62dd060d4" + ("a" * 52),
@@ -3154,10 +3158,11 @@ def test_healthz_other_than_200_stops_before_git(tmp_path, monkeypatch):
             SHA_A,
             tmp_path / "empty",
             8611,
-            listeners=free_listeners,
+            listeners=_both_stack_listeners,
             runner=runner,
             health=lambda: (500, "down"),
             container=release.default_gigatime_container,
+            read_process=_dual_stack_proxy,
         )
     assert calls == []
     assert not (tmp_path / "empty").exists()
@@ -3171,4 +3176,35 @@ def test_empty_host_ip_without_ipv6_stops_before_git(tmp_path, monkeypatch):
         inspected=_machine_flash_inspect(live_bindings=[
             {"HostIp": "0.0.0.0", "HostPort": "8600"},
         ]),
+    )
+
+
+def test_extra_published_host_port_stops_before_git(tmp_path, monkeypatch):
+    _install_stops_before_git(
+        tmp_path,
+        monkeypatch,
+        health=lambda: (200, "ok"),
+        inspected=_machine_flash_inspect(live_bindings=[
+            {"HostIp": "0.0.0.0", "HostPort": "8600"},
+            {"HostIp": "::", "HostPort": "8600"},
+            {"HostIp": "127.0.0.1", "HostPort": "8601"},
+        ]),
+    )
+
+
+def test_expanded_dual_stack_without_listeners_stops_before_git(tmp_path, monkeypatch):
+    _install_stops_before_git(
+        tmp_path,
+        monkeypatch,
+        health=lambda: (200, "ok"),
+        inspected=_machine_flash_inspect(),
+    )
+
+
+def test_null_on_non_numeric_port_stops_before_git(tmp_path, monkeypatch):
+    _install_stops_before_git(
+        tmp_path,
+        monkeypatch,
+        health=lambda: (200, "ok"),
+        inspected=_machine_flash_inspect(extra_ports={"bad/tcp": None}),
     )

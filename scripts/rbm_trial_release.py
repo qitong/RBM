@@ -563,19 +563,21 @@ def _confirm_flash(record, listener_pids: set[int], read_process) -> dict | None
         host_bindings.add((address, port))
     known = _known_pids(record) or set()
     claimed: list[tuple[str, int]] = []
-    for pid in listener_pids:
-        if pid in known:
-            continue
-        target = _proxy_target(pid, read_process)
-        if target is None:
-            return None
-        host_key = (target["host_ip"], target["host_port"])
-        if host_key not in host_bindings or target["host_port"] != GIGATIME_PORT:
-            return None
-        if target["container_ip"] != endpoint_ip or target["container_port"] != container_port:
-            return None
-        claimed.append(host_key)
-    if listener_pids - known:
+    unknown = listener_pids - known
+    # An empty HostIp expanded to both stacks is not confirmed by the Docker
+    # record alone. Both published listeners have to be present.
+    must_see_listeners = record.get("requireHostListeners") is True
+    if must_see_listeners or unknown:
+        for pid in unknown:
+            target = _proxy_target(pid, read_process)
+            if target is None:
+                return None
+            host_key = (target["host_ip"], target["host_port"])
+            if host_key not in host_bindings or target["host_port"] != GIGATIME_PORT:
+                return None
+            if target["container_ip"] != endpoint_ip or target["container_port"] != container_port:
+                return None
+            claimed.append(host_key)
         if len(claimed) != len(set(claimed)) or set(claimed) != host_bindings:
             return None
     return {"id": normalized, "ports": mapping, "pids": tuple(sorted(listener_pids))}
@@ -606,10 +608,11 @@ def _docker_associated_pids(container_id: str, state_pid) -> set[int] | None:
 def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None:
     """Container port, explicit host addresses, and whether HostIp was empty.
 
-    A null value means that container port is not published and is skipped.
-    Any other non-list, a missing HostIp or HostPort, or a port that is not
-    a number fails the whole table. An empty HostIp means all interfaces and
-    is not stored as 0.0.0.0 or ::. Nothing is signalled.
+    A null value is an unpublished port only when the key is a numeric tcp
+    port; any other null fails the whole table. Any other non-list, a missing
+    HostIp or HostPort, or a port that is not a number also fails the table.
+    Every published host binding is kept. An empty HostIp means all interfaces
+    and is not stored as 0.0.0.0 or ::. Nothing is signalled.
     """
     if not isinstance(raw, dict):
         return None
@@ -617,16 +620,24 @@ def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None
     explicit: list[tuple[str, int]] = []
     empty_host = 0
     for key, bindings in raw.items():
+        text = str(key)
+        left, slash, proto = text.partition("/")
+        valid_tcp = (
+            slash == "/"
+            and proto == "tcp"
+            and left.isdigit()
+            and 1 <= int(left) <= 65535
+        )
         if bindings is None:
+            if not valid_tcp:
+                return None
             continue
         if not isinstance(bindings, list):
             return None
-        text = str(key)
-        left, slash, proto = text.partition("/")
-        if slash != "/" or proto != "tcp":
+        if not valid_tcp:
+            if slash == "/" and proto == "tcp":
+                return None
             continue
-        if not left.isdigit():
-            return None
         for binding in bindings:
             if not isinstance(binding, dict):
                 return None
@@ -636,17 +647,20 @@ def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None
             host_port = binding.get("HostPort")
             if not isinstance(host_ip, str) or not isinstance(host_port, str) or not host_port.isdigit():
                 return None
-            if int(host_port) != GIGATIME_PORT:
-                continue
+            host_port_number = int(host_port)
+            if not 1 <= host_port_number <= 65535:
+                return None
             port = int(left)
             if container_port is None:
                 container_port = port
             elif container_port != port:
                 return None
             if host_ip == "":
+                if port != GIGATIME_PORT or host_port_number != GIGATIME_PORT:
+                    return None
                 empty_host += 1
                 continue
-            explicit.append((host_ip, GIGATIME_PORT))
+            explicit.append((host_ip, host_port_number))
     if container_port is None or empty_host > 1 or (empty_host and explicit):
         return None
     if empty_host == 0 and not explicit:
@@ -658,9 +672,10 @@ def _accept_published_8600(parsed, other) -> tuple[tuple[str, int], ...] | None:
     """Host bindings for one published 8600 table. Nothing is signalled.
 
     Empty HostIp is all interfaces, and only the observed pair 0.0.0.0 and
-    :: on port 8600 is that publication. A written 0.0.0.0 or :: stays that
-    one address. The returned bindings are those addresses, never an empty
-    HostIp, because later address normalization rejects the empty string.
+    :: on port 8600 is that publication. Another published address or port
+    is not that pair. A written 0.0.0.0 or :: stays that one address. The
+    returned bindings are those addresses, never an empty HostIp, because
+    later address normalization rejects the empty string.
     """
     port, explicit, empty_host = parsed
     if port != GIGATIME_PORT:
@@ -743,6 +758,8 @@ def default_gigatime_container() -> dict | None:
         "running": True,
         "endpoint": {"ip": address, "port": container_port},
     }
+    if configured[2] or live[2]:
+        record["requireHostListeners"] = True
     if pids is not None:
         record["pids"] = pids
     return record
@@ -754,7 +771,8 @@ def live_snapshot(listeners, describe, health, sudo_ok, container, read_process=
     8600 is confirmed only as the running gigatime-flash container: its id,
     the published mapping for 8600, the container address that mapping
     forwards to, and a 200 /healthz. That baseline is required even when no
-    listener is bound. A host listener must be the installed docker-proxy
+    listener is bound, except an empty HostIp expanded to 0.0.0.0 and ::.
+    Those two listeners both have to be present. A host listener must be the installed docker-proxy
     for that same forwarding endpoint, and its listening socket must be that
     host address. describe is not an identity. An
     existing listener on 8602 is left untouched and does not by itself stop
