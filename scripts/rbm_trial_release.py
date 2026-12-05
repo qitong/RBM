@@ -1108,10 +1108,12 @@ def privileged_ss_tcp(port: int) -> set[int] | None:
     no socket. A rejected ``-B`` is not that empty result. When ss does not
     recognize bound-inactive, the substitute is a successful listening query
     with no socket plus one exclusive bind that succeeds and is closed
-    immediately. None means ss could not prove anything. An empty lsof
-    listing, an empty ``/proc`` table, or a successful second bind is not
-    this answer. A socket with no visible pid is not proof that the port is
-    free. Nothing is signalled.
+    immediately. None means ss could not prove anything. Judge ``-B``
+    before using a listening pid: only a rejected option is unsupported.
+    A supported ``-B`` that exits non-zero returns None even when that pid
+    is already known. An empty lsof listing, an empty ``/proc`` table, or a
+    successful second bind is not this answer. A socket with no visible pid
+    is not proof that the port is free. Nothing is signalled.
     """
     geteuid = getattr(os, "geteuid", lambda: 1)
     use_sudo = geteuid() != 0
@@ -1127,8 +1129,6 @@ def privileged_ss_tcp(port: int) -> set[int] | None:
         if inactive:
             if result is not None and result.returncode == 0:
                 covered = True
-            elif pids:
-                return pids
             elif _ss_rejects_bound_inactive(result, use_sudo):
                 unsupported = True
                 continue

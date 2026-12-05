@@ -2909,6 +2909,52 @@ def test_ss_probe_failure_stops_before_git_without_a_signal(tmp_path, monkeypatc
     assert release.read_marker(dest)["sha"] == SHA_A
 
 
+def test_supported_bound_inactive_failure_with_listener_stops_before_git(tmp_path, monkeypatch):
+    _rejecting_ss(
+        monkeypatch,
+        lines=_SS_8600_LISTENER + _SS_8602_LISTENER,
+        bound_rc=255,
+        bound_stderr="ss: netlink receive error\n",
+        help_text="Usage: ss [ OPTIONS ]\n\t-B, --bound-inactive\n",
+    )
+    assert release.privileged_ss_tcp(8602) is None
+    calls = []
+    container, health, _snapshot = _flash_snapshot()
+    with pytest.raises(release.ReleaseError, match="cannot tell whether 8602"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            describe=_gigatime_describe,
+            health=health,
+            container=container,
+        )
+    dest = tmp_path / "release"
+    dest.mkdir()
+    release.write_marker(dest, SHA_A, 8611)
+    spawned = []
+    with pytest.raises(release.ReleaseError, match="cannot tell whether 8602"):
+        release.rollback_release(
+            dest,
+            SHA_B,
+            8611,
+            listeners=release.default_listeners,
+            runner=lambda *_args, **_kwargs: calls.append("git"),
+            describe=_gigatime_describe,
+            health=health,
+            container=container,
+            kill=lambda pid, _sig: spawned.append(pid),
+            spawn=lambda *_args, **_kwargs: spawned.append("spawn"),
+        )
+    assert calls == []
+    assert spawned == []
+    assert not (tmp_path / "empty").exists()
+    assert release.read_marker(dest)["sha"] == SHA_A
+
+
 def test_a_supported_empty_bound_inactive_query_is_still_required(monkeypatch):
     issued = _rejecting_ss(
         monkeypatch,
