@@ -611,8 +611,10 @@ def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None
     A null value is an unpublished port only when the key is a numeric tcp
     port; any other null fails the whole table. Any other non-list, a missing
     HostIp or HostPort, or a port that is not a number also fails the table.
-    Every published host binding is kept. An empty HostIp means all interfaces
-    and is not stored as 0.0.0.0 or ::. Nothing is signalled.
+    A published binding is kept only when it is 0.0.0.0:8600 or [::]:8600.
+    Any other published address, port, or non-TCP entry fails the table.
+    An empty HostIp means all interfaces and is not stored as 0.0.0.0 or ::.
+    Nothing is signalled.
     """
     if not isinstance(raw, dict):
         return None
@@ -635,9 +637,7 @@ def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None
         if not isinstance(bindings, list):
             return None
         if not valid_tcp:
-            if slash == "/" and proto == "tcp":
-                return None
-            continue
+            return None
         for binding in bindings:
             if not isinstance(binding, dict):
                 return None
@@ -661,7 +661,10 @@ def _published_8600(raw) -> tuple[int, tuple[tuple[str, int], ...], bool] | None
                 empty_host += 1
                 continue
             explicit.append((host_ip, host_port_number))
+    allowed = {("0.0.0.0", GIGATIME_PORT), ("::", GIGATIME_PORT)}
     if container_port is None or empty_host > 1 or (empty_host and explicit):
+        return None
+    if explicit and (set(explicit) - allowed or len(set(explicit)) != len(explicit)):
         return None
     if empty_host == 0 and not explicit:
         return None

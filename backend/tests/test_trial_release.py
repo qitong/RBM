@@ -2993,6 +2993,7 @@ def _machine_flash_inspect(
     host_port: str = "8600",
     host_ip: str = "",
     live_bindings: list[dict[str, str]] | None = None,
+    configured_bindings: list[dict[str, str]] | None = None,
     extra_ports: dict | None = None,
 ) -> str:
     """Running gigatime-flash as inspected on the host. Nothing is signalled."""
@@ -3001,7 +3002,7 @@ def _machine_flash_inspect(
             {"HostIp": "0.0.0.0", "HostPort": host_port},
             {"HostIp": "::", "HostPort": host_port},
         ]
-    published = [{"HostIp": host_ip, "HostPort": host_port}]
+    published = configured_bindings or [{"HostIp": host_ip, "HostPort": host_port}]
 
     def table(bindings):
         ports = {
@@ -3179,17 +3180,54 @@ def test_empty_host_ip_without_ipv6_stops_before_git(tmp_path, monkeypatch):
     )
 
 
+def _dual_stack_bindings() -> list[dict[str, str]]:
+    return [
+        {"HostIp": "0.0.0.0", "HostPort": "8600"},
+        {"HostIp": "::", "HostPort": "8600"},
+    ]
+
+
+def _assert_publish_tables_rejected(inspected: str, *, configured: bool = True, live: bool = True) -> None:
+    payload = json.loads(inspected)[0]
+    if configured:
+        assert release._published_8600(payload["HostConfig"]["PortBindings"]) is None
+    if live:
+        assert release._published_8600(payload["NetworkSettings"]["Ports"]) is None
+    assert release.default_gigatime_container() is None
+
+
+def _install_with_both_listeners_stops_before_git(tmp_path, monkeypatch, inspected: str) -> None:
+    monkeypatch.setattr(release.os, "kill", _refuse_signal)
+    calls = []
+
+    def runner(*_args, **_kwargs):
+        calls.append("git")
+        raise AssertionError("git ran")
+
+    with pytest.raises(release.ReleaseError, match="left running"):
+        release.install_release(
+            "https://example.invalid/RBM.git",
+            SHA_A,
+            tmp_path / "empty",
+            8611,
+            listeners=_both_stack_listeners,
+            runner=runner,
+            health=lambda: (200, "ok"),
+            container=release.default_gigatime_container,
+            read_process=_dual_stack_proxy,
+        )
+    assert calls == []
+    assert not (tmp_path / "empty").exists()
+
+
 def test_extra_published_host_port_stops_before_git(tmp_path, monkeypatch):
-    _install_stops_before_git(
-        tmp_path,
-        monkeypatch,
-        health=lambda: (200, "ok"),
-        inspected=_machine_flash_inspect(live_bindings=[
-            {"HostIp": "0.0.0.0", "HostPort": "8600"},
-            {"HostIp": "::", "HostPort": "8600"},
-            {"HostIp": "127.0.0.1", "HostPort": "8601"},
-        ]),
-    )
+    inspected = _machine_flash_inspect(live_bindings=[
+        *_dual_stack_bindings(),
+        {"HostIp": "127.0.0.1", "HostPort": "8601"},
+    ])
+    _stub_machine_flash(monkeypatch, inspected)
+    _assert_publish_tables_rejected(inspected, configured=False, live=True)
+    _install_with_both_listeners_stops_before_git(tmp_path, monkeypatch, inspected)
 
 
 def test_expanded_dual_stack_without_listeners_stops_before_git(tmp_path, monkeypatch):
@@ -3202,9 +3240,27 @@ def test_expanded_dual_stack_without_listeners_stops_before_git(tmp_path, monkey
 
 
 def test_null_on_non_numeric_port_stops_before_git(tmp_path, monkeypatch):
-    _install_stops_before_git(
-        tmp_path,
-        monkeypatch,
-        health=lambda: (200, "ok"),
-        inspected=_machine_flash_inspect(extra_ports={"bad/tcp": None}),
-    )
+    inspected = _machine_flash_inspect(extra_ports={"bad/tcp": None})
+    _stub_machine_flash(monkeypatch, inspected)
+    _assert_publish_tables_rejected(inspected)
+    _install_with_both_listeners_stops_before_git(tmp_path, monkeypatch, inspected)
+
+
+def test_explicit_dual_stack_plus_another_host_port_stops_before_git(tmp_path, monkeypatch):
+    bindings = [
+        *_dual_stack_bindings(),
+        {"HostIp": "127.0.0.1", "HostPort": "8601"},
+    ]
+    inspected = _machine_flash_inspect(configured_bindings=bindings, live_bindings=bindings)
+    _stub_machine_flash(monkeypatch, inspected)
+    _assert_publish_tables_rejected(inspected)
+    _install_with_both_listeners_stops_before_git(tmp_path, monkeypatch, inspected)
+
+
+def test_published_udp_beside_dual_stack_stops_before_git(tmp_path, monkeypatch):
+    inspected = _machine_flash_inspect(extra_ports={
+        "8601/udp": [{"HostIp": "127.0.0.1", "HostPort": "8601"}],
+    })
+    _stub_machine_flash(monkeypatch, inspected)
+    _assert_publish_tables_rejected(inspected)
+    _install_with_both_listeners_stops_before_git(tmp_path, monkeypatch, inspected)
