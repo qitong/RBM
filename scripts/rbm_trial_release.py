@@ -3,7 +3,9 @@
 
 The process and compose project name are rbm-synthetic-trial. The existing
 gigatime-flash container is the 8600 baseline even when nothing is listening
-there: its container id, the published mapping for 8600, and a 200 /healthz.
+there, except an empty HostIp expanded to 0.0.0.0 and ::. Those two
+listeners both have to be present. The baseline is its container id, the
+published mapping for 8600, and a 200 /healthz.
 Install and rollback compare those three before and after, and all three
 must stay the same. They do not signal, restart, or change that container.
 Listener pids inside the container may come from docker top. A host
