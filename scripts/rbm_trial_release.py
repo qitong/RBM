@@ -21,7 +21,10 @@ does not start it and does not signal it. The requested port must be free,
 including a socket that is bound but not yet listening. ss -tanp alone
 cannot show that. The port is free only when every exclusive bind probe
 succeeds and the probe socket is closed immediately, and a privileged ss
-query that includes bound inactive sockets is empty. A failure while
+query that includes bound inactive sockets is empty. When ss does not
+recognize bound-inactive, the rejected query is not an empty result. The
+alternative evidence is a successful listening query plus one exclusive
+bind that succeeds and is released immediately. A failure while
 creating a socket, binding, setting permissions, or releasing the probe
 means the port was not shown to be free. The command then exits and does
 not spawn or signal any process. A non-empty directory that is not this
@@ -970,7 +973,8 @@ def port_is_bound(port: int) -> bool:
     """True unless an exclusive bind probe showed this port is free.
 
     Held and failed are both true. A false result still needs a privileged
-    ss query that included bound inactive sockets. Nothing is signalled.
+    ss query that included bound inactive sockets, or a successful listening
+    query when ss does not recognize that option. Nothing is signalled.
     """
     return exclusive_bind_probe(port) != "free"
 
@@ -1074,38 +1078,75 @@ def _pids_from_ss_stdout(text: str, port: int) -> set[int] | None:
     return pids
 
 
+def _ss_help_lacks_bound_inactive(use_sudo: bool) -> bool:
+    argv = ["ss", "--help"]
+    if use_sudo:
+        argv = ["sudo", "-n", *argv]
+    shown = _run_readonly(argv)
+    if shown is None:
+        return False
+    text = f"{shown.stdout}\n{shown.stderr}"
+    if not text.strip():
+        return False
+    return "bound-inactive" not in text
+
+
+def _ss_rejects_bound_inactive(result: subprocess.CompletedProcess[str] | None, use_sudo: bool) -> bool:
+    """True when ss itself reports that -B is not an option and help agrees."""
+    if result is None or result.returncode == 0:
+        return False
+    if "invalid option -- 'B'" not in (result.stderr or ""):
+        return False
+    return _ss_help_lacks_bound_inactive(use_sudo)
+
+
 def privileged_ss_tcp(port: int) -> set[int] | None:
-    """Pids from privileged ss, or an empty set only when bound inactive was queried.
+    """Pids from privileged ss, or an empty set when the port is shown free.
 
     ``ss -tanp`` alone omits a bound socket that has not called listen().
     An empty result is free only after the bound-inactive query also returned
-    no socket. None means ss could not prove anything. An empty lsof listing,
-    an empty ``/proc`` table, or a successful second bind is not this answer.
-    A socket with no visible pid is not proof that the port is free. Nothing
-    is signalled.
+    no socket. A rejected ``-B`` is not that empty result. When ss does not
+    recognize bound-inactive, the substitute is a successful listening query
+    with no socket plus one exclusive bind that succeeds and is closed
+    immediately. None means ss could not prove anything. Judge ``-B``
+    before using a listening pid: only a rejected option is unsupported.
+    A supported ``-B`` that exits non-zero returns None even when that pid
+    is already known. An empty lsof listing, an empty ``/proc`` table, or a
+    successful second bind is not this answer. A socket with no visible pid
+    is not proof that the port is free. Nothing is signalled.
     """
     geteuid = getattr(os, "geteuid", lambda: 1)
     use_sudo = geteuid() != 0
     if use_sudo and not default_sudo_ok():
         return None
     covered = False
-    failed = False
+    unsupported = False
     pids: set[int] = set()
     for command in _ss_commands():
         argv = ["sudo", "-n", *command] if use_sudo else list(command)
-        if _ss_covers_bound_inactive(argv):
-            covered = True
+        inactive = _ss_covers_bound_inactive(argv)
         result = _run_readonly(argv)
-        if result is None or result.returncode != 0:
-            failed = True
-            continue
+        if inactive:
+            if result is not None and result.returncode == 0:
+                covered = True
+            elif _ss_rejects_bound_inactive(result, use_sudo):
+                unsupported = True
+                continue
+            else:
+                return None
+        elif result is None or result.returncode != 0:
+            return None
         parsed = _pids_from_ss_stdout(result.stdout, port)
         if parsed is None:
             return None
         pids.update(parsed)
     if pids:
         return pids
-    if failed or not covered:
+    if unsupported:
+        if exclusive_bind_probe(port) != "free":
+            return None
+        return set()
+    if not covered:
         return None
     return set()
 
@@ -1116,8 +1157,11 @@ def default_listeners(port: int) -> set[int] | None:
     None stops install and does not signal anyone. Empty lsof output, an
     empty kernel TCP table, and a successful second bind do not prove the
     port is free. Privileged ss does only when its query included bound
-    inactive sockets and every bind probe succeeded. A bind error other
-    than a successful second bind means the port is not known to be free.
+    inactive sockets and every bind probe succeeded. When ss does not
+    recognize bound-inactive, a successful listening query plus one
+    exclusive bind that succeeds and is released is the substitute. A bind
+    error other than a successful second bind means the port is not known
+    to be free.
     """
     pids = set(sockets_bound_by_this_process(port))
     occupancy = linux_tcp_occupancy(port)
