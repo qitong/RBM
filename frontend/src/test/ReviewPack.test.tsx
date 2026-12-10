@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, waitFor, fireEvent, screen } from '@testing-library/react'
+import { render, renderHook, waitFor, fireEvent, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReviewPack from '../components/ReviewPack'
+import { useReviewPack } from '../api/hooks'
 
 function Harness({ children }: { children: ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
@@ -49,6 +50,26 @@ function risk(id: string, extra: Record<string, unknown> = {}) {
   }
 }
 
+function evidence(extra: Record<string, unknown> = {}) {
+  const missing = { entered: false, value: null, displayText: '未录入（证据缺口）' }
+  return {
+    autoInferenceDisabled: true,
+    disclaimer: '不含自动根因推断，规则触发不等同于已证实根因',
+    triggerFact: {
+      metric: 'informed_consent_sd', metricValue: 3.5, level: 'action', scope: 'site_kri', siteId: 'SYN-SITE-101',
+      observations: [], configVersion: 'v1', unit: 'SD', warningThreshold: 2, actionThreshold: 3, thresholdId: 'THR-KRI-ICF-V1',
+    },
+    auditTrail: [],
+    humanAssessment: { sourceLabel: '人工录入研判', rootCause: missing, actionSummary: missing, effectivenessNote: missing },
+    evidenceGaps: [
+      { code: 'ROOT_CAUSE_MISSING', label: '根因未录入（证据缺口）', detail: '根因未录入（证据缺口）。' },
+      { code: 'ACTION_SUMMARY_MISSING', label: '处置摘要未录入（证据缺口）', detail: '处置摘要未录入（证据缺口）。' },
+      { code: 'EFFECTIVENESS_NOTE_MISSING', label: '有效性验证说明未录入（证据缺口）', detail: '有效性验证说明未录入（证据缺口）。' },
+    ],
+    ...extra,
+  }
+}
+
 describe('ReviewPack', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn())
@@ -85,6 +106,10 @@ describe('ReviewPack', () => {
       humanDecision: '未确认',
       generatedAt: '2026-11-18T03:00:00Z',
       studyQtlIds: [],
+      rcaEvidence: evidence({
+        triggerFact: { ...evidence().triggerFact, metric: 'overdue_consent_rate', metricValue: 9, configVersion: 'v-mist-1', unit: '百分比', warningThreshold: 4, actionThreshold: 9, thresholdId: 'THR-KRI-01-VMIST1' },
+        auditTrail: [{ id: 'AUD-0005', eventType: 'RISK_DETECTED', actor: '合成规则引擎', timestamp: '2026-11-18T03:00:00Z', fromStatus: null, toStatus: 'Detected', note: '合成规则触发。' }],
+      }),
     }
     vi.mocked(fetch).mockImplementation((input) => {
       const url = String(input)
@@ -135,6 +160,13 @@ describe('ReviewPack', () => {
     expect(pack).toHaveTextContent('研究级 QTL 条数 0')
     expect(pack).toHaveTextContent('越界次数 1')
     expect(pack).toHaveTextContent('生成时间 2026-11-18T03:00:00Z')
+    expect(pack).toHaveTextContent('系统规则触发事实')
+    expect(pack).toHaveTextContent('关联审计流转留痕')
+    expect(pack).toHaveTextContent('AUD-0005')
+    expect(pack).toHaveTextContent('人工录入研判')
+    expect(pack).toHaveTextContent('根因：未录入（证据缺口）')
+    expect(pack).toHaveTextContent('证据缺口')
+    expect(pack).toHaveTextContent('不含自动根因推断，规则触发不等同于已证实根因')
     expect(pack).not.toHaveTextContent('已升级')
     expect(pack).not.toHaveTextContent('未记录')
     expect(pack).not.toHaveTextContent('RSK-QTL-001')
@@ -159,6 +191,10 @@ describe('ReviewPack', () => {
       humanDecision: '未确认',
       generatedAt: '2026-11-03T00:00:00Z',
       studyQtlIds: ['RSK-QTL-001'],
+      rcaEvidence: evidence({
+        triggerFact: { ...evidence().triggerFact, configVersion: null, unit: null, warningThreshold: null, actionThreshold: null, thresholdId: null },
+        evidenceGaps: [{ code: 'HISTORICAL_THRESHOLD_UNTRACEABLE', label: '历史阈值无法溯源', detail: '绑定版本或研究号无法溯源。' }, ...evidence().evidenceGaps],
+      }),
     }
     vi.mocked(fetch).mockImplementation((input) => {
       const url = String(input)
@@ -197,6 +233,8 @@ describe('ReviewPack', () => {
       })
       expect(pack).toHaveAttribute('data-traceable', 'false')
       expect(pack).toHaveTextContent('无法溯源')
+      expect(pack).toHaveTextContent('历史阈值无法溯源')
+      expect(pack).toHaveTextContent('根因：未录入（证据缺口）')
       expect(pack).not.toHaveAttribute('data-warning')
       expect(pack).not.toHaveAttribute('data-action')
       expect(pack).not.toHaveAttribute('data-unit')
@@ -266,11 +304,16 @@ describe('ReviewPack', () => {
       unit: 'SD',
       warningThreshold: 2,
       actionThreshold: 3,
+      thresholdId: 'THR-KRI-ICF-V1',
       exceedanceCount: 2,
       candidateStatus: '待确认',
       humanDecision: '未确认',
       generatedAt: candidate.generatedAt,
       studyQtlIds: ['RSK-QTL-001'],
+      rcaEvidence: evidence({
+        triggerFact: { ...evidence().triggerFact, metricValue: null, scope: 'study_candidate', observations: [{ value: 3.5, observedAt: '2026-11-02' }, { value: 3.8, observedAt: '2026-11-09' }] },
+        auditTrail: [{ id: 'AUD-0006', eventType: 'CANDIDATE_RECORDED', actor: '中央监查员-合成', timestamp: '2026-11-24T08:00:02Z', fromStatus: null, toStatus: 'pending_confirmation', note: '生成待人确认候选。' }],
+      }),
     }
     vi.mocked(fetch).mockImplementation((input) => {
       const url = String(input)
@@ -296,7 +339,75 @@ describe('ReviewPack', () => {
     expect(pack).toHaveTextContent('越界次数 2')
     expect(pack).toHaveTextContent('候选状态 待确认')
     expect(pack).toHaveTextContent('人的决定 未确认')
+    expect(pack).toHaveTextContent('越界观测 3.5 · 2026-11-02')
+    expect(pack).toHaveTextContent('越界观测 3.8 · 2026-11-09')
+    expect(pack).toHaveTextContent('AUD-0006')
+    expect(pack).toHaveTextContent('根因：未录入（证据缺口）')
     expect(pack.textContent).not.toContain('已确认')
     expect(pack.textContent).not.toContain('已升级')
+  })
+
+  it('shows complete historical assessment and no evidence gap', async () => {
+    const entered = (value: string) => ({ entered: true, value, displayText: `人工录入研判：${value}` })
+    const review = {
+      subjectId: 'RSK-KRI-HIST', subjectKind: 'risk', studyId: 'SYN-STUDY-001', candidateId: null,
+      readOnly: true, traceable: true, configVersion: 'v1', unit: 'SD', warningThreshold: 2, actionThreshold: 3,
+      thresholdId: 'THR-KRI-ICF-V1',
+      exceedanceCount: 1, candidateStatus: '未确认', humanDecision: '未确认', generatedAt: '2026-10-05T00:00:00Z', studyQtlIds: ['RSK-QTL-001'],
+      rcaEvidence: evidence({
+        auditTrail: [{ id: 'AUD-0004', eventType: 'TRANSITION', actor: '合成质量员甲', timestamp: '2026-10-20T00:00:00Z', fromStatus: 'Effectiveness_Check', toStatus: 'Closed', note: '历史合成例子已关闭。' }],
+        humanAssessment: { sourceLabel: '人工录入研判', rootCause: entered('合成根因：旧版知情同意书仍在使用。'), actionSummary: entered('合成中心更换现行版本并复训。'), effectivenessNote: entered('合成复核：随后两次访视未再使用旧版。') },
+        evidenceGaps: [],
+      }),
+    }
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/api/rbqm/reviews/')) return jsonResponse(envelope(review))
+      if (url.includes('/api/rbqm/study-candidates')) return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: ['RSK-QTL-001'] }))
+      if (url.includes('/api/rbqm/risks')) return jsonResponse(envelope([risk('RSK-KRI-HIST', { exceedanceCount: 1, generatedAt: review.generatedAt })]))
+      return jsonResponse(envelope(null))
+    })
+    render(<Harness><ReviewPack /></Harness>)
+    fireEvent.click(await screen.findByRole('button', { name: '打开复盘 RSK-KRI-HIST' }))
+    const pack = await screen.findByText('无证据缺口')
+    const article = pack.closest('[data-review-pack]') as HTMLElement
+    expect(article).toHaveTextContent('AUD-0004')
+    expect(article).toHaveTextContent('Effectiveness_Check → Closed')
+    expect(article).toHaveTextContent('人工录入研判：合成根因：旧版知情同意书仍在使用。')
+    expect(article).toHaveTextContent('人工录入研判：合成中心更换现行版本并复训。')
+    expect(article).toHaveTextContent('人工录入研判：合成复核：随后两次访视未再使用旧版。')
+  })
+
+  it('accepts a non-SYN read only as untraceable and keeps one subject audit trail', async () => {
+    const review = {
+      subjectId: 'RSK-EXTERNAL', subjectKind: 'risk', studyId: 'OTHER-STUDY', candidateId: null,
+      readOnly: true, traceable: false, label: '无法溯源', exceedanceCount: 1,
+      candidateStatus: '未确认', humanDecision: '未确认', generatedAt: '2026-11-19T00:00:00Z', studyQtlIds: [],
+      rcaEvidence: evidence({
+        triggerFact: { ...evidence().triggerFact, configVersion: null, unit: null, warningThreshold: null, actionThreshold: null, thresholdId: null },
+        auditTrail: [{ id: 'AUD-OWN', eventType: 'RISK_DETECTED', actor: '合成规则引擎', timestamp: '2026-11-19T00:00:00Z', fromStatus: null, toStatus: 'Detected', note: '当前主体。' }],
+        evidenceGaps: [{ code: 'HISTORICAL_THRESHOLD_UNTRACEABLE', label: '历史阈值无法溯源', detail: '绑定版本或研究号无法溯源。' }, ...evidence().evidenceGaps],
+      }),
+    }
+    vi.mocked(fetch).mockImplementation(() => jsonResponse(envelope(review)))
+    const { result } = renderHook(() => useReviewPack('RSK-EXTERNAL'), { wrapper: Harness })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data?.rcaEvidence.auditTrail.map((item) => item.id)).toEqual(['AUD-OWN'])
+    expect(result.current.data?.rcaEvidence.triggerFact.unit).toBeNull()
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(1)
+    expect(vi.mocked(fetch).mock.calls[0][1]).toEqual({ headers: { Accept: 'application/json' } })
+  })
+
+  it('rejects an untraceable response that borrows a limit', async () => {
+    const malformed = {
+      subjectId: 'RSK-KRI-MISSING', subjectKind: 'risk', studyId: 'SYN-STUDY-001', candidateId: null,
+      readOnly: true, traceable: false, label: '无法溯源', unit: 'SD', exceedanceCount: 1,
+      candidateStatus: '未确认', humanDecision: '未确认', generatedAt: '2026-11-03T00:00:00Z', studyQtlIds: [],
+      rcaEvidence: evidence({ triggerFact: { ...evidence().triggerFact, configVersion: null, unit: null, warningThreshold: null, actionThreshold: null, thresholdId: null } }),
+    }
+    vi.mocked(fetch).mockImplementation(() => jsonResponse(envelope(malformed)))
+    const { result } = renderHook(() => useReviewPack('RSK-KRI-MISSING'), { wrapper: Harness })
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(result.current.data).toBeUndefined()
   })
 })
