@@ -48,6 +48,7 @@ class Store:
     def __init__(self) -> None:
         self._state = initial_state()
         self._tick = 0
+        self._exceedance_observations: dict[str, list[dict[str, Any]]] = {}
 
     def clock(self) -> str:
         self._tick += 1
@@ -176,6 +177,7 @@ class Store:
             rules,
             observations,
             self._state["seenObservations"],
+            self._exceedance_observations,
         )
         if created:
             stamp = self.clock()
@@ -211,7 +213,7 @@ class Store:
                     "REVIEW_NOT_OPENABLE",
                     "这条记录没有记下越界次数和生成时间，未打开复盘。",
                 )
-            return build_review(record, versions, candidate=candidate, risks=risks, subject_kind=subject_kind)
+            return build_review(record, versions, candidate=candidate, risks=risks, subject_kind=subject_kind, events=self._state["events"])
 
         risk = next((item for item in risks if item["id"] == subject_id), None)
         if risk is not None:

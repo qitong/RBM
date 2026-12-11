@@ -651,6 +651,109 @@ export interface ReviewRecord {
   humanDecision: string
   generatedAt: string | null
   studyQtlIds: string[]
+  rcaEvidence: {
+    autoInferenceDisabled: true
+    disclaimer: string
+    triggerFact: {
+      metric: string | null
+      metricValue: number | null
+      level: string | null
+      scope: string | null
+      siteId: string | null
+      observations: { value: number; observedAt: string }[]
+      configVersion: string | null
+      unit: string | null
+      warningThreshold: number | null
+      actionThreshold: number | null
+      thresholdId: string | null
+    }
+    auditTrail: {
+      id: string
+      eventType: string
+      actor: string
+      timestamp: string
+      fromStatus: string | null
+      toStatus: string | null
+      note: string
+    }[]
+    humanAssessment: {
+      sourceLabel: string
+      rootCause: ReviewAssessmentField
+      actionSummary: ReviewAssessmentField
+      effectivenessNote: ReviewAssessmentField
+    }
+    evidenceGaps: { code: string; label: string; detail: string }[]
+  }
+}
+
+interface ReviewAssessmentField {
+  entered: boolean
+  value: string | null
+  displayText: string
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value))
+}
+
+function isAssessmentField(value: unknown): value is ReviewAssessmentField {
+  return isObject(value) && typeof value.entered === 'boolean'
+    && isNullableString(value.value) && typeof value.displayText === 'string'
+    && (value.entered ? typeof value.value === 'string' && value.value.trim().length > 0 && value.displayText.startsWith('人工录入研判：') : value.value === null && value.displayText === '未录入（证据缺口）')
+}
+
+function hasRcaEvidence(value: unknown, traceable: boolean, subjectKind: string): value is ReviewRecord['rcaEvidence'] {
+  if (!isObject(value) || value.autoInferenceDisabled !== true || value.disclaimer !== '不含自动根因推断，规则触发不等同于已证实根因') return false
+  const fact = value.triggerFact
+  const assessment = value.humanAssessment
+  if (!isObject(fact) || !isNullableString(fact.metric) || !isNullableNumber(fact.metricValue)
+    || !isNullableString(fact.level) || !isNullableString(fact.scope) || !isNullableString(fact.siteId)
+    || !isNullableString(fact.configVersion) || !isNullableString(fact.unit)
+    || !isNullableNumber(fact.warningThreshold) || !isNullableNumber(fact.actionThreshold)
+    || !isNullableString(fact.thresholdId) || !Array.isArray(fact.observations)
+    || !fact.observations.every((item) => isObject(item) && typeof item.value === 'number' && Number.isFinite(item.value) && typeof item.observedAt === 'string')
+    || (subjectKind === 'risk' && fact.observations.length > 0)
+    || (!traceable && [fact.configVersion, fact.unit, fact.warningThreshold, fact.actionThreshold, fact.thresholdId].some((item) => item !== null))) return false
+  if (!Array.isArray(value.auditTrail) || !value.auditTrail.every((item) => isObject(item)
+    && typeof item.id === 'string' && typeof item.eventType === 'string' && typeof item.actor === 'string'
+    && typeof item.timestamp === 'string' && isNullableString(item.fromStatus) && isNullableString(item.toStatus)
+    && typeof item.note === 'string')) return false
+  if (!isObject(assessment) || assessment.sourceLabel !== '人工录入研判'
+    || !isAssessmentField(assessment.rootCause) || !isAssessmentField(assessment.actionSummary)
+    || !isAssessmentField(assessment.effectivenessNote)
+    || (subjectKind === 'candidate' && [assessment.rootCause, assessment.actionSummary, assessment.effectivenessNote].some((item) => (item as ReviewAssessmentField).entered))) return false
+  return Array.isArray(value.evidenceGaps) && value.evidenceGaps.every((item) => isObject(item)
+    && typeof item.code === 'string' && typeof item.label === 'string' && typeof item.detail === 'string')
+}
+
+function isReviewRecord(value: unknown): value is ReviewRecord {
+  if (!isObject(value) || typeof value.subjectId !== 'string' || !['risk', 'candidate'].includes(String(value.subjectKind))
+    || !isNullableString(value.studyId) || !isNullableString(value.candidateId)
+    || value.readOnly !== true || typeof value.traceable !== 'boolean'
+    || !isNullableNumber(value.exceedanceCount) || typeof value.candidateStatus !== 'string'
+    || typeof value.humanDecision !== 'string' || !isNullableString(value.generatedAt)
+    || !Array.isArray(value.studyQtlIds) || !value.studyQtlIds.every((item) => typeof item === 'string')
+    || !hasRcaEvidence(value.rcaEvidence, value.traceable, String(value.subjectKind))) return false
+  const fact = value.rcaEvidence.triggerFact
+  if (value.traceable) {
+    return typeof value.configVersion === 'string' && value.configVersion.length > 0
+      && typeof value.unit === 'string' && value.unit.length > 0
+      && typeof value.warningThreshold === 'number' && Number.isFinite(value.warningThreshold)
+      && typeof value.actionThreshold === 'number' && Number.isFinite(value.actionThreshold)
+      && fact.configVersion === value.configVersion && fact.unit === value.unit
+      && fact.warningThreshold === value.warningThreshold && fact.actionThreshold === value.actionThreshold
+      && fact.thresholdId === (value.thresholdId ?? null)
+  }
+  return value.label === '无法溯源' && ['configVersion', 'unit', 'warningThreshold', 'actionThreshold', 'thresholdId']
+    .every((key) => !Object.prototype.hasOwnProperty.call(value, key))
 }
 
 export function useStudyCandidates() {
@@ -672,7 +775,7 @@ export function useReviewPack(subjectId: string | null) {
     enabled: Boolean(subjectId),
     queryFn: async () => {
       const body = unwrapContract<ReviewRecord>(await apiGetStrict<unknown>(`/api/rbqm/reviews/${subjectId}`))
-      if (!body || typeof body.traceable !== 'boolean' || typeof body.humanDecision !== 'string') {
+      if (!isReviewRecord(body)) {
         throw new Error('review pack contract mismatch')
       }
       return body

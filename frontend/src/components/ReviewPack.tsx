@@ -45,7 +45,44 @@ function ReviewBody({ review }: { review: ReviewRecord }) {
       <p className="text-small mb-2">候选状态 {review.candidateStatus}</p>
       <p className="text-small mb-2">人的决定 {review.humanDecision}</p>
       <p className="text-small mb-2">生成时间 {review.generatedAt}</p>
-      <p className="text-small">研究级 QTL 条数 {qtlCount}</p>
+      <p className="text-small mb-4">研究级 QTL 条数 {qtlCount}</p>
+      <p className="text-small mb-4" role="note">{review.rcaEvidence.disclaimer}</p>
+      <div className="grid-cards grid-cols-1 xl:grid-cols-2">
+        <section aria-label="系统规则触发事实" className="card-minimal">
+          <h4 className="text-h3 mb-2">系统规则触发事实</h4>
+          <p className="text-small">指标 {review.rcaEvidence.triggerFact.metric ?? '—'}</p>
+          {review.subjectKind === 'risk' && <p className="text-small">观测值 {review.rcaEvidence.triggerFact.metricValue ?? '—'}</p>}
+          <p className="text-small">级别 {review.rcaEvidence.triggerFact.level ?? '—'} · 范围 {review.rcaEvidence.triggerFact.scope ?? '—'} · 中心 {review.rcaEvidence.triggerFact.siteId ?? '—'}</p>
+          {review.rcaEvidence.triggerFact.observations.map((item, index) => (
+            <p className="text-small" key={`${item.observedAt}-${index}`}>越界观测 {item.value} · {item.observedAt}</p>
+          ))}
+        </section>
+        <section aria-label="关联审计流转留痕" className="card-minimal">
+          <h4 className="text-h3 mb-2">关联审计流转留痕</h4>
+          {review.rcaEvidence.auditTrail.length === 0 && <p className="text-small">关联审计留痕未录入（证据缺口）</p>}
+          {review.rcaEvidence.auditTrail.map((event) => (
+            <div className="text-small mb-2" key={event.id}>
+              <p>{event.id} · {event.eventType} · {event.timestamp}</p>
+              <p>{event.fromStatus ?? '—'} → {event.toStatus ?? '—'} · {event.actor}</p>
+              <p>{event.note}</p>
+            </div>
+          ))}
+        </section>
+        <section aria-label="人工录入研判" className="card-minimal">
+          <h4 className="text-h3 mb-2">人工录入研判</h4>
+          <p className="text-small">根因：{review.rcaEvidence.humanAssessment.rootCause.displayText}</p>
+          <p className="text-small">处置摘要：{review.rcaEvidence.humanAssessment.actionSummary.displayText}</p>
+          <p className="text-small">有效性验证说明：{review.rcaEvidence.humanAssessment.effectivenessNote.displayText}</p>
+        </section>
+        <section aria-label="证据缺口" className="card-minimal">
+          <h4 className="text-h3 mb-2">证据缺口</h4>
+          {review.rcaEvidence.evidenceGaps.length === 0 ? <p className="text-small">无证据缺口</p> : (
+            <ul className="text-small list-disc pl-5">
+              {review.rcaEvidence.evidenceGaps.map((gap) => <li key={gap.code}>{gap.label}：{gap.detail}</li>)}
+            </ul>
+          )}
+        </section>
+      </div>
     </article>
   )
 }

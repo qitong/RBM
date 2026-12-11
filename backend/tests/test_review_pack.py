@@ -1,6 +1,7 @@
 """Read-only review pack: copy the bound RBQM version, or stay untraceable."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 from src.api.main import app
 from src.ctq.service import reset_store as reset_ctq
 from src.rbqm.review_pack import build_review
-from src.rbqm.service import reset_store as reset_rbqm
+from src.rbqm.service import get_store, reset_store as reset_rbqm
 from src.rbqm.synthetic import STUDY_ID
 
 client = TestClient(app)
@@ -253,3 +254,96 @@ def test_risk_without_recorded_count_and_time_does_not_open():
     assert "未记录" not in text
     assert "warningThreshold" not in body
     assert "actionThreshold" not in body
+
+
+def test_historical_risk_has_four_complete_evidence_parts_without_inference():
+    review = _review("RSK-KRI-HIST")
+    fact = review["rcaEvidence"]["triggerFact"]
+    assert review["traceable"] is True
+    assert review["exceedanceCount"] == 1
+    assert review["generatedAt"] <= review["rcaEvidence"]["auditTrail"][0]["timestamp"]
+    assert (fact["metric"], fact["metricValue"], fact["configVersion"], fact["unit"]) == ("informed_consent_sd", 3.5, "v1", "SD")
+    assert (fact["warningThreshold"], fact["actionThreshold"], fact["observations"]) == (2, 3, [])
+    assert [(item["id"], item["fromStatus"], item["toStatus"]) for item in review["rcaEvidence"]["auditTrail"]] == [("AUD-0004", "Effectiveness_Check", "Closed")]
+    assert review["rcaEvidence"]["autoInferenceDisabled"] is True
+    assert review["rcaEvidence"]["disclaimer"] == "不含自动根因推断，规则触发不等同于已证实根因"
+    for key, original in (
+        ("rootCause", "合成根因：旧版知情同意书仍在使用。"),
+        ("actionSummary", "合成中心更换现行版本并复训。"),
+        ("effectivenessNote", "合成复核：随后两次访视未再使用旧版。"),
+    ):
+        assert review["rcaEvidence"]["humanAssessment"][key] == {
+            "entered": True, "value": original, "displayText": f"人工录入研判：{original}"
+        }
+    assert review["rcaEvidence"]["evidenceGaps"] == []
+
+
+def test_rule_fact_is_not_promoted_to_human_assessment_and_uses_only_bound_version():
+    review = _review("RSK-KRI-01")
+    evidence = review["rcaEvidence"]
+    fact = evidence["triggerFact"]
+    assert (fact["metric"], fact["metricValue"], fact["configVersion"], fact["unit"]) == ("overdue_consent_rate", 9, "v-mist-1", "百分比")
+    assert (fact["warningThreshold"], fact["actionThreshold"]) == (4, 9)
+    assert [item["id"] for item in evidence["auditTrail"]] == ["AUD-0005"]
+    assert all(evidence["humanAssessment"][key] == {"entered": False, "value": None, "displayText": "未录入（证据缺口）"} for key in ("rootCause", "actionSummary", "effectivenessNote"))
+    assert {gap["code"] for gap in evidence["evidenceGaps"]} == {"ROOT_CAUSE_MISSING", "ACTION_SUMMARY_MISSING", "EFFECTIVENESS_NOTE_MISSING"}
+
+
+def test_candidate_observations_survive_separate_requests_and_replay_is_deduplicated():
+    rows = [
+        {"studyId": STUDY_ID, "siteId": "SYN-SITE-101", "metric": "informed_consent_sd", "value": value, "observedAt": date}
+        for value, date in ((3.5, "2026-11-02"), (3.8, "2026-11-09"))
+    ]
+    for row in (rows[0], rows[0], rows[1]):
+        response = client.post("/api/rbqm/site-exceedances", json={"operator": "中央监查员-合成", "observations": [row]})
+        assert response.status_code == 200, response.text
+    review = _review(CANDIDATE)
+    evidence = review["rcaEvidence"]
+    assert review["exceedanceCount"] == 2
+    assert (review["candidateStatus"], review["humanDecision"]) == ("待确认", "未确认")
+    assert evidence["triggerFact"]["observations"] == [
+        {"value": 3.5, "observedAt": "2026-11-02"}, {"value": 3.8, "observedAt": "2026-11-09"}
+    ]
+    assert (evidence["triggerFact"]["configVersion"], evidence["triggerFact"]["warningThreshold"], evidence["triggerFact"]["actionThreshold"], evidence["triggerFact"]["unit"]) == ("v1", 2, 3, "SD")
+    assert [item["eventType"] for item in evidence["auditTrail"]] == ["CANDIDATE_RECORDED"]
+    assert {gap["code"] for gap in evidence["evidenceGaps"]} == {"ROOT_CAUSE_MISSING", "ACTION_SUMMARY_MISSING", "EFFECTIVENESS_NOTE_MISSING"}
+    assert "已确认" not in json.dumps(review, ensure_ascii=False)
+    assert "已升级" not in json.dumps(review, ensure_ascii=False)
+    assert review["studyQtlIds"] == ["RSK-QTL-001"]
+
+
+def test_untraceable_evidence_has_no_borrowed_limits_or_unit():
+    for subject_id in ("RSK-KRI-MISSING", "RSK-KRI-WRONG-STUDY"):
+        review = _review(subject_id)
+        fact = review["rcaEvidence"]["triggerFact"]
+        assert all(fact[key] is None for key in ("configVersion", "unit", "warningThreshold", "actionThreshold", "thresholdId"))
+        assert "HISTORICAL_THRESHOLD_UNTRACEABLE" in {gap["code"] for gap in review["rcaEvidence"]["evidenceGaps"]}
+        assert {"ROOT_CAUSE_MISSING", "ACTION_SUMMARY_MISSING", "EFFECTIVENESS_NOTE_MISSING"} <= {gap["code"] for gap in review["rcaEvidence"]["evidenceGaps"]}
+
+
+def test_non_synthetic_and_cross_subject_events_are_isolated_and_reads_do_not_mutate_state():
+    store = get_store()
+    store._state["risks"].append({
+        "id": "RSK-EXTERNAL", "studyId": "OTHER-STUDY", "scope": "site_kri", "metric": "informed_consent_sd",
+        "metricValue": 3.5, "unit": "SD", "configVersion": "v1", "exceedanceCount": 1,
+        "generatedAt": "2026-11-19T00:00:00Z", "rootCause": None,
+    })
+    store._state["events"].extend([
+        {"eventId": "AUD-OTHER-RISK", "type": "TRANSITION", "riskId": "RSK-KRI-101", "at": "2026-11-19T00:00:00Z", "actorName": "另一主体", "fromStatus": None, "toStatus": None, "note": "other", "after": {"candidateId": "KRI-01"}},
+        {"eventId": "AUD-OTHER-CAND", "type": "CANDIDATE_RECORDED", "riskId": None, "at": "2026-11-19T00:00:00Z", "actorName": "另一主体", "fromStatus": None, "toStatus": None, "note": "other", "after": {"created": ["CAND-OTHER"]}},
+    ])
+    keys = ("risks", "studyCandidates", "studyQtlIds", "actions", "tasks", "events")
+    before = {key: deepcopy(store._state.get(key)) for key in keys}
+    assert _review("RSK-EXTERNAL")["rcaEvidence"]["triggerFact"]["unit"] is None
+    assert _review("RSK-EXTERNAL")["traceable"] is False
+    assert [item["id"] for item in _review("RSK-KRI-01")["rcaEvidence"]["auditTrail"]] == ["AUD-0005"]
+    rows = [
+        {"studyId": STUDY_ID, "siteId": "SYN-SITE-101", "metric": "informed_consent_sd", "value": value, "observedAt": date}
+        for value, date in ((3.5, "2026-11-02"), (3.8, "2026-11-09"))
+    ]
+    client.post("/api/rbqm/site-exceedances", json={"operator": "合成", "observations": rows})
+    after_write = {key: deepcopy(store._state.get(key)) for key in keys}
+    for _ in range(2):
+        assert [item["eventType"] for item in _review(CANDIDATE)["rcaEvidence"]["auditTrail"]] == ["CANDIDATE_RECORDED"]
+    assert {key: store._state.get(key) for key in keys} == after_write
+    assert before["risks"] == after_write["risks"]

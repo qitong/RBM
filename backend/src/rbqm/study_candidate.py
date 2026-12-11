@@ -102,6 +102,7 @@ def fold_exceedances(
     rules: list[dict[str, Any]],
     observations: list[dict[str, Any]],
     seen: set[str],
+    observation_history: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[str]:
     """Count action-bound crossings. Open at most one pending candidate per site and metric."""
     created: list[str] = []
@@ -114,10 +115,14 @@ def fold_exceedances(
         if not exceeds_action(float(row["value"]), rule):
             continue
         key = _key(str(row["siteId"]), str(row["metric"]))
+        summary = {"value": row["value"], "observedAt": row["observedAt"]}
+        if observation_history is not None:
+            observation_history.setdefault(key, []).append(summary)
         counts[key] = counts.get(key, 0) + 1
         existing = next((item for item in candidates if item["id"] == candidate_id(str(row["siteId"]), str(row["metric"]))), None)
         if existing is not None:
             existing["exceedanceCount"] = counts[key]
+            existing.setdefault("exceedanceObservations", []).append(dict(summary))
             continue
         if counts[key] < 2:
             continue
@@ -131,6 +136,7 @@ def fold_exceedances(
             "actionThreshold": float(rule["actionThreshold"]),
             "configVersion": rule.get("configVersion"),
             "exceedanceCount": counts[key],
+            "exceedanceObservations": [dict(item) for item in observation_history[key]] if observation_history is not None else [dict(summary)],
             "scope": "study_candidate",
             "riskId": None,
         }
