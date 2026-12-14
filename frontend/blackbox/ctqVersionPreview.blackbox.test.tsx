@@ -645,4 +645,77 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       blockingLabel: BLOCKING_PREVIEW_LABEL,
     })
   }, 35000)
+
+  it('Round 3 non-blocking black-box: real Uvicorn HTTP stack returns 422 fail-closed (never 500) on 400-digit JSON integers with zero store mutation', async () => {
+    await boot()
+
+    const d1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: SYNTHETIC_SD_PROTOCOL })
+    const approved = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d1.json.draftId)}/approve`, {
+      operator: '质量负责人-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-02',
+          accept: true,
+          warningThreshold: 2,
+          actionThreshold: 3,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+    expect(approved.status).toBe(200)
+    const d2 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: SYNTHETIC_SD_PROTOCOL })
+    const draftId = String(d2.json.draftId)
+
+    const activeBefore = await sendRaw(port, 'GET', '/api/ctq/active')
+    const diskBefore = readFileSync(storeFile, 'utf8')
+
+    const hugePosLiteral = `1${'0'.repeat(400)}`
+    const hugeNegLiteral = `-1${'0'.repeat(400)}`
+
+    const rawJsonPayloads: Array<[string, string, string]> = [
+      [
+        'obs_pos_400_digits',
+        `{"mode":"scenario","scenarioId":"mist-v1-to-v2","observations":[{"siteId":"SYN-SITE-01","studyId":"SYN-FICTION-MIST-001","candidateId":"KRI-01","value":${hugePosLiteral},"unit":"%"}]}`,
+        'INVALID_OBSERVATION_VALUE',
+      ],
+      [
+        'obs_neg_400_digits',
+        `{"mode":"scenario","scenarioId":"sd-v1-to-v2","observations":[{"siteId":"SYN-SITE-SD-01","studyId":"SYN-FICTION-SD-001","candidateId":"KRI-02","value":${hugeNegLiteral},"unit":"SD"}]}`,
+        'INVALID_OBSERVATION_VALUE',
+      ],
+      [
+        'draft_action_400_digits',
+        `{"mode":"draft","baseVersionId":"MP-0001","targetDraftId":${JSON.stringify(draftId)},"draftDecisions":[{"candidateId":"KRI-02","accept":true,"warningThreshold":1.5,"actionThreshold":${hugePosLiteral}}]}`,
+        'INVALID_BOUNDS',
+      ],
+      [
+        'inline_warning_400_digits',
+        `{"mode":"inline","baseVersion":{"versionId":"v-sd-1","studyId":"SYN-FICTION-SD-001","rules":[{"candidateId":"KRI-02","rbmCategoryId":"SAFETY REPORTING","warningThreshold":2,"actionThreshold":3,"unit":"SD"}]},"targetVersion":{"versionId":"v-sd-2","studyId":"SYN-FICTION-SD-001","rules":[{"candidateId":"KRI-02","rbmCategoryId":"SAFETY REPORTING","warningThreshold":${hugePosLiteral},"actionThreshold":3,"unit":"SD"}]}}`,
+        'INVALID_BOUNDS',
+      ],
+    ]
+
+    for (const [label, rawJson, expectedCode] of rawJsonPayloads) {
+      const res = await nativeFetch(`http://127.0.0.1:${port}/api/ctq/version-preview`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: rawJson,
+      })
+      expect(res.status, label).toBe(422)
+      const body = (await res.json()) as Record<string, unknown>
+      expect(body.ok, label).toBe(false)
+      expect(body.comparable, label).toBe(false)
+      expect(body.readOnly, label).toBe(true)
+      expect(body.autoApplied, label).toBe(false)
+      expect(body.code, label).toBe(expectedCode)
+      expect(body.blockingLabel, label).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(body.message), label).toContain(BLOCKING_PREVIEW_LABEL)
+      expect(body.ruleComparisons, label).toBeUndefined()
+    }
+
+    const activeAfter = await sendRaw(port, 'GET', '/api/ctq/active')
+    const diskAfter = readFileSync(storeFile, 'utf8')
+    expect(activeAfter.json).toEqual(activeBefore.json)
+    expect(diskAfter).toBe(diskBefore)
+  }, 25000)
 })

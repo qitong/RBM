@@ -1045,3 +1045,218 @@ def test_round2_blocker_2_ecmascript_isomorphic_number_formatting_and_high_preci
         "SYN-SITE-SD-02": "-1e-7 SD",
         "SYN-SITE-SD-03": "1e+21 SD",
     }
+
+
+def test_round3_nonblocking_oversized_400_digit_integers_fail_closed_422_without_store_mutation():
+    """400-digit positive/negative JSON integers in observations, draftDecisions, or inline bounds fail closed with HTTP 422 (never 500)."""
+    base_draft = client.post("/api/ctq/extract", json={"protocolText": SD_PROTOCOL}).json()
+    approved = client.post(
+        f"/api/ctq/drafts/{base_draft['draftId']}/approve",
+        json={
+            "operator": "质量负责人-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-02",
+                    "accept": True,
+                    "warningThreshold": 2.0,
+                    "actionThreshold": 3.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                }
+            ],
+        },
+    )
+    assert approved.status_code == 200
+    next_draft = client.post("/api/ctq/extract", json={"protocolText": SD_PROTOCOL}).json()
+
+    active_before = client.get("/api/ctq/active").json()
+    versions_before = client.get("/api/ctq/versions").json()
+    disk_before = store_path().read_bytes()
+
+    huge_pos = 10**400
+    huge_neg = -(10**400)
+
+    inline_base = {
+        "versionId": "v-sd-base",
+        "studyId": "SYN-FICTION-SD-001",
+        "rules": [
+            {
+                "candidateId": "KRI-02",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 2.0,
+                "actionThreshold": 3.0,
+                "unit": "SD",
+            }
+        ],
+    }
+    inline_target = {
+        "versionId": "v-sd-target",
+        "studyId": "SYN-FICTION-SD-001",
+        "rules": [
+            {
+                "candidateId": "KRI-02",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 1.5,
+                "actionThreshold": 2.5,
+                "unit": "SD",
+            }
+        ],
+    }
+
+    oversized_cases: list[tuple[str, dict, str]] = [
+        (
+            "obs_pos_10e400_scenario_mist",
+            {
+                "mode": "scenario",
+                "scenarioId": "mist-v1-to-v2",
+                "observations": [
+                    {
+                        "siteId": "SYN-SITE-01",
+                        "studyId": "SYN-FICTION-MIST-001",
+                        "candidateId": "KRI-01",
+                        "value": huge_pos,
+                        "unit": "%",
+                    }
+                ],
+            },
+            "INVALID_OBSERVATION_VALUE",
+        ),
+        (
+            "obs_neg_10e400_scenario_mist",
+            {
+                "mode": "scenario",
+                "scenarioId": "mist-v1-to-v2",
+                "observations": [
+                    {
+                        "siteId": "SYN-SITE-01",
+                        "studyId": "SYN-FICTION-MIST-001",
+                        "candidateId": "KRI-01",
+                        "value": huge_neg,
+                        "unit": "%",
+                    }
+                ],
+            },
+            "INVALID_OBSERVATION_VALUE",
+        ),
+        (
+            "obs_pos_10e400_sd_inline",
+            {
+                "mode": "inline",
+                "baseVersion": inline_base,
+                "targetVersion": inline_target,
+                "observations": [
+                    {"siteId": "SYN-SITE-SD-01", "studyId": "SYN-FICTION-SD-001", "value": huge_pos, "unit": "SD"}
+                ],
+            },
+            "INVALID_OBSERVATION_VALUE",
+        ),
+        (
+            "obs_neg_10e400_sd_inline",
+            {
+                "mode": "inline",
+                "baseVersion": inline_base,
+                "targetVersion": inline_target,
+                "observations": [
+                    {"siteId": "SYN-SITE-SD-01", "studyId": "SYN-FICTION-SD-001", "value": huge_neg, "unit": "SD"}
+                ],
+            },
+            "INVALID_OBSERVATION_VALUE",
+        ),
+        (
+            "draft_decision_warning_10e400",
+            {
+                "mode": "draft",
+                "baseVersionId": "MP-0001",
+                "targetDraftId": next_draft["draftId"],
+                "draftDecisions": [
+                    {
+                        "candidateId": "KRI-02",
+                        "accept": True,
+                        "warningThreshold": huge_pos,
+                        "actionThreshold": 2.5,
+                    }
+                ],
+            },
+            "INVALID_BOUNDS",
+        ),
+        (
+            "draft_decision_action_10e400",
+            {
+                "mode": "draft",
+                "baseVersionId": "MP-0001",
+                "targetDraftId": next_draft["draftId"],
+                "draftDecisions": [
+                    {
+                        "candidateId": "KRI-02",
+                        "accept": True,
+                        "warningThreshold": 1.5,
+                        "actionThreshold": huge_pos,
+                    }
+                ],
+            },
+            "INVALID_BOUNDS",
+        ),
+        (
+            "draft_decision_warning_neg_10e400",
+            {
+                "mode": "draft",
+                "baseVersionId": "MP-0001",
+                "targetDraftId": next_draft["draftId"],
+                "draftDecisions": [
+                    {
+                        "candidateId": "KRI-02",
+                        "accept": True,
+                        "warningThreshold": huge_neg,
+                        "actionThreshold": 2.5,
+                    }
+                ],
+            },
+            "INVALID_BOUNDS",
+        ),
+        (
+            "inline_target_action_10e400",
+            {
+                "mode": "inline",
+                "baseVersion": inline_base,
+                "targetVersion": {
+                    **inline_target,
+                    "rules": [{**inline_target["rules"][0], "actionThreshold": huge_pos}],
+                },
+            },
+            "INVALID_BOUNDS",
+        ),
+        (
+            "inline_base_warning_10e400",
+            {
+                "mode": "inline",
+                "baseVersion": {
+                    **inline_base,
+                    "rules": [{**inline_base["rules"][0], "warningThreshold": huge_pos}],
+                },
+                "targetVersion": inline_target,
+            },
+            "INVALID_BOUNDS",
+        ),
+    ]
+
+    for case_name, bad_payload, expected_code in oversized_cases:
+        res = client.post("/api/ctq/version-preview", json=bad_payload)
+        assert res.status_code == 422, case_name
+        body = res.json()
+        assert body["ok"] is False, case_name
+        assert body["isSynthetic"] is True, case_name
+        assert body["dataSourceMode"] == "synthetic", case_name
+        assert body["readOnly"] is True, case_name
+        assert body["autoApplied"] is False, case_name
+        assert body["comparable"] is False, case_name
+        assert body["code"] == expected_code, case_name
+        assert body["blockingLabel"] == BLOCKING_LABEL, case_name
+        assert BLOCKING_LABEL in body["message"], case_name
+        assert "ruleComparisons" not in body, case_name
+
+    # Verify _format_js_number also raises ValueError (not OverflowError) if given an oversized integer directly
+    with pytest.raises(ValueError, match="non-finite number"):
+        _format_js_number(huge_pos)
+
+    assert client.get("/api/ctq/active").json() == active_before
+    assert client.get("/api/ctq/versions").json() == versions_before
+    assert store_path().read_bytes() == disk_before

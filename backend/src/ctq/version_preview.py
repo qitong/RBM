@@ -743,7 +743,7 @@ def _extract_kri_rules_from_version_dict(version: dict[str, Any]) -> list[dict[s
             if kind != "kri":
                 continue
             merged = dict(item)
-            if "unit" not in merged and merged.get("candidateId") in legacy_units:
+            if "unit" not in merged and isinstance(merged.get("candidateId"), str) and merged.get("candidateId") in legacy_units:
                 merged["unit"] = legacy_units[merged["candidateId"]]
             kri_rules.append(merged)
         if kri_rules:
@@ -867,7 +867,10 @@ def _require_unit_token(raw_unit: Any, context_label: str) -> str:
 def _finite_number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    val = float(value)
+    try:
+        val = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
     if not math.isfinite(val):
         return None
     return 0.0 if val == 0.0 else val
@@ -1085,7 +1088,12 @@ def _grade_observation(value: float, rule: dict[str, Any]) -> str:
 
 def _format_js_number(value: int | float) -> str:
     """Format an IEEE-754 double identically to ECMAScript String(Number(x))."""
-    f = float(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("non-finite number")
+    try:
+        f = float(value)
+    except (OverflowError, ValueError, TypeError) as error:
+        raise ValueError("non-finite number") from error
     if not math.isfinite(f):
         raise ValueError("non-finite number")
     if f == 0.0:
@@ -1119,7 +1127,15 @@ def _format_bound_value(value: float, unit: str) -> str:
 
 
 def _format_observation_value(value: float, unit: str) -> str:
-    normalized = 0.0 if value == 0 else float(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("non-finite number")
+    try:
+        f = float(value)
+    except (OverflowError, ValueError, TypeError) as error:
+        raise ValueError("non-finite number") from error
+    if not math.isfinite(f):
+        raise ValueError("non-finite number")
+    normalized = 0.0 if f == 0.0 else f
     base_text = _format_js_number(normalized)
     num_text = f"{base_text}.0" if normalized.is_integer() and "e" not in base_text else base_text
     return f"{num_text}%" if unit == "%" else f"{num_text} SD"
