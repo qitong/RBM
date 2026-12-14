@@ -816,7 +816,7 @@ export interface ReviewSummaryItem {
 
 export interface ReviewExportPackage extends ReviewRecord {
   isSynthetic: true
-  dataSourceMode?: 'synthetic'
+  dataSourceMode: 'synthetic'
   syntheticWatermark: string
   exportedAt: string
   readOnly: true
@@ -887,16 +887,37 @@ export function isReviewSummaryItem(value: unknown): value is ReviewSummaryItem 
   )
 }
 
+const UTC_ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|\+00:00)$/
+
+function isValidUtcIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const match = UTC_ISO_TIMESTAMP_RE.exec(value)
+  if (!match) return false
+  const epoch = Date.parse(value)
+  if (Number.isNaN(epoch)) return false
+  const parsed = new Date(epoch)
+  return (
+    parsed.getUTCFullYear() === Number(match[1])
+    && parsed.getUTCMonth() + 1 === Number(match[2])
+    && parsed.getUTCDate() === Number(match[3])
+    && parsed.getUTCHours() === Number(match[4])
+    && parsed.getUTCMinutes() === Number(match[5])
+    && parsed.getUTCSeconds() === Number(match[6])
+  )
+}
+
 export function isReviewExportPackage(value: unknown): value is ReviewExportPackage {
   if (!isReviewRecord(value)) return false
   const record = value as unknown as Record<string, unknown>
+  const siteId = value.rcaEvidence.triggerFact.siteId
   return (
     record.isSynthetic === true
+    && record.dataSourceMode === 'synthetic'
     && isSyntheticCode(record.studyId)
-    && typeof record.syntheticWatermark === 'string'
-    && record.syntheticWatermark.includes('SYN-*')
-    && typeof record.exportedAt === 'string'
-    && record.exportedAt.length > 0
+    && (siteId === null || isSyntheticCode(siteId))
+    && record.syntheticWatermark === SYNTHETIC_REVIEW_WATERMARK
+    && isValidUtcIsoTimestamp(record.exportedAt)
     && record.readOnly === true
     && record.autoInferenceDisabled === true
   )

@@ -154,8 +154,37 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     const exports: Array<{ filename: string; payload: ReviewExportPackage }> = []
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:rbqm-bb')
     const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-    const printSpy = vi.fn()
-    vi.stubGlobal('print', printSpy)
+    if (typeof window.print !== 'function') {
+      Object.defineProperty(window, 'print', { configurable: true, writable: true, value: () => {} })
+    }
+    const printSnapshots: Array<{
+      subjectId: string | null
+      printedAt: string | null
+      sheetInBody: boolean
+      sheetText: string
+      hasIsolatedMainView: boolean
+      isolatedPackSubjectId: string | null
+      fourColumnsPresent: boolean
+    }> = []
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {
+      const sheet = document.body.querySelector('.review-print-sheet')
+      const isolatedMain = document.body.querySelector('[data-print-active="true"] .no-print-when-sheet')
+      const isolatedPack = isolatedMain?.querySelector('[data-review-pack]')
+      printSnapshots.push({
+        subjectId: sheet?.getAttribute('data-review-print-view') ?? null,
+        printedAt: sheet?.getAttribute('data-printed-at') ?? null,
+        sheetInBody: Boolean(sheet && document.body.contains(sheet)),
+        sheetText: sheet?.textContent ?? '',
+        hasIsolatedMainView: Boolean(isolatedMain),
+        isolatedPackSubjectId: isolatedPack?.getAttribute('data-review-pack') ?? null,
+        fourColumnsPresent: Boolean(
+          sheet?.querySelector('[aria-label="系统规则触发事实"]')
+          && sheet?.querySelector('[aria-label="关联审计流转留痕"]')
+          && sheet?.querySelector('[aria-label="人工录入研判"]')
+          && sheet?.querySelector('[aria-label="证据缺口"]'),
+        ),
+      })
+    })
 
     render(<Harness><ReviewPack onExported={(item) => exports.push(item)} /></Harness>)
     expect(await screen.findByLabelText('可复盘记录只读筛选')).toBeInTheDocument()
@@ -193,6 +222,7 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     await waitFor(() => expect(exports).toHaveLength(1))
     expect(exports[0].filename).toBe('rbqm-review-RSK-KRI-HIST.json')
     expect(exports[0].payload.isSynthetic).toBe(true)
+    expect(exports[0].payload.dataSourceMode).toBe('synthetic')
     expect(exports[0].payload.autoInferenceDisabled).toBe(true)
     expect(exports[0].payload.syntheticWatermark).toBe(SYNTHETIC_REVIEW_WATERMARK)
     expect(exports[0].payload.exportedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
@@ -206,8 +236,24 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     )
     expect(exports[0].payload.rcaEvidence.evidenceGaps).toEqual([])
 
+    // Print trigger path 1: first click on "打印只读复盘视图" in an already-open review detail pane
     fireEvent.click(screen.getByRole('button', { name: '打印只读复盘视图' }))
-    expect(printSpy).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1))
+    expect(printSnapshots).toHaveLength(1)
+    expect(printSnapshots[0].sheetInBody).toBe(true)
+    expect(printSnapshots[0].subjectId).toBe('RSK-KRI-HIST')
+    expect(printSnapshots[0].printedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/)
+    expect(printSnapshots[0].sheetText).toContain('主体 ID：RSK-KRI-HIST')
+    expect(printSnapshots[0].sheetText).toContain(SYNTHETIC_REVIEW_WATERMARK)
+    expect(printSnapshots[0].sheetText).toContain(`打印视图时间戳：${String(printSnapshots[0].printedAt)}`)
+    expect(printSnapshots[0].sheetText).toContain('阈值版本 v1 · 单位 SD · 预警界限 2 · 行动界限 3')
+    expect(printSnapshots[0].sheetText).toContain('AUD-0004')
+    expect(printSnapshots[0].sheetText).toContain('人工录入研判：合成根因：旧版知情同意书仍在使用。')
+    expect(printSnapshots[0].sheetText).toContain('无证据缺口')
+    expect(printSnapshots[0].fourColumnsPresent).toBe(true)
+    expect(printSnapshots[0].hasIsolatedMainView).toBe(true)
+    expect(printSnapshots[0].isolatedPackSubjectId).toBe('RSK-KRI-HIST')
+
     const histPrint = await screen.findByLabelText('只读复盘打印视图')
     expect(histPrint).toHaveTextContent(SYNTHETIC_REVIEW_WATERMARK)
     expect(histPrint).toHaveTextContent('阈值版本 v1 · 单位 SD · 预警界限 2 · 行动界限 3')
@@ -215,7 +261,7 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     expect(histPrint).toHaveTextContent('人工录入研判：合成根因：旧版知情同意书仍在使用。')
     expect(histPrint).toHaveTextContent('无证据缺口')
 
-    // Positive 3: Filter SYN-STUDY-001 + SYN-SITE-101 + hasEvidenceGap=true -> pending candidate export & print
+    // Positive 3: Filter SYN-STUDY-001 + SYN-SITE-101 + hasEvidenceGap=true -> row-level "打印视图" before opening detail, plus pending candidate export
     fireEvent.change(screen.getByLabelText('研究筛选'), {
       target: { value: 'SYN-STUDY-001' },
     })
@@ -230,12 +276,37 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
       expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeNull()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: `查看复盘 ${CANDIDATE_ID}` }))
-    await waitFor(() => expect(document.querySelector(`[data-review-pack="${CANDIDATE_ID}"]`)).toBeTruthy())
+    // Print trigger path 2: directly click "打印视图" on a filter result row not yet opened in the detail pane
+    fireEvent.click(screen.getByRole('button', { name: `打印视图 ${CANDIDATE_ID}` }))
+    await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(2))
+    expect(printSnapshots).toHaveLength(2)
+    expect(printSnapshots[1].sheetInBody).toBe(true)
+    expect(printSnapshots[1].subjectId).toBe(CANDIDATE_ID)
+    expect(printSnapshots[1].printedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/)
+    expect(printSnapshots[1].sheetText).toContain(`主体 ID：${CANDIDATE_ID}`)
+    expect(printSnapshots[1].sheetText).toContain(SYNTHETIC_REVIEW_WATERMARK)
+    expect(printSnapshots[1].sheetText).toContain(`打印视图时间戳：${String(printSnapshots[1].printedAt)}`)
+    expect(printSnapshots[1].sheetText).toContain('越界观测 3.5 · 2026-11-02')
+    expect(printSnapshots[1].sheetText).toContain('越界观测 3.8 · 2026-11-09')
+    expect(printSnapshots[1].sheetText).toContain('候选状态：待确认')
+    expect(printSnapshots[1].sheetText).toContain('人的决定：未确认')
+    expect(printSnapshots[1].fourColumnsPresent).toBe(true)
+    expect(printSnapshots[1].hasIsolatedMainView).toBe(true)
+    expect(printSnapshots[1].isolatedPackSubjectId).toBe(CANDIDATE_ID)
+
+    const candPrint = await screen.findByLabelText('只读复盘打印视图')
+    expect(candPrint).toHaveTextContent('越界观测 3.5 · 2026-11-02')
+    expect(candPrint).toHaveTextContent('越界观测 3.8 · 2026-11-09')
+    expect(candPrint).toHaveTextContent('候选状态：待确认')
+    expect(candPrint).toHaveTextContent('人的决定：未确认')
+    expect(candPrint.textContent).not.toContain('已确认')
+    expect(candPrint.textContent).not.toContain('已升级')
+
     fireEvent.click(screen.getByRole('button', { name: '导出结构化 JSON' }))
     await waitFor(() => expect(exports).toHaveLength(2))
     const candExport = exports[1].payload
     expect(candExport.subjectId).toBe(CANDIDATE_ID)
+    expect(candExport.dataSourceMode).toBe('synthetic')
     expect(candExport.exceedanceCount).toBe(2)
     expect(candExport.candidateStatus).toBe('待确认')
     expect(candExport.humanDecision).toBe('未确认')
@@ -249,15 +320,6 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     ])
     expect(JSON.stringify(candExport)).not.toContain('已确认')
     expect(JSON.stringify(candExport)).not.toContain('已升级')
-
-    fireEvent.click(screen.getByRole('button', { name: '打印只读复盘视图' }))
-    const candPrint = await screen.findByLabelText('只读复盘打印视图')
-    expect(candPrint).toHaveTextContent('越界观测 3.5 · 2026-11-02')
-    expect(candPrint).toHaveTextContent('越界观测 3.8 · 2026-11-09')
-    expect(candPrint).toHaveTextContent('候选状态：待确认')
-    expect(candPrint).toHaveTextContent('人的决定：未确认')
-    expect(candPrint.textContent).not.toContain('已确认')
-    expect(candPrint.textContent).not.toContain('已升级')
 
     // Negative 1: Untraceable records export & print without borrowed limits; unopenable RSK-KRI-101 returns 422
     fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
@@ -279,7 +341,18 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
       expect(untraceableExport.rcaEvidence.triggerFact.warningThreshold).toBeNull()
       expect(untraceableExport.rcaEvidence.triggerFact.actionThreshold).toBeNull()
 
+      const prevPrints = printSnapshots.length
       fireEvent.click(screen.getByRole('button', { name: '打印只读复盘视图' }))
+      await waitFor(() => expect(printSnapshots).toHaveLength(prevPrints + 1))
+      const untraceableSnap = printSnapshots[printSnapshots.length - 1]
+      expect(untraceableSnap.sheetInBody).toBe(true)
+      expect(untraceableSnap.subjectId).toBe(untraceableId)
+      expect(untraceableSnap.sheetText).toContain(SYNTHETIC_REVIEW_WATERMARK)
+      expect(untraceableSnap.sheetText).toContain('历史绑定阈值：无法溯源')
+      expect(untraceableSnap.sheetText).not.toContain('预警界限')
+      expect(untraceableSnap.hasIsolatedMainView).toBe(true)
+      expect(untraceableSnap.fourColumnsPresent).toBe(true)
+
       const untraceablePrint = await screen.findByLabelText('只读复盘打印视图')
       expect(untraceablePrint).toHaveTextContent('历史绑定阈值：无法溯源')
       expect(untraceablePrint).not.toHaveTextContent('预警界限')
@@ -299,6 +372,7 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     const snapshotAfter = await captureSystemSnapshot(port, planFile)
     expect(snapshotAfter).toEqual(snapshotBefore)
 
+    printSpy.mockRestore()
     createUrlSpy.mockRestore()
     revokeUrlSpy.mockRestore()
     cleanup()

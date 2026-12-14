@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import {
   SYNTHETIC_REVIEW_WATERMARK,
@@ -11,6 +11,16 @@ import {
   type ReviewRecord,
 } from '../api/hooks'
 import SyntheticNote from '../rbqm/SyntheticNote'
+
+interface PendingPrintRequest {
+  requestId: number
+  targetId: string
+  printedAt: string
+}
+
+function matchesReviewTarget(review: ReviewRecord, targetId: string): boolean {
+  return review.subjectId === targetId || review.candidateId === targetId
+}
 
 function canOpenRisk(risk: { exceedanceCount?: number; generatedAt?: string }): boolean {
   return typeof risk.exceedanceCount === 'number' && typeof risk.generatedAt === 'string' && risk.generatedAt.length > 0
@@ -164,6 +174,7 @@ function ReviewPrintView({ review, printedAt }: { review: ReviewRecord; printedA
     <section
       aria-label="只读复盘打印视图"
       data-review-print-view={review.subjectId}
+      data-printed-at={printedAt}
       data-print-traceable={traceable ? 'true' : 'false'}
       className="review-print-sheet card mt-6"
     >
@@ -232,17 +243,55 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
 
   const [printOpen, setPrintOpen] = useState(false)
   const [printedAt, setPrintedAt] = useState<string>('')
-  const [pendingPrintId, setPendingPrintId] = useState<string | null>(null)
+  const [pendingPrint, setPendingPrint] = useState<PendingPrintRequest | null>(null)
+  const printRequestSeqRef = useRef(0)
+  const lastExecutedPrintIdRef = useRef(0)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+
+  const activePrintSheet = Boolean(
+    printOpen
+    && printedAt.length > 0
+    && review.data
+    && (!pendingPrint || matchesReviewTarget(review.data, pendingPrint.targetId)),
+  )
 
   useEffect(() => {
-    if (pendingPrintId && review.data && (review.data.subjectId === pendingPrintId || openId === pendingPrintId)) {
-      const stamp = new Date().toISOString()
-      setPrintedAt(stamp)
-      setPrintOpen(true)
-      setPendingPrintId(null)
-      triggerBrowserPrint()
+    if (!pendingPrint) return
+    if (review.isError) {
+      setPendingPrint(null)
+      setPrintOpen(false)
+      return
     }
-  }, [pendingPrintId, review.data, openId])
+    if (
+      !activePrintSheet
+      || !review.data
+      || !matchesReviewTarget(review.data, pendingPrint.targetId)
+      || printedAt !== pendingPrint.printedAt
+    ) {
+      return
+    }
+    const container = rootRef.current ?? document.body
+    const sheet = container.querySelector('.review-print-sheet')
+    const isolatedBody = container.querySelector('.no-print-when-sheet')
+    if (
+      !(sheet instanceof HTMLElement)
+      || !document.body.contains(sheet)
+      || sheet.getAttribute('data-review-print-view') !== review.data.subjectId
+      || sheet.getAttribute('data-printed-at') !== pendingPrint.printedAt
+      || !sheet.textContent?.includes(SYNTHETIC_REVIEW_WATERMARK)
+      || !sheet.textContent?.includes(pendingPrint.printedAt)
+      || !(isolatedBody instanceof HTMLElement)
+      || rootRef.current?.getAttribute('data-print-active') !== 'true'
+    ) {
+      return
+    }
+    if (lastExecutedPrintIdRef.current === pendingPrint.requestId) {
+      return
+    }
+    lastExecutedPrintIdRef.current = pendingPrint.requestId
+    setPendingPrint(null)
+    triggerBrowserPrint()
+  }, [activePrintSheet, pendingPrint, printedAt, review.data, review.isError])
 
   const availableStudies = useMemo(() => {
     const set = new Set<string>()
@@ -289,7 +338,7 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
     setOpenId(id)
     setExportError(null)
     setPrintOpen(false)
-    setPendingPrintId(null)
+    setPendingPrint(null)
   }
 
   async function handleExport(subjectId: string) {
@@ -313,24 +362,29 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
     }
   }
 
-  function handlePrintCurrent() {
-    if (!review.data) return
+  function enqueuePrintRequest(targetId: string) {
     const stamp = new Date().toISOString()
+    printRequestSeqRef.current += 1
     setPrintedAt(stamp)
     setPrintOpen(true)
-    setPendingPrintId(null)
-    triggerBrowserPrint()
+    setPendingPrint({
+      requestId: printRequestSeqRef.current,
+      targetId,
+      printedAt: stamp,
+    })
+  }
+
+  function handlePrintCurrent() {
+    if (!review.data) return
+    enqueuePrintRequest(review.data.subjectId)
   }
 
   function handlePrintSubject(subjectId: string) {
     setExportError(null)
-    if (review.data && (review.data.subjectId === subjectId || openId === subjectId)) {
-      handlePrintCurrent()
-      return
+    if (!review.data || !matchesReviewTarget(review.data, subjectId)) {
+      setOpenId(subjectId)
     }
-    setOpenId(subjectId)
-    setPrintOpen(false)
-    setPendingPrintId(subjectId)
+    enqueuePrintRequest(subjectId)
   }
 
   function toggleStudySelection(studyId: string) {
@@ -346,7 +400,7 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
     selectedStudies.length > 1 && studySelectValue !== 'SYN-STUDY-001,SYN-FICTION-MIST-001'
 
   return (
-    <div data-print-active={printOpen ? 'true' : 'false'}>
+    <div ref={rootRef} data-print-active={activePrintSheet ? 'true' : 'false'}>
       <header className="mb-8 no-print">
         <h2 className="text-h1 mb-4">单条监查复盘</h2>
         <SyntheticNote />
@@ -612,11 +666,14 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
                 >
                   打印只读复盘视图
                 </button>
-                {printOpen && (
+                {activePrintSheet && (
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={() => setPrintOpen(false)}
+                    onClick={() => {
+                      setPrintOpen(false)
+                      setPendingPrint(null)
+                    }}
                   >
                     收起打印视图
                   </button>
@@ -639,11 +696,11 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
                 </p>
               )}
 
-              <div className={printOpen ? 'no-print-when-sheet' : undefined}>
+              <div className={activePrintSheet ? 'no-print-when-sheet' : undefined}>
                 <ReviewBody review={review.data} />
               </div>
 
-              {printOpen && <ReviewPrintView review={review.data} printedAt={printedAt} />}
+              {activePrintSheet && <ReviewPrintView review={review.data} printedAt={printedAt} />}
             </>
           )}
         </section>
