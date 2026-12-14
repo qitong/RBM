@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -11,6 +11,12 @@ from src.ctq.service import (
     list_versions,
     reject_draft,
     rollback_active,
+)
+from src.ctq.version_preview import (
+    BLOCKING_LABEL,
+    PreviewBlockedError,
+    list_preview_scenarios,
+    preview_version_impact,
 )
 
 router = APIRouter()
@@ -108,3 +114,31 @@ def active(studyCode: str | None = None):
 @router.get("/api/ctq/versions")
 def versions(studyCode: str | None = None):
     return list_versions(studyCode)
+
+
+@router.get("/api/ctq/version-preview/scenarios")
+def preview_scenarios():
+    return list_preview_scenarios()
+
+
+@router.post("/api/ctq/version-preview")
+async def version_preview(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    try:
+        return preview_version_impact(payload)
+    except PreviewBlockedError as error:
+        return JSONResponse(status_code=error.status, content={
+            "ok": False,
+            "isSynthetic": True,
+            "dataSourceMode": "synthetic",
+            "readOnly": True,
+            "autoApplied": False,
+            "comparable": False,
+            "code": error.code,
+            "blockingLabel": BLOCKING_LABEL,
+            "message": error.message,
+            "disclaimer": DISCLAIMER,
+        })

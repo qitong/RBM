@@ -10,6 +10,8 @@ import {
   type MonitoringMethod,
 } from '../api/hooks'
 import { SYNTHETIC_MIST_PROTOCOL } from '../ctq/syntheticMistProtocol'
+import CtqVersionPreviewPanel from '../ctq/CtqVersionPreviewPanel'
+import { SYNTHETIC_SD_PROTOCOL } from '../ctq/versionPreview'
 
 const KIND_LABEL: Record<CtqCandidate['kind'], string> = {
   critical_data: '关键数据',
@@ -264,6 +266,9 @@ export default function CtqPrelude() {
           <button type="button" className="btn-secondary" onClick={() => setProtocolText(SYNTHETIC_MIST_PROTOCOL)}>
             填入合成样例
           </button>
+          <button type="button" className="btn-secondary" onClick={() => setProtocolText(SYNTHETIC_SD_PROTOCOL)}>
+            填入合成 SD 样例
+          </button>
           <button type="button" className="btn-primary" disabled={busy} onClick={onExtract}>提取候选</button>
         </div>
       </section>
@@ -339,6 +344,13 @@ export default function CtqPrelude() {
           })}
         </section>
       )}
+
+      <CtqVersionPreviewPanel
+        active={active}
+        versions={versions}
+        draft={draft}
+        decisions={decisions}
+      />
 
       <section className="flex flex-wrap gap-3 items-end">
         <label className="text-small flex flex-col gap-1">

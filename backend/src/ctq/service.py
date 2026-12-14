@@ -7,6 +7,7 @@ every prior version.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from datetime import datetime, timezone
@@ -305,6 +306,20 @@ def list_versions(study_code: str | None) -> dict:
         "versions": versions,
         "events": events,
     }
+
+
+def read_version_snapshot(version_id: str) -> dict | None:
+    """Return a deep-copied snapshot of a stored version without side effects."""
+    if not isinstance(version_id, str) or version_id not in _STORE.versions:
+        return None
+    return copy.deepcopy(_public_version(_STORE.versions[version_id]))
+
+
+def read_draft_snapshot(draft_id: str) -> dict | None:
+    """Return a deep-copied snapshot of a stored draft without side effects."""
+    if not isinstance(draft_id, str) or draft_id not in _STORE.drafts:
+        return None
+    return copy.deepcopy(_STORE.drafts[draft_id])
 
 
 def _accepted_rule(candidate: dict, decision: dict, categories: set[str]) -> dict:
