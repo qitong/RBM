@@ -1,12 +1,13 @@
 import copy
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.api.main import app
-from src.ctq.service import reset_store, store_path
-from src.ctq.version_preview import BLOCKING_LABEL
+from src.ctq.service import reload_store, reset_store, store_path
+from src.ctq.version_preview import BLOCKING_LABEL, _format_js_number
 
 FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_mist_protocol.txt"
 MIST_PROTOCOL = FIXTURE.read_text(encoding="utf-8")
@@ -690,3 +691,357 @@ def test_blocker_3_rollback_preview_strictly_limited_to_active_previous_version_
         assert body["ok"] is False
         assert body["comparable"] is False
         assert BLOCKING_LABEL in body["message"]
+
+
+def test_round2_blocker_1_mode_spoofing_and_rollback_reachability_matrix_100_percent_422():
+    """Adversarial matrix covering MP-0003 -> MP-0001 across all modes, mixed params, no predecessor, and cross-study predecessor."""
+    # 0. When no active plan exists yet, draft and rollback requests must fail closed 422
+    early_draft = client.post("/api/ctq/extract", json={"protocolText": SD_PROTOCOL}).json()
+    for no_active_payload in [
+        {
+            "mode": "draft",
+            "targetDraftId": early_draft["draftId"],
+            "draftDecisions": [
+                {"candidateId": "KRI-02", "accept": True, "warningThreshold": 1.5, "actionThreshold": 2.5}
+            ],
+        },
+        {"mode": "rollback", "targetVersionId": "MP-0001"},
+    ]:
+        res = client.post("/api/ctq/version-preview", json=no_active_payload)
+        assert res.status_code == 422, no_active_payload
+        assert BLOCKING_LABEL in res.json()["message"]
+
+    # 1. Single approved version MP-0001 (previousVersionId is None) -> no predecessor, all modes 422
+    r1 = client.post(
+        f"/api/ctq/drafts/{early_draft['draftId']}/approve",
+        json={
+            "operator": "质量负责人-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-02",
+                    "accept": True,
+                    "warningThreshold": 2.5,
+                    "actionThreshold": 3.5,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                }
+            ],
+        },
+    )
+    assert r1.status_code == 200
+    for no_pred_payload in [
+        {"mode": "rollback", "baseVersionId": "MP-0001", "targetVersionId": "MP-0001"},
+        {"mode": None, "baseVersionId": "MP-0001", "targetVersionId": "MP-0001"},
+        {"mode": "inline", "baseVersionId": "MP-0001", "targetVersionId": "MP-0001"},
+        {"mode": "scenario", "baseVersionId": "MP-0001", "targetVersionId": "MP-0001"},
+        {"mode": "draft", "baseVersionId": "MP-0001", "targetVersionId": "MP-0001"},
+    ]:
+        res = client.post("/api/ctq/version-preview", json=no_pred_payload)
+        assert res.status_code == 422, no_pred_payload
+        assert BLOCKING_LABEL in res.json()["message"]
+
+    # 2. Advance to MP-0002 -> MP-0003 (active = MP-0003, previousVersionId = MP-0002)
+    for warn_val, act_val in [(2.0, 3.0), (1.5, 2.5)]:
+        draft = client.post("/api/ctq/extract", json={"protocolText": SD_PROTOCOL}).json()
+        res = client.post(
+            f"/api/ctq/drafts/{draft['draftId']}/approve",
+            json={
+                "operator": "质量负责人-合成甲",
+                "decisions": [
+                    {
+                        "candidateId": "KRI-02",
+                        "accept": True,
+                        "warningThreshold": warn_val,
+                        "actionThreshold": act_val,
+                        "monitoringMethod": "CENTRAL_REVIEW",
+                    }
+                ],
+            },
+        )
+        assert res.status_code == 200
+
+    pending_draft = client.post("/api/ctq/extract", json={"protocolText": SD_PROTOCOL}).json()
+    inline_v1 = {
+        "versionId": "v-inline-1",
+        "studyId": "SYN-FICTION-SD-001",
+        "rules": [
+            {
+                "candidateId": "KRI-02",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 2.0,
+                "actionThreshold": 3.0,
+                "unit": "SD",
+            }
+        ],
+    }
+    inline_v2 = {
+        "versionId": "v-inline-2",
+        "studyId": "SYN-FICTION-SD-001",
+        "rules": [
+            {
+                "candidateId": "KRI-02",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 1.5,
+                "actionThreshold": 2.5,
+                "unit": "SD",
+            }
+        ],
+    }
+
+    adversarial_cases = [
+        # Skip-level MP-0003 -> MP-0001 disguised under every mode
+        ("skip_mode_rollback", {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": "MP-0001"}),
+        ("skip_mode_none_explicit", {"mode": None, "baseVersionId": "MP-0003", "targetVersionId": "MP-0001"}),
+        ("skip_mode_omitted", {"baseVersionId": "MP-0003", "targetVersionId": "MP-0001"}),
+        ("skip_mode_inline_spoof", {"mode": "inline", "baseVersionId": "MP-0003", "targetVersionId": "MP-0001"}),
+        ("skip_mode_scenario_spoof", {"mode": "scenario", "baseVersionId": "MP-0003", "targetVersionId": "MP-0001"}),
+        ("skip_mode_draft_spoof", {"mode": "draft", "baseVersionId": "MP-0003", "targetVersionId": "MP-0001"}),
+        ("skip_no_base_vid", {"mode": "rollback", "targetVersionId": "MP-0001"}),
+        ("self_target_mp3", {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": "MP-0003"}),
+        ("superseded_base_mp2_to_mp1", {"mode": "rollback", "baseVersionId": "MP-0002", "targetVersionId": "MP-0001"}),
+        ("superseded_base_mode_inline", {"mode": "inline", "baseVersionId": "MP-0002", "targetVersionId": "MP-0001"}),
+        # Scenario mode mixed with forbidden parameters
+        ("scenario_plus_target_vid", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "targetVersionId": "MP-0001"}),
+        ("scenario_plus_base_vid", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "baseVersionId": "MP-0003"}),
+        ("scenario_plus_base_inline", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "baseVersion": inline_v1}),
+        ("scenario_plus_target_inline", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "targetVersion": inline_v2}),
+        ("scenario_plus_draft_id", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "targetDraftId": pending_draft["draftId"]}),
+        ("scenario_plus_draft_alias", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "draftId": pending_draft["draftId"]}),
+        ("scenario_plus_decisions", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "draftDecisions": []}),
+        ("scenario_missing_id", {"mode": "scenario"}),
+        # Inline mode mixed with forbidden parameters or missing inline object
+        ("inline_plus_target_vid", {"mode": "inline", "baseVersion": inline_v1, "targetVersion": inline_v2, "targetVersionId": "MP-0001"}),
+        ("inline_plus_base_vid", {"mode": "inline", "baseVersion": inline_v1, "targetVersion": inline_v2, "baseVersionId": "MP-0003"}),
+        ("inline_plus_scenario", {"mode": "inline", "baseVersion": inline_v1, "targetVersion": inline_v2, "scenarioId": "sd-v1-to-v2"}),
+        ("inline_plus_draft_id", {"mode": "inline", "baseVersion": inline_v1, "targetVersion": inline_v2, "targetDraftId": pending_draft["draftId"]}),
+        ("inline_only_base", {"mode": "inline", "baseVersion": inline_v1}),
+        # Draft mode mixed with forbidden parameters or stale baseVersionId
+        (
+            "draft_stale_base_mp1",
+            {
+                "mode": "draft",
+                "baseVersionId": "MP-0001",
+                "targetDraftId": pending_draft["draftId"],
+                "draftDecisions": [
+                    {"candidateId": "KRI-02", "accept": True, "warningThreshold": 1.2, "actionThreshold": 2.2}
+                ],
+            },
+        ),
+        (
+            "draft_plus_target_vid",
+            {
+                "mode": "draft",
+                "baseVersionId": "MP-0003",
+                "targetDraftId": pending_draft["draftId"],
+                "targetVersionId": "MP-0002",
+                "draftDecisions": [
+                    {"candidateId": "KRI-02", "accept": True, "warningThreshold": 1.2, "actionThreshold": 2.2}
+                ],
+            },
+        ),
+        (
+            "draft_plus_inline_base",
+            {
+                "mode": "draft",
+                "baseVersion": inline_v1,
+                "targetDraftId": pending_draft["draftId"],
+                "draftDecisions": [
+                    {"candidateId": "KRI-02", "accept": True, "warningThreshold": 1.2, "actionThreshold": 2.2}
+                ],
+            },
+        ),
+        (
+            "draft_plus_scenario",
+            {
+                "mode": "draft",
+                "baseVersionId": "MP-0003",
+                "scenarioId": "sd-v1-to-v2",
+                "targetDraftId": pending_draft["draftId"],
+                "draftDecisions": [
+                    {"candidateId": "KRI-02", "accept": True, "warningThreshold": 1.2, "actionThreshold": 2.2}
+                ],
+            },
+        ),
+        # Rollback mode mixed with forbidden parameters
+        ("rollback_plus_scenario", {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": "MP-0002", "scenarioId": "sd-v1-to-v2"}),
+        ("rollback_plus_inline", {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": "MP-0002", "baseVersion": inline_v1}),
+        ("rollback_plus_draft", {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": "MP-0002", "targetDraftId": pending_draft["draftId"]}),
+        ("unknown_top_level_key", {"mode": "scenario", "scenarioId": "sd-v1-to-v2", "unexpectedKey": True}),
+    ]
+
+    for case_name, bad_payload in adversarial_cases:
+        rejected = client.post("/api/ctq/version-preview", json=bad_payload)
+        assert rejected.status_code == 422, case_name
+        body = rejected.json()
+        assert body["ok"] is False, case_name
+        assert body["comparable"] is False, case_name
+        assert body["blockingLabel"] == BLOCKING_LABEL, case_name
+        assert BLOCKING_LABEL in body["message"], case_name
+
+    # 3. Cross-study predecessor version in store must fail closed 422 with BLOCKING_LABEL
+    mist_draft = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    mist_approved = client.post(
+        f"/api/ctq/drafts/{mist_draft['draftId']}/approve",
+        json={
+            "operator": "审阅员-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 4.0,
+                    "actionThreshold": 9.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                }
+            ],
+        },
+    )
+    assert mist_approved.status_code == 200
+    mist_vid = mist_approved.json()["activeVersionId"]
+
+    # Tamper on-disk store so MP-0003 (SYN-FICTION-SD-001) points previousVersionId to mist_vid (SYN-FICTION-MIST-001)
+    disk_data = json.loads(store_path().read_text(encoding="utf-8"))
+    disk_data["versions"]["MP-0003"]["previousVersionId"] = mist_vid
+    disk_data["versions"][mist_vid]["status"] = "superseded"
+    store_path().write_text(json.dumps(disk_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    reload_store()
+
+    for cross_study_payload in [
+        {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": mist_vid},
+        {"baseVersionId": "MP-0003", "targetVersionId": mist_vid},
+        {"mode": "rollback", "targetVersionId": mist_vid},
+    ]:
+        cross_res = client.post("/api/ctq/version-preview", json=cross_study_payload)
+        assert cross_res.status_code == 422, cross_study_payload
+        cross_body = cross_res.json()
+        assert cross_body["ok"] is False
+        assert cross_body["code"] == "STUDY_MISMATCH"
+        assert cross_body["blockingLabel"] == BLOCKING_LABEL
+        assert BLOCKING_LABEL in cross_body["message"]
+
+
+def test_round2_blocker_2_ecmascript_isomorphic_number_formatting_and_high_precision_preview():
+    """Verify _format_js_number matches ECMAScript String(Number(x)) identically and live draft/inline previews preserve full precision."""
+    expected_pairs = [
+        (0, "0"),
+        (-0.0, "0"),
+        (4, "4"),
+        (4.0, "4"),
+        (1.5, "1.5"),
+        (0.1234567, "0.1234567"),
+        (-0.1234567, "-0.1234567"),
+        (2.3456789, "2.3456789"),
+        (0.1234567890123456, "0.1234567890123456"),
+        (1e-5, "0.00001"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (-1e-7, "-1e-7"),
+        (1000000, "1000000"),
+        (1e20, "100000000000000000000"),
+        (1e21, "1e+21"),
+        (-1e21, "-1e+21"),
+    ]
+    for raw_val, expected_str in expected_pairs:
+        assert _format_js_number(raw_val) == expected_str, (raw_val, expected_str)
+
+    # Real MIST (%) draft preview path with 0.1234567 / 2.3456789, 1e-5, 1e-7, 1000000
+    base_draft = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    approved = client.post(
+        f"/api/ctq/drafts/{base_draft['draftId']}/approve",
+        json={
+            "operator": "审阅员-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 4.0,
+                    "actionThreshold": 9.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                }
+            ],
+        },
+    )
+    assert approved.status_code == 200
+
+    next_draft = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    res = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "mode": "draft",
+            "baseVersionId": "MP-0001",
+            "targetDraftId": next_draft["draftId"],
+            "draftDecisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 0.1234567,
+                    "actionThreshold": 2.3456789,
+                }
+            ],
+            "observations": [
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1e-7, "unit": "%"},
+                {"siteId": "SYN-SITE-02", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1e-5, "unit": "%"},
+                {"siteId": "SYN-SITE-03", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 0.1234567, "unit": "%"},
+                {"siteId": "SYN-SITE-04", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1000000, "unit": "%"},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    rule = res.json()["ruleComparisons"][0]
+    assert rule["targetBounds"]["formattedWarning"] == "0.1234567%"
+    assert rule["targetBounds"]["formattedAction"] == "2.3456789%"
+    site_formats = {item["siteId"]: item["formattedValue"] for item in rule["siteImpacts"]}
+    assert site_formats == {
+        "SYN-SITE-01": "1e-7%",
+        "SYN-SITE-02": "0.00001%",
+        "SYN-SITE-03": "0.1234567%",
+        "SYN-SITE-04": "1000000.0%",
+    }
+
+    # High-precision positive/negative SD bounds and observations
+    sd_inline = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "mode": "inline",
+            "baseVersion": {
+                "versionId": "v-sd-prec-1",
+                "studyId": "SYN-FICTION-SD-001",
+                "rules": [
+                    {
+                        "candidateId": "KRI-02",
+                        "rbmCategoryId": "SAFETY REPORTING",
+                        "warningThreshold": 1e-5,
+                        "actionThreshold": 1000000,
+                        "unit": "SD",
+                    }
+                ],
+            },
+            "targetVersion": {
+                "versionId": "v-sd-prec-2",
+                "studyId": "SYN-FICTION-SD-001",
+                "rules": [
+                    {
+                        "candidateId": "KRI-02",
+                        "rbmCategoryId": "SAFETY REPORTING",
+                        "warningThreshold": 1e-7,
+                        "actionThreshold": 0.1234567,
+                        "unit": "SD",
+                    }
+                ],
+            },
+            "observations": [
+                {"siteId": "SYN-SITE-SD-01", "studyId": "SYN-FICTION-SD-001", "value": -0.1234567, "unit": "SD"},
+                {"siteId": "SYN-SITE-SD-02", "studyId": "SYN-FICTION-SD-001", "value": -1e-7, "unit": "SD"},
+                {"siteId": "SYN-SITE-SD-03", "studyId": "SYN-FICTION-SD-001", "value": 1e21, "unit": "SD"},
+            ],
+        },
+    )
+    assert sd_inline.status_code == 200
+    sd_rule = sd_inline.json()["ruleComparisons"][0]
+    assert sd_rule["baseBounds"]["formattedWarning"] == "0.00001 SD"
+    assert sd_rule["baseBounds"]["formattedAction"] == "1000000 SD"
+    assert sd_rule["targetBounds"]["formattedWarning"] == "1e-7 SD"
+    assert sd_rule["targetBounds"]["formattedAction"] == "0.1234567 SD"
+    assert {item["siteId"]: item["formattedValue"] for item in sd_rule["siteImpacts"]} == {
+        "SYN-SITE-SD-01": "-0.1234567 SD",
+        "SYN-SITE-SD-02": "-1e-7 SD",
+        "SYN-SITE-SD-03": "1e+21 SD",
+    }

@@ -125,6 +125,7 @@ export interface CtqVersionPreviewRequest {
   baseVersionId?: string
   targetVersionId?: string
   targetDraftId?: string
+  draftId?: string
   draftDecisions?: DraftDecisionPreviewInput[]
   baseVersion?: PreviewVersionInput
   targetVersion?: PreviewVersionInput
@@ -243,14 +244,15 @@ function blocked(code: string, detail: string): CtqVersionPreviewOutcome {
 }
 
 export function formatPreviewBound(value: number, unit: SupportedPreviewUnit): string {
-  const normalized = Object.is(value, -0) ? 0 : value
-  const numText = Number.isInteger(normalized) ? String(normalized) : String(normalized)
+  const normalized = Object.is(value, -0) ? 0 : Number(value)
+  const numText = String(Number(normalized))
   return unit === '%' ? `${numText}%` : `${numText} SD`
 }
 
 export function formatPreviewObservation(value: number, unit: SupportedPreviewUnit): string {
-  const normalized = Object.is(value, -0) ? 0 : value
-  const numText = Number.isInteger(normalized) ? normalized.toFixed(1) : String(normalized)
+  const normalized = Object.is(value, -0) ? 0 : Number(value)
+  const baseText = String(Number(normalized))
+  const numText = Number.isInteger(normalized) && !baseText.includes('e') ? `${baseText}.0` : baseText
   return unit === '%' ? `${numText}%` : `${numText} SD`
 }
 
@@ -1176,14 +1178,138 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
   return { ok: true, data: body as CtqVersionPreviewResult }
 }
 
+const ALLOWED_REQUEST_KEYS = new Set([
+  'mode',
+  'scenarioId',
+  'studyId',
+  'baseVersionId',
+  'targetVersionId',
+  'targetDraftId',
+  'draftId',
+  'draftDecisions',
+  'baseVersion',
+  'targetVersion',
+  'observations',
+])
+
+export function validatePreviewRequestPayload(
+  request: CtqVersionPreviewRequest,
+): { ok: true; mode: 'scenario' | 'draft' | 'rollback' | 'inline' } | CtqVersionPreviewOutcome {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return blocked('INVALID_PAYLOAD', '预演请求体格式无效')
+  }
+  const record = request as Record<string, unknown>
+  const hasField = (key: string): boolean =>
+    Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined
+
+  for (const key of Object.keys(record)) {
+    if (record[key] !== undefined && !ALLOWED_REQUEST_KEYS.has(key)) {
+      return blocked('INVALID_PAYLOAD', `预演请求包含不受支持的字段：${key}`)
+    }
+  }
+
+  let effectiveMode: 'scenario' | 'draft' | 'rollback' | 'inline'
+  if (hasField('mode') && record.mode !== null) {
+    if (
+      record.mode !== 'scenario'
+      && record.mode !== 'draft'
+      && record.mode !== 'rollback'
+      && record.mode !== 'inline'
+    ) {
+      return blocked('INVALID_MODE', '未知的预演对比模式')
+    }
+    effectiveMode = record.mode
+  } else {
+    const inferred: Array<'scenario' | 'draft' | 'rollback' | 'inline'> = []
+    if (hasField('scenarioId')) inferred.push('scenario')
+    if (hasField('baseVersion') || hasField('targetVersion')) inferred.push('inline')
+    if (hasField('targetDraftId') || hasField('draftId') || hasField('draftDecisions')) inferred.push('draft')
+    if (hasField('targetVersionId')) inferred.push('rollback')
+    if (inferred.length === 0) {
+      return blocked('MISSING_VERSION', '缺少预演对比模式或目标对比版本')
+    }
+    if (inferred.length > 1) {
+      return blocked('INVALID_MODE_PAYLOAD', '预演请求混传了多种对比模式的参数')
+    }
+    effectiveMode = inferred[0]
+  }
+
+  if (effectiveMode === 'scenario') {
+    if (
+      [
+        'baseVersionId',
+        'targetVersionId',
+        'baseVersion',
+        'targetVersion',
+        'targetDraftId',
+        'draftId',
+        'draftDecisions',
+      ].some(hasField)
+    ) {
+      return blocked('INVALID_MODE_PAYLOAD', '场景预演模式严禁混传版本编号、内联版本或草稿参数')
+    }
+    if (typeof record.scenarioId !== 'string' || !record.scenarioId.trim()) {
+      return blocked('MISSING_SCENARIO_ID', '场景预演模式必须提供非空 scenarioId')
+    }
+    return { ok: true, mode: 'scenario' }
+  }
+
+  if (effectiveMode === 'inline') {
+    if (['baseVersionId', 'targetVersionId', 'targetDraftId', 'draftId', 'draftDecisions', 'scenarioId'].some(hasField)) {
+      return blocked('INVALID_MODE_PAYLOAD', '内联预演模式严禁混传已存版本编号、草稿参数或场景编号')
+    }
+    if (
+      !record.baseVersion
+      || typeof record.baseVersion !== 'object'
+      || Array.isArray(record.baseVersion)
+      || !record.targetVersion
+      || typeof record.targetVersion !== 'object'
+      || Array.isArray(record.targetVersion)
+    ) {
+      return blocked('INVALID_MODE_PAYLOAD', '内联预演模式必须同时提供 baseVersion 与 targetVersion 对象')
+    }
+    return { ok: true, mode: 'inline' }
+  }
+
+  if (effectiveMode === 'draft') {
+    if (['targetVersionId', 'targetVersion', 'baseVersion', 'scenarioId'].some(hasField)) {
+      return blocked('INVALID_MODE_PAYLOAD', '草稿预演模式严禁混传目标版本编号、内联版本或场景编号')
+    }
+    if (hasField('targetDraftId') && hasField('draftId')) {
+      return blocked('AMBIGUOUS_VERSION_SPEC', '草稿预演不能同时指定 targetDraftId 与 draftId')
+    }
+    const rawDraftId = hasField('targetDraftId') ? record.targetDraftId : record.draftId
+    if (typeof rawDraftId !== 'string' || !rawDraftId.trim()) {
+      return blocked('MISSING_DRAFT_ID', '草稿预演模式必须指定待审草稿编号')
+    }
+    if (!hasField('draftDecisions') || !Array.isArray(record.draftDecisions)) {
+      return blocked('INVALID_DECISIONS', '草稿预演模式必须提供草稿决定列表')
+    }
+    return { ok: true, mode: 'draft' }
+  }
+
+  if (['scenarioId', 'targetDraftId', 'draftId', 'draftDecisions', 'baseVersion', 'targetVersion'].some(hasField)) {
+    return blocked('INVALID_ROLLBACK_REQUEST', '回滚预演严禁混传草稿参数、内联版本或场景编号')
+  }
+  if (typeof record.targetVersionId !== 'string' || !record.targetVersionId.trim()) {
+    return blocked('MISSING_VERSION_ID', '回滚预演缺少回滚目标版本编号')
+  }
+  return { ok: true, mode: 'rollback' }
+}
+
 function verifyDraftRequestAgainstOutcome(
   request: CtqVersionPreviewRequest,
   verified: CtqVersionPreviewOutcome,
 ): CtqVersionPreviewOutcome {
-  if (request.targetDraftId === undefined && request.draftDecisions === undefined) {
+  const modeValidated = validatePreviewRequestPayload(request)
+  if (!('mode' in modeValidated)) {
+    return modeValidated
+  }
+  const effectiveDraftId = request.targetDraftId ?? request.draftId
+  if (effectiveDraftId === undefined && request.draftDecisions === undefined) {
     return verified
   }
-  if (request.targetDraftId === undefined) {
+  if (effectiveDraftId === undefined) {
     return blocked('INVALID_DECISIONS', '草稿决定列表仅适用于待审草稿预演')
   }
   if (!Array.isArray(request.draftDecisions)) {

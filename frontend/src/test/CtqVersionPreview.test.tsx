@@ -9,9 +9,13 @@ import {
   BLOCKING_PREVIEW_LABEL,
   SYNTHETIC_PREVIEW_BANNER,
   computeCtqVersionPreview,
+  formatPreviewBound,
+  formatPreviewObservation,
   resolveAcceptedDraftPreviewRules,
   resolveReachableRollbackPredecessor,
+  validatePreviewRequestPayload,
   verifyPreviewPayload,
+  type CtqVersionPreviewRequest,
   type CtqVersionPreviewResult,
 } from '../ctq/versionPreview'
 
@@ -868,5 +872,118 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
       expect(document.querySelector('[data-preview-status="ready"]')).toBeNull()
     }
     unmount()
+  })
+
+  it('Round 2 Blocker 1 & 2: enforces strict single-mode request validation and isomorphic high-precision / scientific-notation formatting while blocking single-digit rounding tamper', () => {
+    expect(validatePreviewRequestPayload({ mode: 'scenario', scenarioId: 'mist-v1-to-v2' })).toEqual({
+      ok: true,
+      mode: 'scenario',
+    })
+    expect(
+      validatePreviewRequestPayload({
+        mode: 'draft',
+        baseVersionId: 'MP-0001',
+        targetDraftId: 'DR-0002',
+        draftDecisions: [{ candidateId: 'KRI-01', accept: true, warningThreshold: 0.1234567, actionThreshold: 2.3456789 }],
+      }),
+    ).toEqual({ ok: true, mode: 'draft' })
+    expect(
+      validatePreviewRequestPayload({
+        mode: 'rollback',
+        baseVersionId: 'MP-0003',
+        targetVersionId: 'MP-0002',
+      }),
+    ).toEqual({ ok: true, mode: 'rollback' })
+
+    const spoofedRequests: CtqVersionPreviewRequest[] = [
+      { mode: 'inline', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'scenario', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'draft', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'scenario', scenarioId: 'mist-v1-to-v2', targetVersionId: 'MP-0001' },
+      { mode: 'rollback', baseVersionId: 'MP-0003', targetVersionId: 'MP-0002', scenarioId: 'mist-v1-to-v2' },
+    ]
+    for (const badReq of spoofedRequests) {
+      const checked = validatePreviewRequestPayload(badReq)
+      expect(checked).toMatchObject({
+        ok: false,
+        kind: 'blocked',
+        blockingLabel: BLOCKING_PREVIEW_LABEL,
+      })
+    }
+
+    // High-precision, tiny scientific, and large number formatting parity
+    expect(formatPreviewBound(-0, '%')).toBe('0%')
+    expect(formatPreviewBound(0.1234567, '%')).toBe('0.1234567%')
+    expect(formatPreviewBound(2.3456789, '%')).toBe('2.3456789%')
+    expect(formatPreviewBound(1e-5, '%')).toBe('0.00001%')
+    expect(formatPreviewBound(1e-7, '%')).toBe('1e-7%')
+    expect(formatPreviewBound(1000000, '%')).toBe('1000000%')
+    expect(formatPreviewBound(1e21, 'SD')).toBe('1e+21 SD')
+    expect(formatPreviewObservation(-0.1234567, 'SD')).toBe('-0.1234567 SD')
+    expect(formatPreviewObservation(-1e-7, 'SD')).toBe('-1e-7 SD')
+    expect(formatPreviewObservation(1e21, 'SD')).toBe('1e+21 SD')
+
+    const highPrecisionOutcome = computeCtqVersionPreview({
+      studyId: 'SYN-FICTION-MIST-001',
+      baseVersion: {
+        versionId: 'MP-0001',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [
+          {
+            candidateId: 'KRI-01',
+            metric: 'overdue_consent_rate',
+            rbmCategoryId: 'INFORMED CONSENT',
+            warningThreshold: 4,
+            actionThreshold: 9,
+            unit: '%',
+          },
+        ],
+      },
+      targetVersion: {
+        versionId: 'DR-0002',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [
+          {
+            candidateId: 'KRI-01',
+            metric: 'overdue_consent_rate',
+            rbmCategoryId: 'INFORMED CONSENT',
+            warningThreshold: 0.1234567,
+            actionThreshold: 2.3456789,
+            unit: '%',
+          },
+        ],
+      },
+      observations: [
+        { siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', value: 1e-7, unit: '%' },
+        { siteId: 'SYN-SITE-02', studyId: 'SYN-FICTION-MIST-001', value: 1e-5, unit: '%' },
+        { siteId: 'SYN-SITE-03', studyId: 'SYN-FICTION-MIST-001', value: 0.1234567, unit: '%' },
+        { siteId: 'SYN-SITE-04', studyId: 'SYN-FICTION-MIST-001', value: 1000000, unit: '%' },
+      ],
+    })
+    expect(highPrecisionOutcome.ok).toBe(true)
+    if (!highPrecisionOutcome.ok) return
+    expect(verifyPreviewPayload(highPrecisionOutcome.data).ok).toBe(true)
+
+    // Rounding 0.1234567% -> 0.123457% (6-sig-digit :g truncation) MUST still be strictly blocked by verifyPreviewPayload
+    const roundedTamper = structuredClone(highPrecisionOutcome.data)
+    roundedTamper.ruleComparisons[0].targetBounds.formattedWarning = '0.123457%'
+    const blockedRounded = verifyPreviewPayload(roundedTamper)
+    expect(blockedRounded).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'FORMAT_MISMATCH',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+
+    // Leading-zero exponent 1e-07% instead of 1e-7% MUST also be strictly blocked
+    const expTamper = structuredClone(highPrecisionOutcome.data)
+    expTamper.ruleComparisons[0].siteImpacts[0].formattedValue = '1e-07%'
+    const blockedExp = verifyPreviewPayload(expTamper)
+    expect(blockedExp).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'FORMAT_MISMATCH',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
   })
 })

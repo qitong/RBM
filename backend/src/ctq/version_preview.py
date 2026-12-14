@@ -12,6 +12,7 @@ Scope (RBM-1214-F2, strict intersection A ∩ B = B):
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
 import math
 import re
 from typing import Any
@@ -40,6 +41,20 @@ _SYN_ID_RE = re.compile(r"^SYN-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
 
 _LEVEL_RANK = {"normal": 0, "warning": 1, "action": 2}
 _LEVEL_LABEL = {"normal": "正常", "warning": "预警", "action": "行动"}
+
+_ALLOWED_PAYLOAD_KEYS = frozenset({
+    "mode",
+    "scenarioId",
+    "studyId",
+    "baseVersionId",
+    "targetVersionId",
+    "targetDraftId",
+    "draftId",
+    "draftDecisions",
+    "baseVersion",
+    "targetVersion",
+    "observations",
+})
 
 
 class PreviewBlockedError(Exception):
@@ -233,103 +248,24 @@ def preview_version_impact(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise PreviewBlockedError("INVALID_PAYLOAD", "预演请求体格式无效")
 
-    mode = payload.get("mode")
-    if mode is not None:
-        if not isinstance(mode, str) or mode not in ("scenario", "draft", "rollback", "inline"):
-            raise PreviewBlockedError("INVALID_MODE", "未知的预演对比模式")
+    unknown_keys = set(payload.keys()) - _ALLOWED_PAYLOAD_KEYS
+    if unknown_keys:
+        raise PreviewBlockedError(
+            "INVALID_PAYLOAD",
+            f"预演请求包含不受支持的字段：{', '.join(sorted(unknown_keys))}",
+        )
 
-    if payload.get("draftDecisions") is not None and payload.get("targetDraftId") is None:
-        raise PreviewBlockedError("INVALID_DECISIONS", "草稿决定列表仅适用于待审草稿预演")
+    effective_mode, scenario, base_spec, target_spec = _validate_and_resolve_mode_specs(payload)
 
-    if mode == "draft" and payload.get("targetDraftId") is None:
-        raise PreviewBlockedError("MISSING_DRAFT_ID", "草稿预演模式必须指定待审草稿编号")
-
-    if mode == "rollback":
-        if any(
-            payload.get(key) is not None
-            for key in ("scenarioId", "targetDraftId", "draftDecisions", "baseVersion", "targetVersion")
-        ):
-            raise PreviewBlockedError(
-                "INVALID_ROLLBACK_REQUEST",
-                "回滚预演必须通过当前生效版本与直接前驱版本编号进行对比",
-            )
-        raw_rb_base = payload.get("baseVersionId")
-        raw_rb_target = payload.get("targetVersionId")
-        if not isinstance(raw_rb_base, str) or not raw_rb_base.strip():
-            raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少当前生效基线版本编号")
-        if not isinstance(raw_rb_target, str) or not raw_rb_target.strip():
-            raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少回滚目标版本编号")
-        if raw_rb_base.strip() in _BUILTIN_VERSIONS or raw_rb_target.strip() in _BUILTIN_VERSIONS:
-            raise PreviewBlockedError(
-                "UNREACHABLE_ROLLBACK_TARGET",
-                "内置演示版本不是生效计划的可回滚直接前驱版本",
-            )
-
-    scenario_id = payload.get("scenarioId")
-    scenario: dict[str, Any] | None = None
-    if scenario_id is not None:
-        if not isinstance(scenario_id, str) or scenario_id not in _BUILTIN_SCENARIOS:
-            raise PreviewBlockedError("UNKNOWN_SCENARIO", "未知的合成预演场景")
-        scenario = copy.deepcopy(_BUILTIN_SCENARIOS[scenario_id])
-
-    base_spec = _resolve_version_spec(
-        inline=payload.get("baseVersion") if "baseVersion" in payload else (scenario["baseVersion"] if scenario else None),
-        version_id=payload.get("baseVersionId"),
-        draft_id=None,
-        draft_decisions=None,
-        role_label="基线版本",
-    )
-    target_spec = _resolve_version_spec(
-        inline=payload.get("targetVersion") if "targetVersion" in payload else (scenario["targetVersion"] if scenario else None),
-        version_id=payload.get("targetVersionId"),
-        draft_id=payload.get("targetDraftId"),
-        draft_decisions=payload.get("draftDecisions"),
-        role_label="目标版本",
-    )
+    # Unconditional defense-in-depth gate: any request referencing targetVersionId
+    # must strictly satisfy active + active.previousVersionId + same SYN-* study, regardless of mode.
+    if "targetVersionId" in payload or effective_mode == "rollback":
+        _assert_stored_target_rollback_reachable(payload, base_spec, target_spec)
 
     base_study = _require_syn_study(base_spec.get("studyId"), "基线版本研究号")
     target_study = _require_syn_study(target_spec.get("studyId"), "目标版本研究号")
     if base_study != target_study:
         raise PreviewBlockedError("STUDY_MISMATCH", "基线版本与目标版本研究号不一致")
-
-    raw_target_vid = payload.get("targetVersionId")
-    target_is_stored_version = (
-        isinstance(raw_target_vid, str)
-        and bool(raw_target_vid.strip())
-        and raw_target_vid.strip() not in _BUILTIN_VERSIONS
-    )
-    if mode == "rollback" or (mode is None and target_is_stored_version):
-        raw_base_vid = payload.get("baseVersionId")
-        if (
-            "baseVersion" in payload
-            or not isinstance(raw_base_vid, str)
-            or not raw_base_vid.strip()
-            or raw_base_vid.strip() in _BUILTIN_VERSIONS
-        ):
-            raise PreviewBlockedError(
-                "ROLLBACK_BASE_NOT_ACTIVE",
-                "回滚预演基线版本必须是当前已批准生效版本",
-            )
-        try:
-            active_snap = read_active_snapshot(base_study)
-        except PlanError as error:
-            raise PreviewBlockedError(error.code, error.message) from error
-        if active_snap is None or active_snap.get("versionId") != base_spec["versionId"]:
-            raise PreviewBlockedError(
-                "ROLLBACK_BASE_NOT_ACTIVE",
-                f"回滚预演基线版本 {base_spec['versionId']} 不是研究 {base_study} 的当前生效版本",
-            )
-        reachable_prev_id = active_snap.get("previousVersionId")
-        if not isinstance(reachable_prev_id, str) or not reachable_prev_id.strip():
-            raise PreviewBlockedError(
-                "NO_ROLLBACK_PREDECESSOR",
-                f"当前生效版本 {active_snap['versionId']} 没有可回滚的直接前驱版本",
-            )
-        if target_spec["versionId"] != reachable_prev_id:
-            raise PreviewBlockedError(
-                "UNREACHABLE_ROLLBACK_TARGET",
-                f"真实回滚仅支持回滚至当前生效版本的直接前驱 {reachable_prev_id}，拒绝不可达回滚目标 {target_spec['versionId']}",
-            )
 
     if "studyId" in payload and payload.get("studyId") is not None:
         requested_study = _require_syn_study(payload.get("studyId"), "请求研究号")
@@ -508,69 +444,285 @@ def preview_version_impact(payload: Any) -> dict[str, Any]:
     }
 
 
-def _resolve_version_spec(
-    *,
-    inline: Any,
-    version_id: Any,
-    draft_id: Any,
-    draft_decisions: Any,
-    role_label: str,
-) -> dict[str, Any]:
-    provided_sources = sum(source is not None for source in (inline, version_id, draft_id))
-    if provided_sources > 1:
-        raise PreviewBlockedError("AMBIGUOUS_VERSION_SPEC", f"{role_label}不能同时指定多种版本来源")
+def _validate_and_resolve_mode_specs(
+    payload: dict[str, Any],
+) -> tuple[str, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
+    raw_mode = payload.get("mode")
+    if raw_mode is not None:
+        if not isinstance(raw_mode, str) or raw_mode not in ("scenario", "draft", "rollback", "inline"):
+            raise PreviewBlockedError("INVALID_MODE", "未知的预演对比模式")
+        effective_mode = raw_mode
+    else:
+        inferred_modes: list[str] = []
+        if "scenarioId" in payload:
+            inferred_modes.append("scenario")
+        if "baseVersion" in payload or "targetVersion" in payload:
+            inferred_modes.append("inline")
+        if "targetDraftId" in payload or "draftId" in payload or "draftDecisions" in payload:
+            inferred_modes.append("draft")
+        if "targetVersionId" in payload:
+            inferred_modes.append("rollback")
+        if len(inferred_modes) == 0:
+            raise PreviewBlockedError("MISSING_VERSION", "缺少预演对比模式或目标对比版本")
+        if len(inferred_modes) > 1:
+            raise PreviewBlockedError("INVALID_MODE_PAYLOAD", "预演请求混传了多种对比模式的参数")
+        effective_mode = inferred_modes[0]
 
-    if inline is not None:
-        if not isinstance(inline, dict):
-            raise PreviewBlockedError("INVALID_VERSION", f"{role_label}结构无效")
-        vid = inline.get("versionId") or inline.get("draftId")
-        if not isinstance(vid, str) or not vid.strip():
-            raise PreviewBlockedError("MISSING_VERSION_ID", f"{role_label}缺少版本编号")
-        study = inline.get("studyId") if "studyId" in inline else inline.get("studyCode")
-        status = inline.get("status") or inline.get("approvalStatus") or "draft"
-        label = inline.get("label") or f"{vid.strip()}"
-        raw_rules = _extract_kri_rules_from_version_dict(inline)
-        return {
-            "versionId": vid.strip(),
-            "label": str(label),
-            "status": str(status),
-            "studyId": study,
-            "rules": raw_rules,
-        }
+    if effective_mode == "scenario":
+        forbidden = (
+            "baseVersionId",
+            "targetVersionId",
+            "baseVersion",
+            "targetVersion",
+            "targetDraftId",
+            "draftId",
+            "draftDecisions",
+        )
+        if any(key in payload for key in forbidden):
+            raise PreviewBlockedError(
+                "INVALID_MODE_PAYLOAD",
+                "场景预演模式严禁混传版本编号、内联版本或草稿参数",
+            )
+        scenario_id = payload.get("scenarioId")
+        if not isinstance(scenario_id, str) or not scenario_id.strip():
+            raise PreviewBlockedError("MISSING_SCENARIO_ID", "场景预演模式必须提供非空 scenarioId")
+        if scenario_id not in _BUILTIN_SCENARIOS:
+            raise PreviewBlockedError("UNKNOWN_SCENARIO", "未知的合成预演场景")
+        scenario = copy.deepcopy(_BUILTIN_SCENARIOS[scenario_id])
+        base_spec = _resolve_inline_version_spec(scenario["baseVersion"], "基线版本")
+        target_spec = _resolve_inline_version_spec(scenario["targetVersion"], "目标版本")
+        return effective_mode, scenario, base_spec, target_spec
 
-    if version_id is not None:
-        if not isinstance(version_id, str) or not version_id.strip():
-            raise PreviewBlockedError("MISSING_VERSION_ID", f"{role_label}编号无效")
-        key = version_id.strip()
-        if key in _BUILTIN_VERSIONS:
-            return copy.deepcopy(_BUILTIN_VERSIONS[key])
-        stored = read_version_snapshot(key)
-        if stored is None:
-            raise PreviewBlockedError("VERSION_NOT_FOUND", f"{role_label} {key} 不存在")
-        return {
-            "versionId": stored["versionId"],
-            "label": f"版本 {stored['versionId']}",
-            "status": stored.get("status") or "approved",
-            "studyId": stored.get("studyCode"),
-            "rules": _extract_kri_rules_from_version_dict(stored),
-        }
+    if effective_mode == "inline":
+        forbidden = (
+            "baseVersionId",
+            "targetVersionId",
+            "targetDraftId",
+            "draftId",
+            "draftDecisions",
+            "scenarioId",
+        )
+        if any(key in payload for key in forbidden):
+            raise PreviewBlockedError(
+                "INVALID_MODE_PAYLOAD",
+                "内联预演模式严禁混传已存版本编号、草稿参数或场景编号",
+            )
+        if "baseVersion" not in payload or "targetVersion" not in payload:
+            raise PreviewBlockedError(
+                "INVALID_MODE_PAYLOAD",
+                "内联预演模式必须同时提供 baseVersion 与 targetVersion 对象",
+            )
+        base_spec = _resolve_inline_version_spec(payload.get("baseVersion"), "基线版本")
+        target_spec = _resolve_inline_version_spec(payload.get("targetVersion"), "目标版本")
+        return effective_mode, None, base_spec, target_spec
 
-    if draft_id is not None:
-        if not isinstance(draft_id, str) or not draft_id.strip():
-            raise PreviewBlockedError("MISSING_DRAFT_ID", f"{role_label}草稿编号无效")
-        key = draft_id.strip()
-        draft = read_draft_snapshot(key)
-        if draft is None:
-            raise PreviewBlockedError("DRAFT_NOT_FOUND", f"草稿 {key} 不存在")
-        return {
-            "versionId": draft["draftId"],
-            "label": f"待审草稿 {draft['draftId']}",
-            "status": draft.get("approvalStatus") or "unapproved",
-            "studyId": draft.get("studyCode"),
-            "rules": _extract_kri_rules_from_draft(draft, draft_decisions),
-        }
+    if effective_mode == "draft":
+        forbidden = ("targetVersionId", "targetVersion", "baseVersion", "scenarioId")
+        if any(key in payload for key in forbidden):
+            raise PreviewBlockedError(
+                "INVALID_MODE_PAYLOAD",
+                "草稿预演模式严禁混传目标版本编号、内联版本或场景编号",
+            )
+        if "targetDraftId" in payload and "draftId" in payload:
+            raise PreviewBlockedError("AMBIGUOUS_VERSION_SPEC", "草稿预演不能同时指定 targetDraftId 与 draftId")
+        raw_draft_id = payload.get("targetDraftId") if "targetDraftId" in payload else payload.get("draftId")
+        if not isinstance(raw_draft_id, str) or not raw_draft_id.strip():
+            raise PreviewBlockedError("MISSING_DRAFT_ID", "草稿预演模式必须指定待审草稿编号")
+        if "draftDecisions" not in payload or payload.get("draftDecisions") is None:
+            raise PreviewBlockedError(
+                "NO_ACCEPTED_KRI",
+                "待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则",
+            )
+        if not isinstance(payload.get("draftDecisions"), list):
+            raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定列表格式无效")
 
-    raise PreviewBlockedError("MISSING_VERSION", f"缺少{role_label}")
+        draft_key = raw_draft_id.strip()
+        draft_snap = read_draft_snapshot(draft_key)
+        if draft_snap is None:
+            raise PreviewBlockedError("DRAFT_NOT_FOUND", f"草稿 {draft_key} 不存在")
+        draft_study = _require_syn_study(draft_snap.get("studyCode"), "目标版本研究号")
+
+        if "baseVersionId" in payload:
+            raw_base_vid = payload.get("baseVersionId")
+            if not isinstance(raw_base_vid, str) or not raw_base_vid.strip():
+                raise PreviewBlockedError("MISSING_VERSION_ID", "草稿预演基线版本编号无效")
+            base_vid = raw_base_vid.strip()
+            if base_vid in _BUILTIN_VERSIONS:
+                raise PreviewBlockedError("DRAFT_BASE_NOT_ACTIVE", "内置演示版本不是当前已批准生效版本")
+            stored_base = read_version_snapshot(base_vid)
+            if stored_base is None:
+                raise PreviewBlockedError("VERSION_NOT_FOUND", f"基线版本 {base_vid} 不存在")
+            base_study_code = _require_syn_study(stored_base.get("studyCode"), "基线版本研究号")
+            try:
+                active_snap = read_active_snapshot(base_study_code)
+            except PlanError as error:
+                raise PreviewBlockedError(error.code, error.message) from error
+            if active_snap is None or active_snap.get("versionId") != base_vid:
+                raise PreviewBlockedError(
+                    "DRAFT_BASE_NOT_ACTIVE",
+                    f"草稿预演基线版本 {base_vid} 不是研究 {base_study_code} 的当前生效版本",
+                )
+            if base_study_code != draft_study:
+                raise PreviewBlockedError("STUDY_MISMATCH", "基线版本与目标版本研究号不一致")
+        else:
+            try:
+                active_snap = read_active_snapshot(draft_study)
+            except PlanError as error:
+                raise PreviewBlockedError(error.code, error.message) from error
+            if active_snap is None:
+                raise PreviewBlockedError("NO_ACTIVE_PLAN", f"研究 {draft_study} 尚无已批准的当前生效版本")
+
+        base_spec = _stored_version_to_spec(active_snap)
+        target_spec = _draft_to_spec(draft_snap, payload.get("draftDecisions"))
+        return effective_mode, None, base_spec, target_spec
+
+    # effective_mode == "rollback"
+    forbidden = ("scenarioId", "targetDraftId", "draftId", "draftDecisions", "baseVersion", "targetVersion")
+    if any(key in payload for key in forbidden):
+        raise PreviewBlockedError(
+            "INVALID_ROLLBACK_REQUEST",
+            "回滚预演必须通过当前生效版本与直接前驱版本编号进行对比，严禁混传其他模式参数",
+        )
+    base_spec, target_spec = _resolve_rollback_specs(payload)
+    return effective_mode, None, base_spec, target_spec
+
+
+def _resolve_active_for_rollback(payload: dict[str, Any]) -> dict[str, Any]:
+    if "baseVersionId" in payload:
+        raw_base_vid = payload.get("baseVersionId")
+        if not isinstance(raw_base_vid, str) or not raw_base_vid.strip():
+            raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少当前生效基线版本编号")
+        base_vid = raw_base_vid.strip()
+        if base_vid in _BUILTIN_VERSIONS:
+            raise PreviewBlockedError("ROLLBACK_BASE_NOT_ACTIVE", "内置演示版本不是当前已批准生效版本")
+        stored_base = read_version_snapshot(base_vid)
+        if stored_base is None:
+            raise PreviewBlockedError("VERSION_NOT_FOUND", f"基线版本 {base_vid} 不存在")
+        base_study_code = _require_syn_study(stored_base.get("studyCode"), "基线版本研究号")
+        try:
+            active_snap = read_active_snapshot(base_study_code)
+        except PlanError as error:
+            raise PreviewBlockedError(error.code, error.message) from error
+        if active_snap is None or active_snap.get("versionId") != base_vid:
+            raise PreviewBlockedError(
+                "ROLLBACK_BASE_NOT_ACTIVE",
+                f"回滚预演基线版本 {base_vid} 不是研究 {base_study_code} 的当前生效版本",
+            )
+        return active_snap
+
+    if "studyId" in payload:
+        if payload.get("studyId") is None:
+            raise PreviewBlockedError("MISSING_STUDY", "请求研究号为空")
+        hint_study = _require_syn_study(payload.get("studyId"), "请求研究号")
+        try:
+            active_snap = read_active_snapshot(hint_study)
+        except PlanError as error:
+            raise PreviewBlockedError(error.code, error.message) from error
+    else:
+        try:
+            active_snap = read_active_snapshot(None)
+        except PlanError as error:
+            raise PreviewBlockedError(error.code, error.message) from error
+
+    if active_snap is None:
+        raise PreviewBlockedError("NO_ACTIVE_PLAN", "尚无已批准的当前生效监测计划")
+    return active_snap
+
+
+def _resolve_rollback_specs(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    raw_target_vid = payload.get("targetVersionId")
+    if not isinstance(raw_target_vid, str) or not raw_target_vid.strip():
+        raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少回滚目标版本编号")
+    target_vid = raw_target_vid.strip()
+    if target_vid in _BUILTIN_VERSIONS:
+        raise PreviewBlockedError(
+            "UNREACHABLE_ROLLBACK_TARGET",
+            "内置演示版本不是生效计划的可回滚直接前驱版本",
+        )
+
+    active_snap = _resolve_active_for_rollback(payload)
+    active_study = _require_syn_study(active_snap.get("studyCode"), "当前生效版本研究号")
+
+    reachable_prev_id = active_snap.get("previousVersionId")
+    if not isinstance(reachable_prev_id, str) or not reachable_prev_id.strip():
+        raise PreviewBlockedError(
+            "NO_ROLLBACK_PREDECESSOR",
+            f"当前生效版本 {active_snap['versionId']} 没有可回滚的直接前驱版本",
+        )
+    reachable_prev_id = reachable_prev_id.strip()
+    if reachable_prev_id == active_snap["versionId"]:
+        raise PreviewBlockedError("UNREACHABLE_ROLLBACK_TARGET", "回滚目标版本不能指向当前生效版本自身")
+    if target_vid != reachable_prev_id:
+        raise PreviewBlockedError(
+            "UNREACHABLE_ROLLBACK_TARGET",
+            f"真实回滚仅支持回滚至当前生效版本的直接前驱 {reachable_prev_id}，拒绝不可达回滚目标 {target_vid}",
+        )
+
+    stored_target = read_version_snapshot(target_vid)
+    if stored_target is None:
+        raise PreviewBlockedError("VERSION_NOT_FOUND", f"目标版本 {target_vid} 不存在")
+    target_study = _require_syn_study(stored_target.get("studyCode"), "目标版本研究号")
+    if target_study != active_study:
+        raise PreviewBlockedError(
+            "STUDY_MISMATCH",
+            f"直接前驱版本 {target_vid} 与当前生效版本 {active_snap['versionId']} 研究号不一致",
+        )
+
+    return _stored_version_to_spec(active_snap), _stored_version_to_spec(stored_target)
+
+
+def _assert_stored_target_rollback_reachable(
+    payload: dict[str, Any],
+    base_spec: dict[str, Any],
+    target_spec: dict[str, Any],
+) -> None:
+    expected_base, expected_target = _resolve_rollback_specs(payload)
+    if (
+        base_spec.get("versionId") != expected_base["versionId"]
+        or target_spec.get("versionId") != expected_target["versionId"]
+        or base_spec.get("studyId") != expected_base["studyId"]
+        or target_spec.get("studyId") != expected_target["studyId"]
+    ):
+        raise PreviewBlockedError("UNREACHABLE_ROLLBACK_TARGET", "回滚目标版本与当前生效版本直接前驱不一致")
+
+
+def _resolve_inline_version_spec(inline: Any, role_label: str) -> dict[str, Any]:
+    if not isinstance(inline, dict):
+        raise PreviewBlockedError("INVALID_VERSION", f"{role_label}结构无效")
+    vid = inline.get("versionId") or inline.get("draftId")
+    if not isinstance(vid, str) or not vid.strip():
+        raise PreviewBlockedError("MISSING_VERSION_ID", f"{role_label}缺少版本编号")
+    study = inline.get("studyId") if "studyId" in inline else inline.get("studyCode")
+    status = inline.get("status") or inline.get("approvalStatus") or "draft"
+    label = inline.get("label") or f"{vid.strip()}"
+    raw_rules = _extract_kri_rules_from_version_dict(inline)
+    return {
+        "versionId": vid.strip(),
+        "label": str(label),
+        "status": str(status),
+        "studyId": study,
+        "rules": raw_rules,
+    }
+
+
+def _stored_version_to_spec(stored: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "versionId": stored["versionId"],
+        "label": f"版本 {stored['versionId']}",
+        "status": stored.get("status") or "approved",
+        "studyId": stored.get("studyCode"),
+        "rules": _extract_kri_rules_from_version_dict(stored),
+    }
+
+
+def _draft_to_spec(draft: dict[str, Any], draft_decisions: Any) -> dict[str, Any]:
+    return {
+        "versionId": draft["draftId"],
+        "label": f"待审草稿 {draft['draftId']}",
+        "status": draft.get("approvalStatus") or "unapproved",
+        "studyId": draft.get("studyCode"),
+        "rules": _extract_kri_rules_from_draft(draft, draft_decisions),
+    }
 
 
 def _extract_kri_rules_from_version_dict(version: dict[str, Any]) -> list[dict[str, Any]]:
@@ -718,7 +870,7 @@ def _finite_number(value: Any) -> float | None:
     val = float(value)
     if not math.isfinite(val):
         return None
-    return val
+    return 0.0 if val == 0.0 else val
 
 
 def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> dict[str, dict[str, Any]]:
@@ -931,13 +1083,43 @@ def _grade_observation(value: float, rule: dict[str, Any]) -> str:
     return "normal"
 
 
+def _format_js_number(value: int | float) -> str:
+    """Format an IEEE-754 double identically to ECMAScript String(Number(x))."""
+    f = float(value)
+    if not math.isfinite(f):
+        raise ValueError("non-finite number")
+    if f == 0.0:
+        return "0"
+    sign = "-" if f < 0 else ""
+    # Python 3 str(abs(f)) produces David Gay shortest round-trip decimal representation
+    d = Decimal(str(abs(f))).normalize()
+    _, digits_tuple, exp = d.as_tuple()
+    digits = "".join(str(x) for x in digits_tuple)
+    # Decimal value is 0.<digits> * 10^n where n = len(digits) + exp
+    k = len(digits)
+    n = k + int(exp)
+    if -5 <= n <= 0:
+        body = "0." + ("0" * (-n)) + digits
+    elif 0 < n <= 21:
+        if k <= n:
+            body = digits + ("0" * (n - k))
+        else:
+            body = digits[:n] + "." + digits[n:]
+    else:
+        mantissa = digits[0] if k == 1 else f"{digits[0]}.{digits[1:]}"
+        e = n - 1
+        exp_sign = "+" if e >= 0 else "-"
+        body = f"{mantissa}e{exp_sign}{abs(e)}"
+    return f"{sign}{body}"
+
+
 def _format_bound_value(value: float, unit: str) -> str:
-    normalized = 0.0 if value == 0 else float(value)
-    num_text = str(int(normalized)) if normalized.is_integer() else f"{normalized:g}"
+    num_text = _format_js_number(value)
     return f"{num_text}%" if unit == "%" else f"{num_text} SD"
 
 
 def _format_observation_value(value: float, unit: str) -> str:
     normalized = 0.0 if value == 0 else float(value)
-    num_text = f"{normalized:.1f}" if normalized.is_integer() else f"{normalized:g}"
+    base_text = _format_js_number(normalized)
+    num_text = f"{base_text}.0" if normalized.is_integer() and "e" not in base_text else base_text
     return f"{num_text}%" if unit == "%" else f"{num_text} SD"

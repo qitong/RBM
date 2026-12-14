@@ -15,6 +15,8 @@ import {
   BLOCKING_PREVIEW_LABEL,
   SYNTHETIC_PREVIEW_BANNER,
   SYNTHETIC_SD_PROTOCOL,
+  verifyPreviewPayload,
+  type CtqVersionPreviewResult,
 } from '../src/ctq/versionPreview'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
@@ -196,7 +198,7 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
 
     fireEvent.click(screen.getByTestId('open-version-preview'))
     await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByText(/v-mist-1/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/基线 v-mist-1 → 目标 v-mist-2/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
 
     await waitFor(() =>
@@ -268,10 +270,17 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     const rbqmRisksBefore = await sendRaw(port, 'GET', '/api/rbqm/risks')
     const diskBytesBefore = readFileSync(storeFile, 'utf8')
 
-    // Direct API fail-closed checks: missing unit, SD mixed into KRI-01, study mismatch, non-SYN-* study
+    const pureMistBase = {
+      versionId: 'v-mist-1',
+      studyId: 'SYN-FICTION-MIST-001',
+      rules: [{ candidateId: 'KRI-01', metric: 'overdue_consent_rate', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 4, actionThreshold: 9, unit: '%' }],
+    }
+
+    // Direct API fail-closed checks: missing unit, SD mixed into KRI-01, study mismatch, non-SYN-* study, and cross-mode mixed payload
     for (const badBody of [
       {
-        baseVersionId: 'v-mist-1',
+        mode: 'inline',
+        baseVersion: pureMistBase,
         targetVersion: {
           versionId: 'v-missing-unit',
           studyId: 'SYN-FICTION-MIST-001',
@@ -279,7 +288,8 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
         },
       },
       {
-        baseVersionId: 'v-mist-1',
+        mode: 'inline',
+        baseVersion: pureMistBase,
         targetVersion: {
           versionId: 'v-sd-mixed',
           studyId: 'SYN-FICTION-MIST-001',
@@ -287,10 +297,16 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
         },
       },
       {
-        baseVersionId: 'v-mist-1',
-        targetVersionId: 'v-sd-2',
+        mode: 'inline',
+        baseVersion: pureMistBase,
+        targetVersion: {
+          versionId: 'v-sd-2',
+          studyId: 'SYN-FICTION-SD-001',
+          rules: [{ candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 1.5, actionThreshold: 2.5, unit: 'SD' }],
+        },
       },
       {
+        mode: 'inline',
         baseVersion: {
           versionId: 'v-real-1',
           studyId: 'CLINICAL-REAL-001',
@@ -301,6 +317,10 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
           studyId: 'CLINICAL-REAL-001',
           rules: [{ candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 1, actionThreshold: 2, unit: 'SD' }],
         },
+      },
+      {
+        baseVersionId: 'v-mist-1',
+        targetVersion: pureMistBase,
       },
     ]) {
       const failed = await sendRaw(port, 'POST', '/api/ctq/version-preview', badBody)
@@ -331,7 +351,7 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
 
     fireEvent.click(screen.getByTestId('open-version-preview'))
     await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByText(/v-mist-1/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/基线 v-mist-1 → 目标 v-mist-2/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
 
     const alertEl = await screen.findByRole('alert')
@@ -340,7 +360,7 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
 
     // Switch back to built-in scenarios and exit preview
     fireEvent.click(screen.getByRole('button', { name: '内置 SD 预演（v-sd-1 → v-sd-2）' }))
-    await waitFor(() => expect(screen.getByText(/SYN-FICTION-SD-001/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/基线 v-sd-1 → 目标 v-sd-2/)).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('close-version-preview'))
 
     // Verify 100% zero mutation across open -> switch -> fail-closed -> close preview
@@ -487,10 +507,15 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       ).toBeInTheDocument(),
     )
 
-    // Manual HTTP requests bypassing UI for MP-0003 -> MP-0001 MUST return 422
+    // Manual HTTP requests bypassing UI for MP-0003 -> MP-0001 across every mode MUST return 422
     for (const bypassPayload of [
       { mode: 'rollback', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: null, baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
       { baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'inline', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'scenario', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'draft', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'scenario', scenarioId: 'sd-v1-to-v2', targetVersionId: 'MP-0001' },
     ]) {
       const rejected = await sendRaw(port, 'POST', '/api/ctq/version-preview', bypassPayload)
       expect(rejected.status).toBe(422)
@@ -498,4 +523,126 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       expect(String(rejected.json.message)).toContain(BLOCKING_PREVIEW_LABEL)
     }
   }, 30000)
+
+  it('Round 2 Blocker 2 black-box: live draft preview and SD inline preview preserve exact high-precision decimals (0.1234567 / 2.3456789 / 1e-5 / 1e-7 / 1000000) end-to-end while blocking single-digit tamper', async () => {
+    await boot()
+
+    const d1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: MIST_PROTOCOL })
+    const approved = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d1.json.draftId)}/approve`, {
+      operator: '审阅员-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          warningThreshold: 4,
+          actionThreshold: 9,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+    expect(approved.status).toBe(200)
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: '填入合成样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-01')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByLabelText('接受 KRI-01'))
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '0.1234567' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '2.3456789' } })
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.1234567% \/ 行动 2\.3456789%/),
+      ).toBeInTheDocument(),
+    )
+    expect(document.querySelector('[data-preview-status="ready"]')).not.toBeNull()
+    expect(document.querySelector('[data-preview-status="blocked"]')).toBeNull()
+
+    // Update inputs to tiny scientific notation 1e-7 and large integer 1000000, then 1e-5
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-7' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '1000000' } })
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1e-7% \/ 行动 1000000%/),
+      ).toBeInTheDocument(),
+    )
+
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-5' } })
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.00001% \/ 行动 1000000%/),
+      ).toBeInTheDocument(),
+    )
+
+    // Verify high-precision positive/negative SD observations and bounds from real FastAPI pass verifyPreviewPayload,
+    // while tampering any single digit or unit is strictly rejected
+    const sdRes = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      mode: 'inline',
+      baseVersion: {
+        versionId: 'v-sd-hi-1',
+        studyId: 'SYN-FICTION-SD-001',
+        rules: [
+          {
+            candidateId: 'KRI-02',
+            rbmCategoryId: 'SAFETY REPORTING',
+            warningThreshold: 1e-5,
+            actionThreshold: 1000000,
+            unit: 'SD',
+          },
+        ],
+      },
+      targetVersion: {
+        versionId: 'v-sd-hi-2',
+        studyId: 'SYN-FICTION-SD-001',
+        rules: [
+          {
+            candidateId: 'KRI-02',
+            rbmCategoryId: 'SAFETY REPORTING',
+            warningThreshold: 1e-7,
+            actionThreshold: 0.1234567,
+            unit: 'SD',
+          },
+        ],
+      },
+      observations: [
+        { siteId: 'SYN-SITE-SD-01', studyId: 'SYN-FICTION-SD-001', value: -0.1234567, unit: 'SD' },
+        { siteId: 'SYN-SITE-SD-02', studyId: 'SYN-FICTION-SD-001', value: -1e-7, unit: 'SD' },
+        { siteId: 'SYN-SITE-SD-03', studyId: 'SYN-FICTION-SD-001', value: 1000000, unit: 'SD' },
+      ],
+    })
+    expect(sdRes.status).toBe(200)
+    const verifiedSd = verifyPreviewPayload(sdRes.json)
+    expect(verifiedSd.ok).toBe(true)
+    if (!verifiedSd.ok) return
+    expect(verifiedSd.data.ruleComparisons[0].siteImpacts.map((s) => s.formattedValue)).toEqual([
+      '-0.1234567 SD',
+      '-1e-7 SD',
+      '1000000.0 SD',
+    ])
+
+    const tamperedDigit = structuredClone(sdRes.json) as unknown as CtqVersionPreviewResult
+    tamperedDigit.ruleComparisons[0].siteImpacts[0].formattedValue = '-0.123457 SD'
+    expect(verifyPreviewPayload(tamperedDigit)).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'FORMAT_MISMATCH',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+
+    const tamperedUnit = structuredClone(sdRes.json) as unknown as CtqVersionPreviewResult
+    tamperedUnit.ruleComparisons[0].targetBounds.formattedAction = '0.1234567%'
+    expect(verifyPreviewPayload(tamperedUnit)).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'FORMAT_MISMATCH',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+  }, 35000)
 })
