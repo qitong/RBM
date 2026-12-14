@@ -782,3 +782,167 @@ export function useReviewPack(subjectId: string | null) {
     },
   })
 }
+
+export const SYNTHETIC_REVIEW_WATERMARK =
+  '完全合成数据只读复盘包（SYN-*）· 仅供 RBQM 方法学演示与复盘归档，非临床或监管系统记录'
+
+export interface ReviewSummaryItem {
+  subjectId: string
+  subjectKind: 'risk' | 'candidate'
+  studyId: string
+  candidateId: string | null
+  siteId: string | null
+  metric: string | null
+  level: string | null
+  exceedanceCount: number
+  traceable: boolean
+  label?: string
+  configVersion?: string
+  unit?: string
+  warningThreshold?: number
+  actionThreshold?: number
+  thresholdId?: string
+  candidateStatus: string
+  humanDecision: string
+  generatedAt: string
+  hasEvidenceGap: boolean
+  evidenceGapCount: number
+  evidenceGapCodes: string[]
+  evidenceGaps: { code: string; label: string; detail: string }[]
+  isSynthetic: true
+  readOnly: true
+  autoInferenceDisabled: true
+}
+
+export interface ReviewExportPackage extends ReviewRecord {
+  isSynthetic: true
+  dataSourceMode?: 'synthetic'
+  syntheticWatermark: string
+  exportedAt: string
+  readOnly: true
+  autoInferenceDisabled: true
+}
+
+export interface ReviewListFilters {
+  studyIds?: string[]
+  siteId?: string
+  hasEvidenceGap?: 'all' | 'true' | 'false'
+}
+
+function isSyntheticCode(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('SYN-') && value.slice(4).trim().length > 0
+}
+
+export function isReviewSummaryItem(value: unknown): value is ReviewSummaryItem {
+  if (
+    !isObject(value)
+    || typeof value.subjectId !== 'string'
+    || !['risk', 'candidate'].includes(String(value.subjectKind))
+    || !isSyntheticCode(value.studyId)
+    || !isNullableString(value.candidateId)
+    || !(value.siteId === null || isSyntheticCode(value.siteId))
+    || !isNullableString(value.metric)
+    || !isNullableString(value.level)
+    || typeof value.exceedanceCount !== 'number'
+    || !Number.isFinite(value.exceedanceCount)
+    || typeof value.traceable !== 'boolean'
+    || typeof value.candidateStatus !== 'string'
+    || typeof value.humanDecision !== 'string'
+    || typeof value.generatedAt !== 'string'
+    || value.generatedAt.length === 0
+    || typeof value.hasEvidenceGap !== 'boolean'
+    || typeof value.evidenceGapCount !== 'number'
+    || !Array.isArray(value.evidenceGapCodes)
+    || !value.evidenceGapCodes.every((code) => typeof code === 'string')
+    || !Array.isArray(value.evidenceGaps)
+    || !value.evidenceGaps.every(
+      (item) => isObject(item) && typeof item.code === 'string' && typeof item.label === 'string' && typeof item.detail === 'string',
+    )
+    || value.hasEvidenceGap !== (value.evidenceGapCount > 0)
+    || value.evidenceGapCount !== value.evidenceGapCodes.length
+    || value.evidenceGapCount !== value.evidenceGaps.length
+    || value.isSynthetic !== true
+    || value.readOnly !== true
+    || value.autoInferenceDisabled !== true
+  ) {
+    return false
+  }
+  if (value.traceable) {
+    return (
+      typeof value.configVersion === 'string'
+      && value.configVersion.length > 0
+      && typeof value.unit === 'string'
+      && value.unit.length > 0
+      && typeof value.warningThreshold === 'number'
+      && Number.isFinite(value.warningThreshold)
+      && typeof value.actionThreshold === 'number'
+      && Number.isFinite(value.actionThreshold)
+    )
+  }
+  return (
+    value.label === '无法溯源'
+    && ['configVersion', 'unit', 'warningThreshold', 'actionThreshold', 'thresholdId'].every(
+      (key) => !Object.prototype.hasOwnProperty.call(value, key),
+    )
+  )
+}
+
+export function isReviewExportPackage(value: unknown): value is ReviewExportPackage {
+  if (!isReviewRecord(value)) return false
+  const record = value as unknown as Record<string, unknown>
+  return (
+    record.isSynthetic === true
+    && isSyntheticCode(record.studyId)
+    && typeof record.syntheticWatermark === 'string'
+    && record.syntheticWatermark.includes('SYN-*')
+    && typeof record.exportedAt === 'string'
+    && record.exportedAt.length > 0
+    && record.readOnly === true
+    && record.autoInferenceDisabled === true
+  )
+}
+
+export function buildReviewListPath(filters?: ReviewListFilters): string {
+  const params = new URLSearchParams()
+  for (const raw of filters?.studyIds ?? []) {
+    const trimmed = raw.trim()
+    if (trimmed) params.append('studyId', trimmed)
+  }
+  if (filters?.siteId && filters.siteId.trim()) {
+    params.set('siteId', filters.siteId.trim())
+  }
+  if (filters?.hasEvidenceGap === 'true') {
+    params.set('hasEvidenceGap', 'true')
+  } else if (filters?.hasEvidenceGap === 'false') {
+    params.set('hasEvidenceGap', 'false')
+  }
+  const query = params.toString()
+  return query ? `/api/rbqm/reviews?${query}` : '/api/rbqm/reviews'
+}
+
+export function useReviewList(filters?: ReviewListFilters) {
+  const path = buildReviewListPath(filters)
+  return useQuery({
+    queryKey: ['rbqm-reviews', path],
+    queryFn: async () => {
+      const raw = await apiGetStrict<unknown>(path)
+      if (!isObject(raw) || !('isSynthetic' in raw) || !('data' in raw)) {
+        return null
+      }
+      const body = unwrapContract<unknown>(raw)
+      if (body === null) return null
+      if (!Array.isArray(body) || !body.every(isReviewSummaryItem)) {
+        throw new Error('review list contract mismatch')
+      }
+      return body
+    },
+  })
+}
+
+export async function fetchReviewExport(subjectId: string): Promise<ReviewExportPackage> {
+  const raw = await apiGetStrict<unknown>(`/api/rbqm/reviews/${encodeURIComponent(subjectId)}/export`)
+  if (!isReviewExportPackage(raw)) {
+    throw new Error('review export contract mismatch')
+  }
+  return raw
+}

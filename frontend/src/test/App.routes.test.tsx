@@ -60,4 +60,10 @@ describe('App routes', () => {
     renderAt('/review')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('监查复盘')
   })
+
+  it('renders the review pack at /reviews', () => {
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
+    renderAt('/reviews')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('监查复盘')
+  })
 })

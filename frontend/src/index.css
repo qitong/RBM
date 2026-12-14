@@ -355,4 +355,54 @@ body {
   .nav-link.active {
     color: var(--color-brand);
   }
+
+  .review-print-watermark {
+    border: 2px dashed #b45309;
+    background-color: #fffbeb;
+    color: #78350f;
+    border-radius: var(--radius-medium);
+    padding: var(--spacing-lg) var(--spacing-xl);
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .review-print-sheet {
+    border: 1px solid var(--color-border-medium);
+    background-color: #ffffff;
+  }
+}
+
+@media print {
+  body,
+  html,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  nav,
+  main > header,
+  .no-print,
+  [data-print-active="true"] .no-print-when-sheet {
+    display: none !important;
+  }
+
+  main,
+  main > div {
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  .review-print-sheet {
+    box-shadow: none !important;
+    border: 1px solid #333333 !important;
+    margin-top: 0 !important;
+    break-inside: avoid-page;
+  }
+
+  .review-print-sheet section {
+    break-inside: avoid;
+  }
 }

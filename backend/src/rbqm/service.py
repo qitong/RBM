@@ -228,6 +228,150 @@ class Store:
             return _open({"id": subject_id, "studyId": None}, None, "risk")
         raise RbqmError(404, "REVIEW_NOT_FOUND", "没有这条合成风险或待确认候选。")
 
+    def list_reviews(
+        self,
+        *,
+        study_ids: list[str] | None = None,
+        site_ids: list[str] | None = None,
+        has_evidence_gap: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        from src.rbqm.review_pack import (
+            build_review,
+            has_reading,
+            is_synthetic_id,
+            is_synthetic_record,
+            summarize_review,
+        )
+
+        allowed_studies: set[str] | None = None
+        if study_ids is not None:
+            parsed_studies: list[str] = []
+            for raw in study_ids:
+                for part in (token.strip() for token in raw.split(",")):
+                    if not is_synthetic_id(part):
+                        raise RbqmError(
+                            422,
+                            "NON_SYNTHETIC_STUDY",
+                            "仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。",
+                        )
+                    parsed_studies.append(part)
+            if parsed_studies:
+                allowed_studies = set(parsed_studies)
+
+        allowed_sites: set[str] | None = None
+        if site_ids is not None:
+            parsed_sites = [
+                part.strip()
+                for raw in site_ids
+                for part in raw.split(",")
+                if part.strip()
+            ]
+            if parsed_sites:
+                allowed_sites = set(parsed_sites)
+
+        risks = self._state["risks"]
+        candidates = self._state["studyCandidates"]
+        versions = self._state["versions"]
+        events = self._state["events"]
+        summaries: list[dict[str, Any]] = []
+
+        for risk in risks:
+            if not is_synthetic_record(risk) or not has_reading(risk, None, "risk"):
+                continue
+            review = build_review(
+                risk,
+                versions,
+                candidate=None,
+                risks=risks,
+                subject_kind="risk",
+                events=events,
+            )
+            summaries.append(summarize_review(review))
+
+        for candidate in candidates:
+            if candidate.get("status") != "pending_confirmation":
+                continue
+            if not is_synthetic_record(candidate) or not has_reading(candidate, candidate, "candidate"):
+                continue
+            review = build_review(
+                candidate,
+                versions,
+                candidate=candidate,
+                risks=risks,
+                subject_kind="candidate",
+                events=events,
+            )
+            summaries.append(summarize_review(review))
+
+        filtered: list[dict[str, Any]] = []
+        for item in summaries:
+            if allowed_studies is not None and item["studyId"] not in allowed_studies:
+                continue
+            if allowed_sites is not None and item["siteId"] not in allowed_sites:
+                continue
+            if has_evidence_gap is not None and item["hasEvidenceGap"] is not has_evidence_gap:
+                continue
+            filtered.append(item)
+        return filtered
+
+    def export_review_pack(self, subject_id: str) -> dict[str, Any]:
+        from src.rbqm.review_pack import (
+            build_review,
+            build_review_export,
+            has_reading,
+            is_synthetic_record,
+        )
+
+        risks = self._state["risks"]
+        candidates = self._state["studyCandidates"]
+        versions = self._state["versions"]
+
+        def _export(record: dict[str, Any], candidate: dict[str, Any] | None, subject_kind: str) -> dict[str, Any]:
+            if not is_synthetic_record(record):
+                raise RbqmError(
+                    422,
+                    "NON_SYNTHETIC_STUDY",
+                    "仅允许导出 SYN-* 完全合成研究复盘包，非合成记录已拒绝导出。",
+                )
+            if subject_kind == "candidate" and candidate is not None and candidate.get("status") != "pending_confirmation":
+                raise RbqmError(
+                    422,
+                    "REVIEW_NOT_OPENABLE",
+                    "仅支持导出待确认研究级候选复盘包。",
+                )
+            if not has_reading(record, candidate, subject_kind):
+                raise RbqmError(
+                    422,
+                    "REVIEW_NOT_OPENABLE",
+                    "这条记录没有记下越界次数和生成时间，未导出复盘包。",
+                )
+            review = build_review(
+                record,
+                versions,
+                candidate=candidate,
+                risks=risks,
+                subject_kind=subject_kind,
+                events=self._state["events"],
+            )
+            return build_review_export(review)
+
+        risk = next((item for item in risks if item["id"] == subject_id), None)
+        if risk is not None:
+            return _export(risk, None, "risk")
+        candidate = next((item for item in candidates if item["id"] == subject_id), None)
+        if candidate is not None:
+            return _export(candidate, candidate, "candidate")
+        matched = [item for item in risks if item.get("candidateId") == subject_id]
+        if len(matched) == 1:
+            return _export(matched[0], None, "risk")
+        if len(matched) > 1:
+            raise RbqmError(
+                422,
+                "REVIEW_NOT_OPENABLE",
+                "这条记录没有记下越界次数和生成时间，未导出复盘包。",
+            )
+        raise RbqmError(404, "REVIEW_NOT_FOUND", "没有这条合成风险或待确认候选。")
+
     def confirm_study_candidate(self, candidate_id: str, operator: str) -> dict[str, Any]:
         if not _text(operator):
             raise RbqmError(422, "OPERATOR_REQUIRED", "缺少操作者。研究级列表保持不变。")
