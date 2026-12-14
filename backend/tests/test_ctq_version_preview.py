@@ -407,3 +407,286 @@ def _set_target_rule(payload: dict, **updates) -> dict:
 def _set_obs(payload: dict, **updates) -> dict:
     payload["observations"][0].update(updates)
     return payload
+
+
+def test_blocker_1_unaccepted_or_empty_draft_decisions_fail_closed_422():
+    draft1 = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    approved1 = client.post(
+        f"/api/ctq/drafts/{draft1['draftId']}/approve",
+        json={
+            "operator": "审阅员-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 4.0,
+                    "actionThreshold": 9.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                }
+            ],
+        },
+    )
+    assert approved1.status_code == 200
+
+    draft2 = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+
+    # All accept=False, empty list, omitted draftDecisions, non-boolean accept, unknown candidateId, duplicate candidateId
+    for case_name, bad_decisions in [
+        (
+            "all_accept_false",
+            [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": False,
+                    "warningThreshold": 1.0,
+                    "actionThreshold": 2.0,
+                }
+            ],
+        ),
+        ("empty_decisions_list", []),
+        ("omitted_decisions_none", None),
+        (
+            "non_boolean_accept_int",
+            [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": 1,
+                    "warningThreshold": 1.0,
+                    "actionThreshold": 2.0,
+                }
+            ],
+        ),
+        (
+            "unknown_candidate_id",
+            [
+                {
+                    "candidateId": "KRI-99",
+                    "accept": True,
+                    "warningThreshold": 1.0,
+                    "actionThreshold": 2.0,
+                }
+            ],
+        ),
+        (
+            "duplicate_candidate_id",
+            [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 1.0,
+                    "actionThreshold": 2.0,
+                },
+                {
+                    "candidateId": "KRI-01",
+                    "accept": False,
+                    "warningThreshold": 1.0,
+                    "actionThreshold": 2.0,
+                },
+            ],
+        ),
+    ]:
+        req_body = {
+            "baseVersionId": "MP-0001",
+            "targetDraftId": draft2["draftId"],
+        }
+        if bad_decisions is not None:
+            req_body["draftDecisions"] = bad_decisions
+        res = client.post("/api/ctq/version-preview", json=req_body)
+        assert res.status_code == 422, case_name
+        body = res.json()
+        assert body["ok"] is False
+        assert body["comparable"] is False
+        assert body["blockingLabel"] == BLOCKING_LABEL
+        assert BLOCKING_LABEL in body["message"]
+        assert "ruleComparisons" not in body
+
+
+def test_blocker_1_partial_unaccepted_kri_does_not_fallback_to_suggested_bounds():
+    two_kri_sd_protocol = """研究编号：SYN-FICTION-SD-002
+研究名称：虚构双指标茶饮记录演练（非真实临床试验）
+版本：0.0-synth-sd2
+
+关键数据｜CD-01｜安全性报告｜虚构不适记录时限｜须在获知后 24 小时内录入虚构系统
+关键数据｜CD-02｜访视计划｜虚构访视窗记录｜须在计划窗内完成虚构记录
+CtQ｜CP-01｜SAFETY｜虚构安全性上报及时性｜CD-01｜逾期录入记为流程偏离
+CtQ｜CP-02｜VISIT｜虚构访视依从性｜CD-02｜超窗记为访视偏离
+KRI｜KRI-02｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
+KRI｜KRI-03｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标准化得分｜建议预警 2｜建议行动 3｜SD｜VISIT SCHEDULE
+"""
+    d1 = client.post("/api/ctq/extract", json={"protocolText": two_kri_sd_protocol}).json()
+    r1 = client.post(
+        f"/api/ctq/drafts/{d1['draftId']}/approve",
+        json={
+            "operator": "质量负责人-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-02",
+                    "accept": True,
+                    "warningThreshold": 2.0,
+                    "actionThreshold": 3.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                },
+                {
+                    "candidateId": "KRI-03",
+                    "accept": True,
+                    "warningThreshold": 2.0,
+                    "actionThreshold": 3.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                },
+            ],
+        },
+    )
+    assert r1.status_code == 200
+
+    d2 = client.post("/api/ctq/extract", json={"protocolText": two_kri_sd_protocol}).json()
+    # Uncheck KRI-03 (accept=False): must NOT silently substitute KRI-03's suggested bounds!
+    res = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "baseVersionId": "MP-0001",
+            "targetDraftId": d2["draftId"],
+            "draftDecisions": [
+                {
+                    "candidateId": "KRI-02",
+                    "accept": True,
+                    "warningThreshold": 1.5,
+                    "actionThreshold": 2.5,
+                },
+                {
+                    "candidateId": "KRI-03",
+                    "accept": False,
+                    "warningThreshold": 1.5,
+                    "actionThreshold": 2.5,
+                },
+            ],
+        },
+    )
+    assert res.status_code == 422
+    assert res.json()["code"] == "RULE_SET_MISMATCH"
+    assert BLOCKING_LABEL in res.json()["message"]
+
+
+def test_blocker_2_forged_client_decision_unit_cannot_override_server_draft_candidate_unit():
+    base_draft = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    approved = client.post(
+        f"/api/ctq/drafts/{base_draft['draftId']}/approve",
+        json={
+            "operator": "审阅员-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 4.0,
+                    "actionThreshold": 9.0,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                }
+            ],
+        },
+    )
+    assert approved.status_code == 200
+
+    # Case A: Server extracted draft has KRI-01 unit == "SD"
+    mist_with_sd_kri = MIST_PROTOCOL.replace(
+        "建议预警 4｜建议行动 9｜百分比｜INFORMED CONSENT",
+        "建议预警 1｜建议行动 2｜SD｜INFORMED CONSENT",
+    )
+    sd_draft = client.post("/api/ctq/extract", json={"protocolText": mist_with_sd_kri}).json()
+    assert sd_draft["ok"] is True
+
+    forged_on_sd = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "baseVersionId": "MP-0001",
+            "targetDraftId": sd_draft["draftId"],
+            "draftDecisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "unit": "%",
+                    "warningThreshold": 1,
+                    "actionThreshold": 2,
+                }
+            ],
+        },
+    )
+    assert forged_on_sd.status_code == 422
+    assert BLOCKING_LABEL in forged_on_sd.json()["message"]
+
+    # Case B: Server extracted draft has KRI-01 with missing/empty unit ""
+    mist_with_missing_unit = MIST_PROTOCOL.replace(
+        "建议预警 4｜建议行动 9｜百分比｜INFORMED CONSENT",
+        "建议预警 1｜建议行动 2｜｜INFORMED CONSENT",
+    )
+    missing_unit_draft = client.post("/api/ctq/extract", json={"protocolText": mist_with_missing_unit}).json()
+    assert missing_unit_draft["ok"] is True
+
+    forged_on_missing = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "baseVersionId": "MP-0001",
+            "targetDraftId": missing_unit_draft["draftId"],
+            "draftDecisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "unit": "%",
+                    "warningThreshold": 1,
+                    "actionThreshold": 2,
+                }
+            ],
+        },
+    )
+    assert forged_on_missing.status_code == 422
+    assert BLOCKING_LABEL in forged_on_missing.json()["message"]
+
+
+def test_blocker_3_rollback_preview_strictly_limited_to_active_previous_version_id():
+    bounds_seq = [(2.5, 3.5), (2.0, 3.0), (1.5, 2.5)]
+    for warn_val, act_val in bounds_seq:
+        draft = client.post("/api/ctq/extract", json={"protocolText": SD_PROTOCOL}).json()
+        res = client.post(
+            f"/api/ctq/drafts/{draft['draftId']}/approve",
+            json={
+                "operator": "质量负责人-合成甲",
+                "decisions": [
+                    {
+                        "candidateId": "KRI-02",
+                        "accept": True,
+                        "warningThreshold": warn_val,
+                        "actionThreshold": act_val,
+                        "monitoringMethod": "CENTRAL_REVIEW",
+                    }
+                ],
+            },
+        )
+        assert res.status_code == 200
+
+    active = client.get("/api/ctq/active").json()["active"]
+    assert active["versionId"] == "MP-0003"
+    assert active["previousVersionId"] == "MP-0002"
+
+    # Direct predecessor MP-0003 -> MP-0002 succeeds
+    ok_rollback = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "mode": "rollback",
+            "baseVersionId": "MP-0003",
+            "targetVersionId": "MP-0002",
+        },
+    )
+    assert ok_rollback.status_code == 200
+    assert ok_rollback.json()["baseVersion"]["versionId"] == "MP-0003"
+    assert ok_rollback.json()["targetVersion"]["versionId"] == "MP-0002"
+
+    # Unreachable skip-level rollback MP-0003 -> MP-0001 must fail closed 422 (with or without explicit mode)
+    for bad_payload in [
+        {"mode": "rollback", "baseVersionId": "MP-0003", "targetVersionId": "MP-0001"},
+        {"baseVersionId": "MP-0003", "targetVersionId": "MP-0001"},
+        {"mode": "rollback", "baseVersionId": "MP-0002", "targetVersionId": "MP-0001"},
+    ]:
+        rejected = client.post("/api/ctq/version-preview", json=bad_payload)
+        assert rejected.status_code == 422, bad_payload
+        body = rejected.json()
+        assert body["ok"] is False
+        assert body["comparable"] is False
+        assert BLOCKING_LABEL in body["message"]

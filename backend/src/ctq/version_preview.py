@@ -17,7 +17,12 @@ import re
 from typing import Any
 
 from src.ctq.extractor import DISCLAIMER, RBM_CATEGORY_IDS
-from src.ctq.service import read_draft_snapshot, read_version_snapshot
+from src.ctq.service import (
+    PlanError,
+    read_active_snapshot,
+    read_draft_snapshot,
+    read_version_snapshot,
+)
 
 BLOCKING_LABEL = "无法对比（单位或研究不匹配）"
 SYNTHETIC_PREVIEW_BANNER = (
@@ -228,6 +233,38 @@ def preview_version_impact(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise PreviewBlockedError("INVALID_PAYLOAD", "预演请求体格式无效")
 
+    mode = payload.get("mode")
+    if mode is not None:
+        if not isinstance(mode, str) or mode not in ("scenario", "draft", "rollback", "inline"):
+            raise PreviewBlockedError("INVALID_MODE", "未知的预演对比模式")
+
+    if payload.get("draftDecisions") is not None and payload.get("targetDraftId") is None:
+        raise PreviewBlockedError("INVALID_DECISIONS", "草稿决定列表仅适用于待审草稿预演")
+
+    if mode == "draft" and payload.get("targetDraftId") is None:
+        raise PreviewBlockedError("MISSING_DRAFT_ID", "草稿预演模式必须指定待审草稿编号")
+
+    if mode == "rollback":
+        if any(
+            payload.get(key) is not None
+            for key in ("scenarioId", "targetDraftId", "draftDecisions", "baseVersion", "targetVersion")
+        ):
+            raise PreviewBlockedError(
+                "INVALID_ROLLBACK_REQUEST",
+                "回滚预演必须通过当前生效版本与直接前驱版本编号进行对比",
+            )
+        raw_rb_base = payload.get("baseVersionId")
+        raw_rb_target = payload.get("targetVersionId")
+        if not isinstance(raw_rb_base, str) or not raw_rb_base.strip():
+            raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少当前生效基线版本编号")
+        if not isinstance(raw_rb_target, str) or not raw_rb_target.strip():
+            raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少回滚目标版本编号")
+        if raw_rb_base.strip() in _BUILTIN_VERSIONS or raw_rb_target.strip() in _BUILTIN_VERSIONS:
+            raise PreviewBlockedError(
+                "UNREACHABLE_ROLLBACK_TARGET",
+                "内置演示版本不是生效计划的可回滚直接前驱版本",
+            )
+
     scenario_id = payload.get("scenarioId")
     scenario: dict[str, Any] | None = None
     if scenario_id is not None:
@@ -254,6 +291,45 @@ def preview_version_impact(payload: Any) -> dict[str, Any]:
     target_study = _require_syn_study(target_spec.get("studyId"), "目标版本研究号")
     if base_study != target_study:
         raise PreviewBlockedError("STUDY_MISMATCH", "基线版本与目标版本研究号不一致")
+
+    raw_target_vid = payload.get("targetVersionId")
+    target_is_stored_version = (
+        isinstance(raw_target_vid, str)
+        and bool(raw_target_vid.strip())
+        and raw_target_vid.strip() not in _BUILTIN_VERSIONS
+    )
+    if mode == "rollback" or (mode is None and target_is_stored_version):
+        raw_base_vid = payload.get("baseVersionId")
+        if (
+            "baseVersion" in payload
+            or not isinstance(raw_base_vid, str)
+            or not raw_base_vid.strip()
+            or raw_base_vid.strip() in _BUILTIN_VERSIONS
+        ):
+            raise PreviewBlockedError(
+                "ROLLBACK_BASE_NOT_ACTIVE",
+                "回滚预演基线版本必须是当前已批准生效版本",
+            )
+        try:
+            active_snap = read_active_snapshot(base_study)
+        except PlanError as error:
+            raise PreviewBlockedError(error.code, error.message) from error
+        if active_snap is None or active_snap.get("versionId") != base_spec["versionId"]:
+            raise PreviewBlockedError(
+                "ROLLBACK_BASE_NOT_ACTIVE",
+                f"回滚预演基线版本 {base_spec['versionId']} 不是研究 {base_study} 的当前生效版本",
+            )
+        reachable_prev_id = active_snap.get("previousVersionId")
+        if not isinstance(reachable_prev_id, str) or not reachable_prev_id.strip():
+            raise PreviewBlockedError(
+                "NO_ROLLBACK_PREDECESSOR",
+                f"当前生效版本 {active_snap['versionId']} 没有可回滚的直接前驱版本",
+            )
+        if target_spec["versionId"] != reachable_prev_id:
+            raise PreviewBlockedError(
+                "UNREACHABLE_ROLLBACK_TARGET",
+                f"真实回滚仅支持回滚至当前生效版本的直接前驱 {reachable_prev_id}，拒绝不可达回滚目标 {target_spec['versionId']}",
+            )
 
     if "studyId" in payload and payload.get("studyId") is not None:
         requested_study = _require_syn_study(payload.get("studyId"), "请求研究号")
@@ -440,6 +516,10 @@ def _resolve_version_spec(
     draft_decisions: Any,
     role_label: str,
 ) -> dict[str, Any]:
+    provided_sources = sum(source is not None for source in (inline, version_id, draft_id))
+    if provided_sources > 1:
+        raise PreviewBlockedError("AMBIGUOUS_VERSION_SPEC", f"{role_label}不能同时指定多种版本来源")
+
     if inline is not None:
         if not isinstance(inline, dict):
             raise PreviewBlockedError("INVALID_VERSION", f"{role_label}结构无效")
@@ -540,45 +620,71 @@ def _extract_kri_rules_from_version_dict(version: dict[str, Any]) -> list[dict[s
 
 
 def _extract_kri_rules_from_draft(draft: dict[str, Any], decisions_raw: Any) -> list[dict[str, Any]]:
-    candidates = [c for c in (draft.get("candidates") or []) if isinstance(c, dict) and c.get("kind") == "kri"]
-    if not candidates:
-        return []
+    all_candidates = [
+        c for c in (draft.get("candidates") or [])
+        if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"].strip()
+    ]
+    all_by_id = {c["id"].strip(): c for c in all_candidates}
+    kri_candidates = [c for c in all_candidates if c.get("kind") == "kri"]
+    if not kri_candidates:
+        raise PreviewBlockedError("EMPTY_RULES", "待审草稿没有可对比的 KRI 候选")
+
+    if decisions_raw is None:
+        raise PreviewBlockedError(
+            "NO_ACCEPTED_KRI",
+            "待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则",
+        )
+    if not isinstance(decisions_raw, list):
+        raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定列表格式无效")
 
     decisions_by_id: dict[str, dict[str, Any]] = {}
-    has_any_accepted_kri = False
-    if decisions_raw is not None:
-        if not isinstance(decisions_raw, list):
-            raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定列表格式无效")
-        kri_ids = {c.get("id") for c in candidates}
-        for item in decisions_raw:
-            if not isinstance(item, dict) or not isinstance(item.get("candidateId"), str):
-                raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定项格式无效")
-            cid = item["candidateId"]
-            if cid in decisions_by_id:
-                raise PreviewBlockedError("DUPLICATE_DECISION", "草稿同一候选不能重复决定")
-            decisions_by_id[cid] = item
-            if cid in kri_ids and item.get("accept") is True:
-                has_any_accepted_kri = True
+    for item in decisions_raw:
+        if not isinstance(item, dict) or not isinstance(item.get("candidateId"), str) or not item["candidateId"].strip():
+            raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定项格式无效")
+        cid = item["candidateId"].strip()
+        if cid not in all_by_id:
+            raise PreviewBlockedError("UNKNOWN_CANDIDATE", f"草稿预演决定引用了草稿中不存在的候选 {cid}")
+        if cid in decisions_by_id:
+            raise PreviewBlockedError("DUPLICATE_DECISION", f"草稿同一候选 {cid} 不能重复决定")
+        if not isinstance(item.get("accept"), bool):
+            raise PreviewBlockedError("INVALID_DECISIONS", f"草稿候选 {cid} 的 accept 字段必须为布尔值")
+        decisions_by_id[cid] = item
 
     extracted: list[dict[str, Any]] = []
-    for candidate in candidates:
-        cid = candidate["id"]
+    for candidate in kri_candidates:
+        cid = candidate["id"].strip()
         decision = decisions_by_id.get(cid)
-        if has_any_accepted_kri and (decision is None or decision.get("accept") is not True):
+        if decision is None or decision.get("accept") is not True:
             continue
-        warning = decision.get("warningThreshold") if decision is not None and "warningThreshold" in decision else candidate.get("suggestedWarning")
-        action = decision.get("actionThreshold") if decision is not None and "actionThreshold" in decision else candidate.get("suggestedAction")
-        unit = decision.get("unit") if decision is not None and "unit" in decision else candidate.get("unit")
+
+        server_unit_token = _require_unit_token(candidate.get("unit"), f"草稿候选 {cid}")
+        if server_unit_token not in _PERCENT_UNIT_TOKENS and server_unit_token != "SD":
+            raise PreviewBlockedError("UNIT_MISMATCH", f"草稿候选 {cid} 的服务端原始单位 {server_unit_token} 不受支持")
+
+        if decision.get("unit") is not None:
+            client_unit = decision.get("unit")
+            if not isinstance(client_unit, str) or not client_unit.strip() or client_unit.strip() != server_unit_token:
+                raise PreviewBlockedError(
+                    "UNIT_MISMATCH",
+                    f"草稿候选 {cid} 的请求单位与服务端草稿原始单位（{server_unit_token}）不一致",
+                )
+
         extracted.append({
             "candidateId": cid,
             "kind": "kri",
             "title": candidate.get("title") or cid,
             "metric": candidate.get("metric"),
             "rbmCategoryId": candidate.get("rbmCategoryId"),
-            "warningThreshold": warning,
-            "actionThreshold": action,
-            "unit": unit,
+            "warningThreshold": decision.get("warningThreshold"),
+            "actionThreshold": decision.get("actionThreshold"),
+            "unit": server_unit_token,
         })
+
+    if not extracted:
+        raise PreviewBlockedError(
+            "NO_ACCEPTED_KRI",
+            "待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则",
+        )
     return extracted
 
 
@@ -826,10 +932,12 @@ def _grade_observation(value: float, rule: dict[str, Any]) -> str:
 
 
 def _format_bound_value(value: float, unit: str) -> str:
-    num_text = str(int(value)) if float(value).is_integer() else f"{value:g}"
+    normalized = 0.0 if value == 0 else float(value)
+    num_text = str(int(normalized)) if normalized.is_integer() else f"{normalized:g}"
     return f"{num_text}%" if unit == "%" else f"{num_text} SD"
 
 
 def _format_observation_value(value: float, unit: str) -> str:
-    num_text = f"{value:.1f}" if float(value).is_integer() else f"{value:g}"
+    normalized = 0.0 if value == 0 else float(value)
+    num_text = f"{normalized:.1f}" if normalized.is_integer() else f"{normalized:g}"
     return f"{num_text}%" if unit == "%" else f"{num_text} SD"

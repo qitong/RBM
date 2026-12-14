@@ -8,6 +8,7 @@ import {
   BLOCKING_PREVIEW_LABEL,
   SYNTHETIC_PREVIEW_BANNER,
   requestCtqVersionPreview,
+  resolveReachableRollbackPredecessor,
   type CtqVersionPreviewOutcome,
   type CtqVersionPreviewRequest,
   type DraftDecisionPreviewInput,
@@ -47,7 +48,7 @@ function buildDraftDecisions(
       const decision = decisions[candidate.id]
       return {
         candidateId: candidate.id,
-        accept: Boolean(decision?.accept),
+        accept: decision?.accept === true,
         warningThreshold: decision
           ? parseDecisionNumber(decision.warning)
           : candidate.suggestedWarning,
@@ -67,22 +68,14 @@ export default function CtqVersionPreviewPanel({
 }: CtqVersionPreviewPanelProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [mode, setMode] = useState<PreviewMode>('builtin-mist')
-  const [rollbackTargetId, setRollbackTargetId] = useState<string>('')
   const [loading, setLoading] = useState(false)
   const [outcome, setOutcome] = useState<CtqVersionPreviewOutcome | null>(null)
   const reqSeqRef = useRef(0)
 
-  const rollbackCandidates = active
-    ? versions.filter((item) => item.versionId !== active.versionId)
-    : []
-
-  const effectiveRollbackId =
-    rollbackCandidates.some((item) => item.versionId === rollbackTargetId)
-      ? rollbackTargetId
-      : (active?.previousVersionId
-          && rollbackCandidates.some((item) => item.versionId === active.previousVersionId)
-          ? active.previousVersionId
-          : (rollbackCandidates[0]?.versionId ?? ''))
+  const rollbackResolution = resolveReachableRollbackPredecessor(active, versions)
+  const rollbackCandidates = rollbackResolution.ok ? [rollbackResolution.predecessor] : []
+  const effectiveRollbackId = rollbackResolution.ok ? rollbackResolution.predecessor.versionId : ''
+  const draftDecisionsPayload = draft ? buildDraftDecisions(draft, decisions) : []
 
   async function executePreview(nextMode: PreviewMode, explicitRollbackId?: string) {
     const seq = ++reqSeqRef.current
@@ -90,9 +83,9 @@ export default function CtqVersionPreviewPanel({
     try {
       let req: CtqVersionPreviewRequest
       if (nextMode === 'builtin-mist') {
-        req = { scenarioId: 'mist-v1-to-v2' }
+        req = { mode: 'scenario', scenarioId: 'mist-v1-to-v2' }
       } else if (nextMode === 'builtin-sd') {
-        req = { scenarioId: 'sd-v1-to-v2' }
+        req = { mode: 'scenario', scenarioId: 'sd-v1-to-v2' }
       } else if (nextMode === 'live-draft') {
         if (!active || !draft) {
           if (seq === reqSeqRef.current) {
@@ -107,28 +100,49 @@ export default function CtqVersionPreviewPanel({
           return
         }
         req = {
+          mode: 'draft',
           baseVersionId: active.versionId,
           targetDraftId: draft.draftId,
           draftDecisions: buildDraftDecisions(draft, decisions),
         }
       } else {
-        const targetId = explicitRollbackId ?? effectiveRollbackId
-        if (!active || !targetId) {
+        if (!active || !rollbackResolution.ok) {
           if (seq === reqSeqRef.current) {
+            setOutcome(
+              rollbackResolution.ok
+                ? {
+                    ok: false,
+                    kind: 'blocked',
+                    blockingLabel: BLOCKING_PREVIEW_LABEL,
+                    code: 'NO_ACTIVE_PLAN',
+                    message: `${BLOCKING_PREVIEW_LABEL}：尚无已批准的当前生效监测计划`,
+                  }
+                : rollbackResolution,
+            )
+          }
+          return
+        }
+        const targetId = explicitRollbackId ?? rollbackResolution.predecessor.versionId
+        req = {
+          mode: 'rollback',
+          baseVersionId: active.versionId,
+          targetVersionId: targetId,
+        }
+        const nextOutcome = await requestCtqVersionPreview(req)
+        if (seq === reqSeqRef.current) {
+          if (targetId !== rollbackResolution.predecessor.versionId && nextOutcome.ok) {
             setOutcome({
               ok: false,
               kind: 'blocked',
               blockingLabel: BLOCKING_PREVIEW_LABEL,
-              code: 'MISSING_ROLLBACK_TARGET',
-              message: `${BLOCKING_PREVIEW_LABEL}：尚无可供对比的历史已批准版本`,
+              code: 'UNREACHABLE_ROLLBACK_TARGET',
+              message: `${BLOCKING_PREVIEW_LABEL}：真实回滚仅支持回滚至直接前驱版本 ${rollbackResolution.predecessor.versionId}`,
             })
+          } else {
+            setOutcome(nextOutcome)
           }
-          return
         }
-        req = {
-          baseVersionId: active.versionId,
-          targetVersionId: targetId,
-        }
+        return
       }
       const nextOutcome = await requestCtqVersionPreview(req)
       if (seq === reqSeqRef.current) {
@@ -141,11 +155,21 @@ export default function CtqVersionPreviewPanel({
     }
   }
 
+  const previewTriggerKey = !isOpen
+    ? 'closed'
+    : mode === 'builtin-mist'
+      ? 'open:builtin-mist'
+      : mode === 'builtin-sd'
+        ? 'open:builtin-sd'
+        : mode === 'live-draft'
+          ? `open:live-draft:${active?.versionId ?? ''}:${draft?.draftId ?? ''}:${JSON.stringify(draftDecisionsPayload)}`
+          : `open:live-rollback:${active?.versionId ?? ''}:${effectiveRollbackId}:${rollbackResolution.ok ? rollbackResolution.predecessor.studyCode : rollbackResolution.code}`
+
   useEffect(() => {
     if (!isOpen) return
     void executePreview(mode)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen])
+  }, [previewTriggerKey])
 
   function onOpen() {
     setIsOpen(true)
@@ -156,13 +180,17 @@ export default function CtqVersionPreviewPanel({
   }
 
   function onSelectMode(nextMode: PreviewMode) {
-    setMode(nextMode)
-    void executePreview(nextMode)
+    if (nextMode === mode) {
+      void executePreview(nextMode)
+    } else {
+      setMode(nextMode)
+    }
   }
 
   function onChangeRollbackTarget(nextTargetId: string) {
-    setRollbackTargetId(nextTargetId)
-    setMode('live-rollback')
+    if (mode !== 'live-rollback') {
+      setMode('live-rollback')
+    }
     void executePreview('live-rollback', nextTargetId)
   }
 
@@ -244,7 +272,7 @@ export default function CtqVersionPreviewPanel({
               type="button"
               className={mode === 'live-rollback' ? 'btn-primary' : 'btn-secondary'}
               data-preview-mode="live-rollback"
-              disabled={!active || rollbackCandidates.length === 0}
+              disabled={!active}
               onClick={() => onSelectMode('live-rollback')}
             >
               回滚前预演（当前生效 vs 历史版本）

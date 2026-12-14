@@ -320,6 +320,7 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     fireEvent.change(screen.getByLabelText('合成方案文本'), { target: { value: SYNTHETIC_SD_PROTOCOL } })
     fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
     await waitFor(() => expect(screen.getByLabelText('接受 KRI-02')).toBeInTheDocument())
+    fireEvent.click(screen.getByLabelText('接受 KRI-02'))
 
     // Before closing, compare active SYN-FICTION-MIST-001 against draft SYN-FICTION-SD-001 -> study & unit mismatch fail-closed!
     // Note: extract created an unapproved draft in store; let's verify preview itself never changes active pointer, presets, or RBQM,
@@ -361,5 +362,140 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     const ctxAfter = screen.getByTestId('threshold-context-snapshot')
     expect(ctxAfter.getAttribute('data-categories')).toBe(categoriesBefore)
     expect(ctxAfter.getAttribute('data-percent-gate')).toBe('null')
+  }, 30000)
+
+  it('Blocker 1 & 2 black-box: draft preview fails closed 422 when all draftDecisions are accept=false, after unchecking, or with forged client unit', async () => {
+    await boot()
+
+    const d1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: MIST_PROTOCOL })
+    await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d1.json.draftId)}/approve`, {
+      operator: '审阅员-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          warningThreshold: 4,
+          actionThreshold: 9,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+
+    // Forged unit over server SD draft must return 422
+    const sdMistProtocol = MIST_PROTOCOL.replace(
+      '建议预警 4｜建议行动 9｜百分比｜INFORMED CONSENT',
+      '建议预警 1｜建议行动 2｜SD｜INFORMED CONSENT',
+    )
+    const sdMistDraft = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: sdMistProtocol })
+    const forgedRes = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      baseVersionId: 'MP-0001',
+      targetDraftId: String(sdMistDraft.json.draftId),
+      draftDecisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          unit: '%',
+          warningThreshold: 1,
+          actionThreshold: 2,
+        },
+      ],
+    })
+    expect(forgedRes.status).toBe(422)
+    expect(String(forgedRes.json.message)).toContain(BLOCKING_PREVIEW_LABEL)
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    // Extract fresh MIST draft (default accept: false)
+    fireEvent.click(screen.getByRole('button', { name: '填入合成样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-01')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    // Unchecked by default -> 422 fail-closed blocked state, zero migration table
+    await waitFor(() => {
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+      expect(alertEl).toHaveAttribute('data-preview-code', 'NO_ACCEPTED_KRI')
+      expect(alertEl).toHaveTextContent(BLOCKING_PREVIEW_LABEL)
+    })
+    expect(document.querySelector('[data-preview-site="SYN-SITE-01"]')).toBeNull()
+
+    // Check KRI-01 and tighten to 1% / 2% -> 200 migration table
+    fireEvent.click(screen.getByLabelText('接受 KRI-01'))
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '2' } })
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1% \/ 行动 2%/),
+      ).toBeInTheDocument(),
+    )
+    expect(document.querySelector('[data-preview-site="SYN-SITE-01"]')).not.toBeNull()
+
+    // Uncheck KRI-01 -> immediately returns 422 fail-closed and clears migration table
+    fireEvent.click(screen.getByLabelText('接受 KRI-01'))
+    await waitFor(() => {
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+      expect(alertEl).toHaveAttribute('data-preview-code', 'NO_ACCEPTED_KRI')
+    })
+    expect(document.querySelector('[data-preview-site="SYN-SITE-01"]')).toBeNull()
+  }, 30000)
+
+  it('Blocker 3 black-box: MP-0001 -> MP-0002 -> MP-0003 rollback preview only offers MP-0002 and rejects MP-0003 -> MP-0001 with 422', async () => {
+    await boot()
+
+    for (const [warnVal, actVal] of [
+      [2.5, 3.5],
+      [2.0, 3.0],
+      [1.5, 2.5],
+    ]) {
+      const d = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: SYNTHETIC_SD_PROTOCOL })
+      const approved = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d.json.draftId)}/approve`, {
+        operator: '质量负责人-合成甲',
+        decisions: [
+          {
+            candidateId: 'KRI-02',
+            accept: true,
+            warningThreshold: warnVal,
+            actionThreshold: actVal,
+            monitoringMethod: 'CENTRAL_REVIEW',
+          },
+        ],
+      })
+      expect(approved.status).toBe(200)
+    }
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0003/)).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '回滚前预演（当前生效 vs 历史版本）' }))
+
+    const selectEl = (await screen.findByLabelText('回滚对比目标版本')) as HTMLSelectElement
+    const options = Array.from(selectEl.options).map((o) => o.value)
+    expect(options).toEqual(['MP-0002'])
+    expect(options).not.toContain('MP-0001')
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 1\.5 SD \/ 行动 2\.5 SD → 目标界限：预警 2 SD \/ 行动 3 SD/),
+      ).toBeInTheDocument(),
+    )
+
+    // Manual HTTP requests bypassing UI for MP-0003 -> MP-0001 MUST return 422
+    for (const bypassPayload of [
+      { mode: 'rollback', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+    ]) {
+      const rejected = await sendRaw(port, 'POST', '/api/ctq/version-preview', bypassPayload)
+      expect(rejected.status).toBe(422)
+      expect(rejected.json.blockingLabel).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(rejected.json.message)).toContain(BLOCKING_PREVIEW_LABEL)
+    }
   }, 30000)
 })

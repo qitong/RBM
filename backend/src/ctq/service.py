@@ -315,6 +315,14 @@ def read_version_snapshot(version_id: str) -> dict | None:
     return copy.deepcopy(_public_version(_STORE.versions[version_id]))
 
 
+def read_active_snapshot(study_code: str | None = None) -> dict | None:
+    """Return a deep-copied snapshot of the active version for a study without side effects."""
+    version = _resolve_active(study_code)
+    if version is None:
+        return None
+    return copy.deepcopy(_public_version(version))
+
+
 def read_draft_snapshot(draft_id: str) -> dict | None:
     """Return a deep-copied snapshot of a stored draft without side effects."""
     if not isinstance(draft_id, str) or draft_id not in _STORE.drafts:

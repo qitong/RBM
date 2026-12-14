@@ -98,7 +98,28 @@ export interface DraftDecisionPreviewInput {
   unit?: string | null
 }
 
+export interface PreviewDraftCandidateInput {
+  id: string
+  kind: string
+  title?: string | null
+  metric?: string | null
+  rbmCategoryId?: string | null
+  suggestedWarning?: number | null
+  suggestedAction?: number | null
+  unit?: string | null
+}
+
+export interface PreviewDraftInput {
+  draftId?: string | null
+  label?: string | null
+  approvalStatus?: string | null
+  studyCode?: string | null
+  studyId?: string | null
+  candidates: PreviewDraftCandidateInput[]
+}
+
 export interface CtqVersionPreviewRequest {
+  mode?: 'scenario' | 'draft' | 'rollback' | 'inline'
   scenarioId?: string
   studyId?: string | null
   baseVersionId?: string
@@ -222,13 +243,177 @@ function blocked(code: string, detail: string): CtqVersionPreviewOutcome {
 }
 
 export function formatPreviewBound(value: number, unit: SupportedPreviewUnit): string {
-  const numText = Number.isInteger(value) ? String(value) : String(value)
+  const normalized = Object.is(value, -0) ? 0 : value
+  const numText = Number.isInteger(normalized) ? String(normalized) : String(normalized)
   return unit === '%' ? `${numText}%` : `${numText} SD`
 }
 
 export function formatPreviewObservation(value: number, unit: SupportedPreviewUnit): string {
-  const numText = Number.isInteger(value) ? value.toFixed(1) : String(value)
+  const normalized = Object.is(value, -0) ? 0 : value
+  const numText = Number.isInteger(normalized) ? normalized.toFixed(1) : String(normalized)
   return unit === '%' ? `${numText}%` : `${numText} SD`
+}
+
+/**
+ * Resolve the single reachable rollback predecessor strictly aligned with `/api/ctq/active/rollback`
+ * (`active.previousVersionId` within the exact same `SYN-*` study).
+ */
+export function resolveReachableRollbackPredecessor<
+  T extends { versionId: string; studyCode: string; previousVersionId: string | null },
+>(
+  active: T | null,
+  versions: readonly T[],
+):
+  | { ok: true; predecessor: T }
+  | {
+      ok: false
+      kind: 'blocked'
+      blockingLabel: typeof BLOCKING_PREVIEW_LABEL
+      code: string
+      message: string
+    } {
+  if (!active) {
+    return {
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+      code: 'NO_ACTIVE_PLAN',
+      message: `${BLOCKING_PREVIEW_LABEL}：尚无已批准的当前生效监测计划`,
+    }
+  }
+  if (!isSynId(active.studyCode)) {
+    return {
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+      code: 'NON_SYNTHETIC_STUDY',
+      message: `${BLOCKING_PREVIEW_LABEL}：当前生效版本研究号不是 SYN-* 合成研究`,
+    }
+  }
+  const prevId = typeof active.previousVersionId === 'string' ? active.previousVersionId.trim() : ''
+  if (!prevId) {
+    return {
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+      code: 'NO_ROLLBACK_PREDECESSOR',
+      message: `${BLOCKING_PREVIEW_LABEL}：当前生效版本 ${active.versionId} 无可用回滚前驱版本（previousVersionId 为空）`,
+    }
+  }
+  const predecessor = versions.find(
+    (item) => item.versionId === prevId && item.versionId !== active.versionId,
+  )
+  if (!predecessor) {
+    return {
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+      code: 'NO_ROLLBACK_PREDECESSOR',
+      message: `${BLOCKING_PREVIEW_LABEL}：未找到当前生效版本的直接前驱版本 ${prevId}`,
+    }
+  }
+  if (!isSynId(predecessor.studyCode) || predecessor.studyCode.trim() !== active.studyCode.trim()) {
+    return {
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+      code: 'STUDY_MISMATCH',
+      message: `${BLOCKING_PREVIEW_LABEL}：直接前驱版本 ${predecessor.versionId} 与当前生效版本研究号不一致`,
+    }
+  }
+  return { ok: true, predecessor }
+}
+
+/**
+ * Filter and validate accepted draft KRI rules for pre-approval preview.
+ * Strictly requires `accept === true` (never falls back to unaccepted suggested bounds)
+ * and treats the draft candidate's own `unit` as the sole authoritative unit.
+ */
+export function resolveAcceptedDraftPreviewRules(
+  candidates: readonly PreviewDraftCandidateInput[],
+  draftDecisions: readonly DraftDecisionPreviewInput[] | null | undefined,
+): { ok: true; rules: PreviewRuleInput[] } | CtqVersionPreviewOutcome {
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    return blocked('EMPTY_RULES', '待审草稿没有可对比的候选条目')
+  }
+  const allById = new Map<string, PreviewDraftCandidateInput>()
+  const kriCandidates: PreviewDraftCandidateInput[] = []
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || typeof candidate.id !== 'string' || !candidate.id.trim()) {
+      return blocked('INVALID_RULE', '待审草稿候选条目格式无效')
+    }
+    const id = candidate.id.trim()
+    allById.set(id, candidate)
+    if (candidate.kind === 'kri') {
+      kriCandidates.push(candidate)
+    }
+  }
+  if (kriCandidates.length === 0) {
+    return blocked('EMPTY_RULES', '待审草稿没有可对比的 KRI 候选')
+  }
+  if (!Array.isArray(draftDecisions)) {
+    return blocked(
+      'NO_ACCEPTED_KRI',
+      '待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则',
+    )
+  }
+
+  const decisionsById = new Map<string, DraftDecisionPreviewInput>()
+  for (const item of draftDecisions) {
+    if (!item || typeof item !== 'object' || typeof item.candidateId !== 'string' || !item.candidateId.trim()) {
+      return blocked('INVALID_DECISIONS', '草稿预演决定项格式无效')
+    }
+    const cid = item.candidateId.trim()
+    if (!allById.has(cid)) {
+      return blocked('UNKNOWN_CANDIDATE', `草稿预演决定引用了不存在的候选 ${cid}`)
+    }
+    if (decisionsById.has(cid)) {
+      return blocked('DUPLICATE_DECISION', `草稿同一候选 ${cid} 不能重复决定`)
+    }
+    if (typeof (item as { accept: unknown }).accept !== 'boolean') {
+      return blocked('INVALID_DECISIONS', `草稿候选 ${cid} 的 accept 字段必须为布尔值`)
+    }
+    decisionsById.set(cid, item)
+  }
+
+  const rules: PreviewRuleInput[] = []
+  for (const candidate of kriCandidates) {
+    const cid = candidate.id.trim()
+    const decision = decisionsById.get(cid)
+    if (!decision || decision.accept !== true) {
+      continue
+    }
+    const serverUnit = typeof candidate.unit === 'string' ? candidate.unit.trim() : ''
+    if (!serverUnit) {
+      return blocked('MISSING_UNIT', `草稿候选 ${cid} 缺少单位`)
+    }
+    if (!PERCENT_UNIT_TOKENS.has(serverUnit) && serverUnit !== 'SD') {
+      return blocked('UNIT_MISMATCH', `草稿候选 ${cid} 原始单位 ${serverUnit} 不受支持`)
+    }
+    if (decision.unit !== undefined && decision.unit !== null) {
+      if (typeof decision.unit !== 'string' || !decision.unit.trim() || decision.unit.trim() !== serverUnit) {
+        return blocked('UNIT_MISMATCH', `草稿候选 ${cid} 请求单位与草稿原始单位不一致`)
+      }
+    }
+    rules.push({
+      candidateId: cid,
+      kind: 'kri',
+      title: candidate.title ?? cid,
+      metric: candidate.metric ?? null,
+      rbmCategoryId: candidate.rbmCategoryId ?? null,
+      warningThreshold: decision.warningThreshold,
+      actionThreshold: decision.actionThreshold,
+      unit: serverUnit,
+    })
+  }
+
+  if (rules.length === 0) {
+    return blocked(
+      'NO_ACCEPTED_KRI',
+      '待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则',
+    )
+  }
+  return { ok: true, rules }
 }
 
 /**
@@ -422,11 +607,41 @@ function validateRuleList(
 export function computeCtqVersionPreview(input: {
   studyId?: string | null
   baseVersion: PreviewVersionInput
-  targetVersion: PreviewVersionInput
+  targetVersion?: PreviewVersionInput
+  targetDraft?: PreviewDraftInput
+  draftDecisions?: DraftDecisionPreviewInput[] | null
   observations: PreviewObservationInput[]
 }): CtqVersionPreviewOutcome {
+  if (input.targetVersion && input.targetDraft) {
+    return blocked('AMBIGUOUS_VERSION_SPEC', '目标版本不能同时指定已批准版本与待审草稿')
+  }
+
+  let resolvedTargetVersion: PreviewVersionInput | undefined = input.targetVersion
+  if (input.targetDraft) {
+    const resolvedDraftRules = resolveAcceptedDraftPreviewRules(
+      input.targetDraft.candidates,
+      input.draftDecisions,
+    )
+    if (!('rules' in resolvedDraftRules)) {
+      return resolvedDraftRules
+    }
+    resolvedTargetVersion = {
+      versionId: input.targetDraft.draftId,
+      label: input.targetDraft.label ?? (input.targetDraft.draftId ? `待审草稿 ${input.targetDraft.draftId}` : null),
+      status: input.targetDraft.approvalStatus ?? 'unapproved',
+      studyId: input.targetDraft.studyId ?? input.targetDraft.studyCode,
+      rules: resolvedDraftRules.rules,
+    }
+  } else if (input.draftDecisions !== undefined) {
+    return blocked('INVALID_DECISIONS', '草稿决定列表仅适用于待审草稿预演')
+  }
+
+  if (!resolvedTargetVersion) {
+    return blocked('MISSING_VERSION', '缺少目标版本')
+  }
+
   const baseStudyRaw = input.baseVersion?.studyId ?? input.baseVersion?.studyCode
-  const targetStudyRaw = input.targetVersion?.studyId ?? input.targetVersion?.studyCode
+  const targetStudyRaw = resolvedTargetVersion.studyId ?? resolvedTargetVersion.studyCode
   if (!isSynId(baseStudyRaw) || !isSynId(targetStudyRaw)) {
     return blocked('NON_SYNTHETIC_STUDY', '基线版本与目标版本必须使用 SYN-* 合成研究号')
   }
@@ -443,7 +658,7 @@ export function computeCtqVersionPreview(input: {
   const studyId = baseStudy
 
   const baseVid = typeof input.baseVersion.versionId === 'string' ? input.baseVersion.versionId.trim() : ''
-  const targetVid = typeof input.targetVersion.versionId === 'string' ? input.targetVersion.versionId.trim() : ''
+  const targetVid = typeof resolvedTargetVersion.versionId === 'string' ? resolvedTargetVersion.versionId.trim() : ''
   if (!baseVid || !targetVid) {
     return blocked('MISSING_VERSION_ID', '对比版本缺少版本编号')
   }
@@ -453,9 +668,9 @@ export function computeCtqVersionPreview(input: {
       ? input.baseVersion.rules
       : (input.baseVersion.legacyThresholdMap ?? [])
   const targetRawRules =
-    input.targetVersion.rules && input.targetVersion.rules.length > 0
-      ? input.targetVersion.rules
-      : (input.targetVersion.legacyThresholdMap ?? [])
+    resolvedTargetVersion.rules && resolvedTargetVersion.rules.length > 0
+      ? resolvedTargetVersion.rules
+      : (resolvedTargetVersion.legacyThresholdMap ?? [])
 
   const baseValidated = validateRuleList(baseRawRules, studyId, '基线版本')
   if (!('byId' in baseValidated)) return baseValidated
@@ -670,8 +885,8 @@ export function computeCtqVersionPreview(input: {
       },
       targetVersion: {
         versionId: targetVid,
-        label: input.targetVersion.label ?? targetVid,
-        status: input.targetVersion.status ?? 'draft',
+        label: resolvedTargetVersion.label ?? targetVid,
+        status: resolvedTargetVersion.status ?? 'draft',
         studyId,
       },
       ruleComparisons,
@@ -689,7 +904,7 @@ export function computeCtqVersionPreview(input: {
 
 /** Re-validate a backend preview payload with frontend's own judgeOverdueConsentRate / checkOutlier. */
 export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return blocked('INVALID_RESPONSE', '预演响应结构无效')
   }
   const body = raw as Partial<CtqVersionPreviewResult>
@@ -700,33 +915,151 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
     || body.readOnly !== true
     || body.autoApplied !== false
     || body.comparable !== true
+    || typeof body.banner !== 'string'
+    || body.banner !== SYNTHETIC_PREVIEW_BANNER
+    || typeof body.disclaimer !== 'string'
+    || body.disclaimer.trim().length === 0
     || !isSynId(body.studyId)
+    || body.studyId !== body.studyId.trim()
     || !body.baseVersion
+    || typeof body.baseVersion !== 'object'
+    || typeof body.baseVersion.versionId !== 'string'
+    || body.baseVersion.versionId.trim().length === 0
+    || typeof body.baseVersion.label !== 'string'
+    || body.baseVersion.label.trim().length === 0
+    || typeof body.baseVersion.status !== 'string'
+    || body.baseVersion.status.trim().length === 0
     || !body.targetVersion
+    || typeof body.targetVersion !== 'object'
+    || typeof body.targetVersion.versionId !== 'string'
+    || body.targetVersion.versionId.trim().length === 0
+    || typeof body.targetVersion.label !== 'string'
+    || body.targetVersion.label.trim().length === 0
+    || typeof body.targetVersion.status !== 'string'
+    || body.targetVersion.status.trim().length === 0
     || body.baseVersion.studyId !== body.studyId
     || body.targetVersion.studyId !== body.studyId
     || !Array.isArray(body.ruleComparisons)
     || body.ruleComparisons.length === 0
+    || !body.overallSummary
+    || typeof body.overallSummary !== 'object'
   ) {
     return blocked('CONTRACT_MISMATCH', '预演契约或研究号校验未通过')
   }
 
+  const studyId = body.studyId
+  const seenCandidateIds = new Set<string>()
+  const seenCategories = new Set<string>()
+  let expectedOverallTotalEvals = 0
+  let expectedOverallChangedEvals = 0
+  let expectedOverallEscalatedEvals = 0
+  let expectedOverallDeescalatedEvals = 0
+  let expectedOverallUnchangedEvals = 0
+
   for (const rule of body.ruleComparisons) {
-    if (!rule || (rule.unit !== '%' && rule.unit !== 'SD')) {
+    if (!rule || typeof rule !== 'object' || (rule.unit !== '%' && rule.unit !== 'SD')) {
       return blocked('UNIT_MISMATCH', '返回规则包含不受支持的单位')
     }
     if (
-      rule.baseBounds?.unit !== rule.unit
-      || rule.targetBounds?.unit !== rule.unit
+      typeof rule.candidateId !== 'string'
+      || rule.candidateId.trim().length === 0
+      || rule.candidateId !== rule.candidateId.trim()
+      || seenCandidateIds.has(rule.candidateId)
+      || typeof rule.metric !== 'string'
+      || rule.metric.trim().length === 0
+      || rule.metric !== rule.metric.trim()
+      || typeof rule.title !== 'string'
+      || rule.title.trim().length === 0
+      || typeof rule.rbmCategoryId !== 'string'
+      || !RBM_CATEGORIES.has(rule.rbmCategoryId)
+      || seenCategories.has(rule.rbmCategoryId)
+    ) {
+      return blocked('CONTRACT_MISMATCH', '返回规则标识或阈值类别无效')
+    }
+    seenCandidateIds.add(rule.candidateId)
+    seenCategories.add(rule.rbmCategoryId)
+
+    const isPercentIdentity =
+      rule.unit === '%'
+      || rule.candidateId === OVERDUE_CONSENT_CANDIDATE
+      || rule.metric === OVERDUE_CONSENT_METRIC
+      || PERCENT_TITLES.has(rule.title.trim())
+
+    if (isPercentIdentity) {
+      if (
+        rule.unit !== '%'
+        || rule.candidateId !== OVERDUE_CONSENT_CANDIDATE
+        || rule.metric !== OVERDUE_CONSENT_METRIC
+        || rule.rbmCategoryId !== 'INFORMED CONSENT'
+        || studyId !== SYNTHETIC_OVERDUE_CONSENT.studyCode
+      ) {
+        return blocked('UNIT_MISMATCH', '百分比规则标识、研究或单位不匹配')
+      }
+    }
+
+    if (
+      !rule.baseBounds
+      || typeof rule.baseBounds !== 'object'
+      || !rule.targetBounds
+      || typeof rule.targetBounds !== 'object'
+      || rule.baseBounds.unit !== rule.unit
+      || rule.targetBounds.unit !== rule.unit
+      || !isFiniteNumber(rule.baseBounds.warningThreshold)
+      || !isFiniteNumber(rule.baseBounds.actionThreshold)
+      || rule.baseBounds.warningThreshold < 0
+      || rule.baseBounds.actionThreshold < 0
+      || rule.baseBounds.warningThreshold >= rule.baseBounds.actionThreshold
+      || !isFiniteNumber(rule.targetBounds.warningThreshold)
+      || !isFiniteNumber(rule.targetBounds.actionThreshold)
+      || rule.targetBounds.warningThreshold < 0
+      || rule.targetBounds.actionThreshold < 0
+      || rule.targetBounds.warningThreshold >= rule.targetBounds.actionThreshold
       || !Array.isArray(rule.siteImpacts)
       || rule.siteImpacts.length === 0
     ) {
-      return blocked('UNIT_MISMATCH', '返回规则界限单位或中心观测缺失')
+      return blocked('UNIT_MISMATCH', '返回规则界限数值、单位或中心观测无效')
     }
+
+    if (
+      rule.baseBounds.formattedWarning !== formatPreviewBound(rule.baseBounds.warningThreshold, rule.unit)
+      || rule.baseBounds.formattedAction !== formatPreviewBound(rule.baseBounds.actionThreshold, rule.unit)
+      || rule.targetBounds.formattedWarning !== formatPreviewBound(rule.targetBounds.warningThreshold, rule.unit)
+      || rule.targetBounds.formattedAction !== formatPreviewBound(rule.targetBounds.actionThreshold, rule.unit)
+    ) {
+      return blocked('FORMAT_MISMATCH', '返回规则格式化界限与数值或单位不一致')
+    }
+
+    const seenSites = new Set<string>()
+    const expectedBaseCounts: Record<PreviewGradeLevel, number> = { normal: 0, warning: 0, action: 0 }
+    const expectedTargetCounts: Record<PreviewGradeLevel, number> = { normal: 0, warning: 0, action: 0 }
+    let expectedRuleChanged = 0
+    let expectedRuleEscalated = 0
+    let expectedRuleDeescalated = 0
+    let expectedRuleUnchanged = 0
+
     for (const site of rule.siteImpacts) {
-      if (!isSynId(site.siteId) || site.studyId !== body.studyId || site.unit !== rule.unit) {
-        return blocked('STUDY_OR_UNIT_MISMATCH', '中心观测单位或研究号不匹配')
+      if (
+        !site
+        || typeof site !== 'object'
+        || !isSynId(site.siteId)
+        || site.siteId !== site.siteId.trim()
+        || seenSites.has(site.siteId)
+        || typeof site.siteName !== 'string'
+        || site.siteName.trim().length === 0
+        || site.studyId !== studyId
+        || site.unit !== rule.unit
+        || !isFiniteNumber(site.value)
+        || (rule.unit === '%' && site.value < 0)
+      ) {
+        return blocked('STUDY_OR_UNIT_MISMATCH', '中心观测单位、数值或研究号不匹配')
       }
+      seenSites.add(site.siteId)
+
+      const expectedFormattedValue = formatPreviewObservation(site.value, rule.unit)
+      if (site.formattedValue !== expectedFormattedValue) {
+        return blocked('FORMAT_MISMATCH', '中心观测格式化数值或单位与原始数值不一致')
+      }
+
       const expectedBase = gradePreviewObservation(
         site.value,
         {
@@ -737,7 +1070,7 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
           warningThreshold: rule.baseBounds.warningThreshold,
           actionThreshold: rule.baseBounds.actionThreshold,
         },
-        body.studyId,
+        studyId,
       )
       const expectedTarget = gradePreviewObservation(
         site.value,
@@ -749,7 +1082,7 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
           warningThreshold: rule.targetBounds.warningThreshold,
           actionThreshold: rule.targetBounds.actionThreshold,
         },
-        body.studyId,
+        studyId,
       )
       if (
         !expectedBase.ok
@@ -757,12 +1090,151 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
         || site.baseLevel !== expectedBase.level
         || site.targetLevel !== expectedTarget.level
       ) {
-        return blocked('GRADE_MISMATCH', '中心观测分级与前端同源规则不一致')
+        return blocked('GRADE_MISMATCH', '中心观测分级与前端同源规则重算结果不一致')
+      }
+
+      const expectedBaseLabel = PREVIEW_LEVEL_LABEL[expectedBase.level]
+      const expectedTargetLabel = PREVIEW_LEVEL_LABEL[expectedTarget.level]
+      if (site.baseLevelLabel !== expectedBaseLabel || site.targetLevelLabel !== expectedTargetLabel) {
+        return blocked('LABEL_MISMATCH', '中心分级文案与分级代码不一致')
+      }
+
+      const baseRank = LEVEL_RANK[expectedBase.level]
+      const targetRank = LEVEL_RANK[expectedTarget.level]
+      let expectedChanged = false
+      let expectedDirection: PreviewMigrationDirection = 'unchanged'
+      if (targetRank > baseRank) {
+        expectedChanged = true
+        expectedDirection = 'escalated'
+        expectedRuleChanged += 1
+        expectedRuleEscalated += 1
+      } else if (targetRank < baseRank) {
+        expectedChanged = true
+        expectedDirection = 'deescalated'
+        expectedRuleChanged += 1
+        expectedRuleDeescalated += 1
+      } else {
+        expectedRuleUnchanged += 1
+      }
+      expectedBaseCounts[expectedBase.level] += 1
+      expectedTargetCounts[expectedTarget.level] += 1
+
+      const expectedDirectionLabel = PREVIEW_DIRECTION_LABEL[expectedDirection]
+      const expectedTransitionLabel = `${expectedBaseLabel} -> ${expectedTargetLabel}`
+      if (
+        site.changed !== expectedChanged
+        || site.direction !== expectedDirection
+        || site.directionLabel !== expectedDirectionLabel
+        || site.transitionLabel !== expectedTransitionLabel
+      ) {
+        return blocked('TRANSITION_MISMATCH', '中心分级迁移方向或迁移文案与重算结果不一致')
       }
     }
+
+    const summary = rule.summary
+    if (
+      !summary
+      || typeof summary !== 'object'
+      || !summary.baseCounts
+      || typeof summary.baseCounts !== 'object'
+      || !summary.targetCounts
+      || typeof summary.targetCounts !== 'object'
+      || summary.totalSites !== rule.siteImpacts.length
+      || summary.changedSites !== expectedRuleChanged
+      || summary.escalatedSites !== expectedRuleEscalated
+      || summary.deescalatedSites !== expectedRuleDeescalated
+      || summary.unchangedSites !== expectedRuleUnchanged
+      || summary.baseCounts.normal !== expectedBaseCounts.normal
+      || summary.baseCounts.warning !== expectedBaseCounts.warning
+      || summary.baseCounts.action !== expectedBaseCounts.action
+      || summary.targetCounts.normal !== expectedTargetCounts.normal
+      || summary.targetCounts.warning !== expectedTargetCounts.warning
+      || summary.targetCounts.action !== expectedTargetCounts.action
+    ) {
+      return blocked('SUMMARY_MISMATCH', '规则汇总计数与中心分级迁移重算结果不守恒')
+    }
+
+    expectedOverallTotalEvals += rule.siteImpacts.length
+    expectedOverallChangedEvals += expectedRuleChanged
+    expectedOverallEscalatedEvals += expectedRuleEscalated
+    expectedOverallDeescalatedEvals += expectedRuleDeescalated
+    expectedOverallUnchangedEvals += expectedRuleUnchanged
+  }
+
+  const overall = body.overallSummary
+  if (
+    overall.totalRules !== body.ruleComparisons.length
+    || overall.totalSiteEvaluations !== expectedOverallTotalEvals
+    || overall.changedEvaluations !== expectedOverallChangedEvals
+    || overall.escalatedEvaluations !== expectedOverallEscalatedEvals
+    || overall.deescalatedEvaluations !== expectedOverallDeescalatedEvals
+    || overall.unchangedEvaluations !== expectedOverallUnchangedEvals
+  ) {
+    return blocked('SUMMARY_MISMATCH', '全局汇总计数与各规则中心迁移重算结果不守恒')
   }
 
   return { ok: true, data: body as CtqVersionPreviewResult }
+}
+
+function verifyDraftRequestAgainstOutcome(
+  request: CtqVersionPreviewRequest,
+  verified: CtqVersionPreviewOutcome,
+): CtqVersionPreviewOutcome {
+  if (request.targetDraftId === undefined && request.draftDecisions === undefined) {
+    return verified
+  }
+  if (request.targetDraftId === undefined) {
+    return blocked('INVALID_DECISIONS', '草稿决定列表仅适用于待审草稿预演')
+  }
+  if (!Array.isArray(request.draftDecisions)) {
+    return blocked(
+      'NO_ACCEPTED_KRI',
+      '待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则',
+    )
+  }
+  const acceptedById = new Map<string, DraftDecisionPreviewInput>()
+  const seenIds = new Set<string>()
+  for (const item of request.draftDecisions) {
+    if (
+      !item
+      || typeof item !== 'object'
+      || typeof item.candidateId !== 'string'
+      || !item.candidateId.trim()
+      || typeof (item as { accept: unknown }).accept !== 'boolean'
+    ) {
+      return blocked('INVALID_DECISIONS', '草稿预演决定项格式无效')
+    }
+    const cid = item.candidateId.trim()
+    if (seenIds.has(cid)) {
+      return blocked('DUPLICATE_DECISION', `草稿同一候选 ${cid} 不能重复决定`)
+    }
+    seenIds.add(cid)
+    if (item.accept === true) {
+      acceptedById.set(cid, item)
+    }
+  }
+  if (acceptedById.size === 0) {
+    return blocked(
+      'NO_ACCEPTED_KRI',
+      '待审草稿尚无已勾选接受的可对比 KRI 规则，请先勾选拟批准接受的规则',
+    )
+  }
+  if (!verified.ok) {
+    return verified
+  }
+  for (const rule of verified.data.ruleComparisons) {
+    const accepted = acceptedById.get(rule.candidateId)
+    if (!accepted) {
+      return blocked('UNACCEPTED_RULE_LEAK', `未勾选接受的候选 ${rule.candidateId} 不能进入预演结果`)
+    }
+    if (
+      accepted.warningThreshold !== rule.targetBounds.warningThreshold
+      || accepted.actionThreshold !== rule.targetBounds.actionThreshold
+    ) {
+      return blocked('BOUNDS_MISMATCH', `候选 ${rule.candidateId} 返回目标界限与已勾选决定不一致`)
+    }
+  }
+  return verified
 }
 
 export async function requestCtqVersionPreview(
@@ -773,7 +1245,7 @@ export async function requestCtqVersionPreview(
       method: 'POST',
       body: JSON.stringify(request),
     })
-    return verifyPreviewPayload(raw)
+    return verifyDraftRequestAgainstOutcome(request, verifyPreviewPayload(raw))
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 0) {
