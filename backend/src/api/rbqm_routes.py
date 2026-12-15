@@ -195,7 +195,7 @@ def list_reviews(
     hasEvidenceGap: bool | None = None,
     evidenceGapCode: str | None = None,
 ):
-    _ = evidenceGapCode
+    _ = (studyId, siteId, evidenceGapCode)
     raw_query = request.url.query
     items = list(request.query_params.multi_items())
     try:
@@ -228,10 +228,12 @@ def list_reviews(
                 "复盘筛选不支持重复传入多个 evidenceGapCode 参数，请求已拒绝。",
             )
         selected_gap_code = gap_code_values[0] if len(gap_code_values) == 1 else None
+        study_values = request.query_params.getlist("studyId")
+        site_values = request.query_params.getlist("siteId")
         return envelope(
             get_store().list_reviews(
-                study_ids=studyId,
-                site_ids=siteId,
+                study_ids=study_values or None,
+                site_ids=site_values or None,
                 has_evidence_gap=hasEvidenceGap,
                 evidence_gap_code=selected_gap_code,
             )

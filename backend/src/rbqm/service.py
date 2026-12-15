@@ -259,26 +259,46 @@ class Store:
         allowed_studies: set[str] | None = None
         if study_ids is not None:
             parsed_studies: list[str] = []
+            seen_studies: set[str] = set()
             for raw in study_ids:
-                for part in (token.strip() for token in raw.split(",")):
-                    if not is_synthetic_id(part):
+                for part in raw.split(","):
+                    if part != part.strip() or not is_synthetic_id(part):
                         raise RbqmError(
                             422,
                             "NON_SYNTHETIC_STUDY",
                             "仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。",
                         )
+                    if part in seen_studies:
+                        raise RbqmError(
+                            422,
+                            "DUPLICATE_STUDY_FILTER",
+                            "复盘筛选不支持重复传入相同的 studyId 参数，请求已拒绝。",
+                        )
+                    seen_studies.add(part)
                     parsed_studies.append(part)
             if parsed_studies:
                 allowed_studies = set(parsed_studies)
 
         allowed_sites: set[str] | None = None
         if site_ids is not None:
-            parsed_sites = [
-                part.strip()
-                for raw in site_ids
-                for part in raw.split(",")
-                if part.strip()
-            ]
+            parsed_sites: list[str] = []
+            seen_sites: set[str] = set()
+            for raw in site_ids:
+                for part in raw.split(","):
+                    if part != part.strip() or not is_synthetic_id(part):
+                        raise RbqmError(
+                            422,
+                            "INVALID_SITE_FILTER",
+                            "仅允许按有效 SYN-* 合成中心编号筛选，非法或空白中心参数已拒绝。",
+                        )
+                    if part in seen_sites:
+                        raise RbqmError(
+                            422,
+                            "DUPLICATE_SITE_FILTER",
+                            "复盘筛选不支持重复传入相同的 siteId 参数，请求已拒绝。",
+                        )
+                    seen_sites.add(part)
+                    parsed_sites.append(part)
             if parsed_sites:
                 allowed_sites = set(parsed_sites)
 

@@ -6,14 +6,21 @@ import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { useState, type ReactNode } from 'react'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReviewPack from '../src/components/ReviewPack'
+import { ApiError } from '../src/api/client'
+import offlineSnapshot from '../public/api/rbqm-offline.json'
 import {
   REVIEW_SUMMARY_BANNER_TEXT,
   REVIEW_SUMMARY_WATERMARK,
+  buildReviewListPath,
   evaluateReviewSummaryStatic,
+  filterReviewSummaryItems,
+  useReviewList,
   type ReviewGapChecklistExportPackage,
+  type ReviewListFilters,
+  type ReviewSummaryItem,
 } from '../src/api/hooks'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
@@ -373,14 +380,96 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       expect(badList.json.ok).toBe(false)
     }
 
+    const duplicateStudy = await send(
+      port,
+      'GET',
+      '/api/rbqm/reviews?studyId=SYN-STUDY-001&studyId=SYN-STUDY-001',
+    )
+    expect(duplicateStudy.status).toBe(422)
+    expect(duplicateStudy.json.code).toBe('DUPLICATE_STUDY_FILTER')
+    const duplicateSite = await send(
+      port,
+      'GET',
+      '/api/rbqm/reviews?siteId=SYN-SITE-101&siteId=SYN-SITE-101',
+    )
+    expect(duplicateSite.status).toBe(422)
+    expect(duplicateSite.json.code).toBe('DUPLICATE_SITE_FILTER')
+    const blankSite = await send(port, 'GET', '/api/rbqm/reviews?siteId=%20%20')
+    expect(blankSite.status).toBe(422)
+    expect(blankSite.json.code).toBe('INVALID_SITE_FILTER')
+    const realSite = await send(port, 'GET', '/api/rbqm/reviews?siteId=REAL-SITE-01')
+    expect(realSite.status).toBe(422)
+    expect(realSite.json.code).toBe('INVALID_SITE_FILTER')
+    const distinctStudies = await send(
+      port,
+      'GET',
+      '/api/rbqm/reviews?studyId=SYN-STUDY-001&studyId=SYN-FICTION-MIST-001',
+    )
+    expect(distinctStudies.status).toBe(200)
+    const distinctSites = await send(
+      port,
+      'GET',
+      '/api/rbqm/reviews?siteId=SYN-SITE-101&siteId=SYN-SITE-102',
+    )
+    expect(distinctSites.status).toBe(200)
+
+    expect(buildReviewListPath({ studyIds: ['SYN-STUDY-001', 'SYN-STUDY-001'] })).toContain(
+      'studyId=SYN-STUDY-001&studyId=SYN-STUDY-001',
+    )
+    expect(buildReviewListPath({ siteId: '   ' })).toContain('siteId=')
+    expect(buildReviewListPath({ siteId: 'REAL-SITE-01' })).toContain('siteId=REAL-SITE-01')
+
+    const rejectedFilters: ReviewListFilters[] = [
+      { studyIds: ['SYN-STUDY-001', 'SYN-STUDY-001'] },
+      { siteId: '   ' },
+      { siteId: 'REAL-SITE-01' },
+    ]
+    for (const filters of rejectedFilters) {
+      const { result, unmount } = renderHook(() => useReviewList(filters), { wrapper: Harness })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.error).toBeInstanceOf(ApiError)
+      expect(result.current.error).toMatchObject({ status: 422 })
+      unmount()
+    }
+
     expect(document.body.textContent).not.toContain('未记录')
 
     // Verify 100% zero mutation across RBQM Store AND CtQ plan memory + disk file
     const snapshotAfter = await captureSystemSnapshot(port, planFile)
     expect(snapshotAfter).toEqual(snapshotBefore)
 
+    const offlineRows = (offlineSnapshot.datasets as { '/api/rbqm/reviews': ReviewSummaryItem[] })[
+      '/api/rbqm/reviews'
+    ]
+    for (const filters of rejectedFilters) {
+      try {
+        filterReviewSummaryItems(offlineRows, filters)
+        throw new Error('offline filter should fail closed')
+      } catch (error) {
+        expect(error).toBeInstanceOf(ApiError)
+        expect(error).toMatchObject({ status: 422 })
+      }
+    }
+
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (String(raw).includes('api/rbqm-offline.json')) {
+        return new Response(JSON.stringify(offlineSnapshot), { status: 200 })
+      }
+      throw new Error('offline static environment')
+    })
+    for (const filters of rejectedFilters) {
+      const { result, unmount } = renderHook(() => useReviewList(filters), { wrapper: Harness })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.error).toBeInstanceOf(ApiError)
+      expect(result.current.error).toMatchObject({ status: 422 })
+      unmount()
+    }
+    delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+
     createUrlSpy.mockRestore()
     revokeUrlSpy.mockRestore()
     cleanup()
-  }, 25000)
+  }, 40000)
 })

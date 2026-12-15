@@ -425,6 +425,65 @@ def test_untraceable_thresholds_never_leak_limits_and_unopenable_records_stay_is
             assert token not in entry_text
 
 
+def test_same_study_or_site_filters_are_rejected_and_distinct_or_filters_stay_read_only():
+    store = get_store()
+    keys = ("risks", "studyCandidates", "actions", "tasks", "events", "versions", "rules")
+    before_state = {key: deepcopy(store._state[key]) for key in keys}
+    before_tick = store._tick
+    before_obs = deepcopy(store._exceedance_observations)
+
+    rejected = [
+        ("?studyId=SYN-STUDY-001&studyId=SYN-STUDY-001", "DUPLICATE_STUDY_FILTER"),
+        ("?studyId=SYN-STUDY-001,SYN-STUDY-001", "DUPLICATE_STUDY_FILTER"),
+        ("?studyId=SYN-STUDY-001&studyId=SYN-STUDY-001,SYN-FICTION-MIST-001", "DUPLICATE_STUDY_FILTER"),
+        ("?siteId=SYN-SITE-101&siteId=SYN-SITE-101", "DUPLICATE_SITE_FILTER"),
+        ("?siteId=SYN-SITE-101,SYN-SITE-101", "DUPLICATE_SITE_FILTER"),
+        ("?siteId=", "INVALID_SITE_FILTER"),
+        ("?siteId=%20%20", "INVALID_SITE_FILTER"),
+        ("?siteId=REAL-SITE-01", "INVALID_SITE_FILTER"),
+        ("?siteId=SYN-SITE-101,", "INVALID_SITE_FILTER"),
+    ]
+    for query, code in rejected:
+        resp = client.get(f"/api/rbqm/reviews{query}")
+        assert resp.status_code == 422, f"Expected 422 for {query}, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert body["ok"] is False
+        assert body["code"] == code
+        assert body["isSynthetic"] is True
+
+    study_a = client.get("/api/rbqm/reviews", params={"studyId": "SYN-STUDY-001"})
+    study_b = client.get("/api/rbqm/reviews", params={"studyId": "SYN-FICTION-MIST-001"})
+    assert study_a.status_code == 200
+    assert study_b.status_code == 200
+    both_studies = client.get(
+        "/api/rbqm/reviews",
+        params=[("studyId", "SYN-STUDY-001"), ("studyId", "SYN-FICTION-MIST-001")],
+    )
+    assert both_studies.status_code == 200, both_studies.text
+    assert {item["subjectId"] for item in both_studies.json()["data"]} == {
+        item["subjectId"] for item in study_a.json()["data"] + study_b.json()["data"]
+    }
+
+    site_a = client.get("/api/rbqm/reviews", params={"siteId": "SYN-SITE-101"})
+    site_b = client.get("/api/rbqm/reviews", params={"siteId": "SYN-SITE-102"})
+    assert site_a.status_code == 200
+    assert site_b.status_code == 200
+    both_sites = client.get(
+        "/api/rbqm/reviews",
+        params=[("siteId", "SYN-SITE-101"), ("siteId", "SYN-SITE-102")],
+    )
+    assert both_sites.status_code == 200, both_sites.text
+    both_site_rows = both_sites.json()["data"]
+    assert {item["subjectId"] for item in both_site_rows} == {
+        item["subjectId"] for item in site_a.json()["data"] + site_b.json()["data"]
+    }
+    assert all(item["siteId"] in {"SYN-SITE-101", "SYN-SITE-102"} for item in both_site_rows)
+
+    assert {key: store._state[key] for key in keys} == before_state
+    assert store._tick == before_tick
+    assert store._exceedance_observations == before_obs
+
+
 def test_invalid_non_synthetic_unknown_duplicate_and_extra_query_params_fail_closed_422():
     invalid_queries = [
         "?studyId=REAL-STUDY-01",

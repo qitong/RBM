@@ -979,11 +979,10 @@ function assertValidEvidenceGapCodeFilter(rawCode: string): string {
 export function buildReviewListPath(filters?: ReviewListFilters): string {
   const params = new URLSearchParams()
   for (const raw of filters?.studyIds ?? []) {
-    const trimmed = raw.trim()
-    if (trimmed) params.append('studyId', trimmed)
+    params.append('studyId', raw)
   }
-  if (filters?.siteId && filters.siteId.trim()) {
-    params.set('siteId', filters.siteId.trim())
+  if (filters?.siteId !== undefined) {
+    params.set('siteId', filters.siteId)
   }
   if (filters?.hasEvidenceGap === 'true') {
     params.set('hasEvidenceGap', 'true')
@@ -997,29 +996,63 @@ export function buildReviewListPath(filters?: ReviewListFilters): string {
   return query ? `/api/rbqm/reviews?${query}` : '/api/rbqm/reviews'
 }
 
+function rejectReviewListFilter(code: string, message: string): never {
+  throw new ApiError(
+    422,
+    JSON.stringify({
+      ok: false,
+      code,
+      message,
+      dataSourceMode: 'synthetic',
+      isSynthetic: true,
+    }),
+  )
+}
+
 export function filterReviewSummaryItems(
   items: readonly ReviewSummaryItem[],
   filters?: ReviewListFilters,
 ): ReviewSummaryItem[] {
   const allowedStudies: string[] = []
+  const seenStudies = new Set<string>()
   for (const raw of filters?.studyIds ?? []) {
-    for (const part of raw.split(',').map((s) => s.trim())) {
-      if (!isCleanSyntheticId(part)) {
-        throw new ApiError(
-          422,
-          JSON.stringify({
-            ok: false,
-            code: 'NON_SYNTHETIC_STUDY',
-            message: '仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。',
-            dataSourceMode: 'synthetic',
-            isSynthetic: true,
-          }),
+    for (const part of raw.split(',')) {
+      if (part !== part.trim() || !isCleanSyntheticId(part)) {
+        rejectReviewListFilter(
+          'NON_SYNTHETIC_STUDY',
+          '仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。',
         )
       }
+      if (seenStudies.has(part)) {
+        rejectReviewListFilter(
+          'DUPLICATE_STUDY_FILTER',
+          '复盘筛选不支持重复传入相同的 studyId 参数，请求已拒绝。',
+        )
+      }
+      seenStudies.add(part)
       allowedStudies.push(part)
     }
   }
-  const site = filters?.siteId?.trim() || null
+  let allowedSites: Set<string> | null = null
+  if (filters?.siteId !== undefined) {
+    const seenSites = new Set<string>()
+    for (const part of filters.siteId.split(',')) {
+      if (part !== part.trim() || !isCleanSyntheticId(part)) {
+        rejectReviewListFilter(
+          'INVALID_SITE_FILTER',
+          '仅允许按有效 SYN-* 合成中心编号筛选，非法或空白中心参数已拒绝。',
+        )
+      }
+      if (seenSites.has(part)) {
+        rejectReviewListFilter(
+          'DUPLICATE_SITE_FILTER',
+          '复盘筛选不支持重复传入相同的 siteId 参数，请求已拒绝。',
+        )
+      }
+      seenSites.add(part)
+    }
+    allowedSites = seenSites
+  }
   const gap = filters?.hasEvidenceGap
   const gapCode =
     filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null
@@ -1028,7 +1061,7 @@ export function filterReviewSummaryItems(
 
   return items.filter((item) => {
     if (allowedStudies.length > 0 && !allowedStudies.includes(item.studyId)) return false
-    if (site && item.siteId !== site) return false
+    if (allowedSites !== null && !allowedSites.has(item.siteId ?? '')) return false
     if (gap === 'true' && !item.hasEvidenceGap) return false
     if (gap === 'false' && item.hasEvidenceGap) return false
     if (gapCode && !item.evidenceGapCodes.includes(gapCode)) return false

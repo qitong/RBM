@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ApiError } from '../api/client'
 import offlineSnapshot from '../../public/api/rbqm-offline.json'
 import ReviewSummaryBoard from '../components/ReviewSummaryBoard'
 import ReviewPack from '../components/ReviewPack'
@@ -15,6 +16,7 @@ import {
   isReviewSummaryData,
   useReviewList,
   type ReviewGapChecklistExportPackage,
+  type ReviewListFilters,
   type ReviewSummaryData,
   type ReviewSummaryItem,
 } from '../api/hooks'
@@ -568,6 +570,79 @@ describe('ReviewSummaryBoard', () => {
         wrapper: Harness,
       })
       await waitFor(() => expect(result.current.isError).toBe(true))
+    }
+  })
+
+  it('rejects duplicate studyIds and illegal siteId in both live API and static offline mode', async () => {
+    const rows = OFFLINE_DATASETS['/api/rbqm/reviews'] as ReviewSummaryItem[]
+    expect(buildReviewListPath({ studyIds: ['SYN-STUDY-001', 'SYN-STUDY-001'] })).toBe(
+      '/api/rbqm/reviews?studyId=SYN-STUDY-001&studyId=SYN-STUDY-001',
+    )
+    expect(buildReviewListPath({ studyIds: ['SYN-STUDY-001', 'SYN-FICTION-MIST-001'] })).toBe(
+      '/api/rbqm/reviews?studyId=SYN-STUDY-001&studyId=SYN-FICTION-MIST-001',
+    )
+    expect(buildReviewListPath({ siteId: '   ' })).toBe('/api/rbqm/reviews?siteId=+++')
+    expect(buildReviewListPath({ siteId: 'REAL-SITE-01' })).toBe('/api/rbqm/reviews?siteId=REAL-SITE-01')
+    expect(buildReviewListPath({ siteId: undefined })).toBe('/api/rbqm/reviews')
+
+    const distinct = filterReviewSummaryItems(rows, {
+      studyIds: ['SYN-STUDY-001', 'SYN-FICTION-MIST-001'],
+    })
+    expect(distinct.length).toBeGreaterThan(0)
+    expect(distinct.every((item) => item.studyId === 'SYN-STUDY-001' || item.studyId === 'SYN-FICTION-MIST-001')).toBe(true)
+
+    const rejectedFilters: ReviewListFilters[] = [
+      { studyIds: ['SYN-STUDY-001', 'SYN-STUDY-001'] },
+      { siteId: '   ' },
+      { siteId: 'REAL-SITE-01' },
+    ]
+    for (const filters of rejectedFilters) {
+      expect(() => filterReviewSummaryItems(rows, filters)).toThrow(ApiError)
+      try {
+        filterReviewSummaryItems(rows, filters)
+      } catch (error) {
+        expect(error).toMatchObject({ status: 422 })
+      }
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        const studies = parsed.searchParams.getAll('studyId')
+        const site = parsed.searchParams.get('siteId')
+        const duplicateStudy = studies.filter((id, index) => studies.indexOf(id) !== index).length > 0
+        const illegalSite = site !== null && (site !== site.trim() || !site.startsWith('SYN-') || site.slice(4).trim().length === 0)
+        if (duplicateStudy || illegalSite) {
+          return new Response(JSON.stringify({ ok: false, code: 'REJECTED' }), { status: 422 })
+        }
+        return new Response(JSON.stringify(makeEnvelope(rows)), { status: 200 })
+      }),
+    )
+
+    for (const filters of rejectedFilters) {
+      const { result } = renderHook(() => useReviewList(filters), { wrapper: Harness })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.error).toMatchObject({ status: 422 })
+    }
+
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (raw.includes('api/rbqm-offline.json')) {
+          return new Response(JSON.stringify(offlineSnapshot), { status: 200 })
+        }
+        throw new Error('offline static environment')
+      }),
+    )
+
+    for (const filters of rejectedFilters) {
+      const { result } = renderHook(() => useReviewList(filters), { wrapper: Harness })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.error).toMatchObject({ status: 422 })
     }
   })
 })
