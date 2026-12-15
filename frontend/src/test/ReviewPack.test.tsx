@@ -3,7 +3,16 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, renderHook, waitFor, fireEvent, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReviewPack from '../components/ReviewPack'
-import { useReviewPack } from '../api/hooks'
+import {
+  SYNTHETIC_REVIEW_WATERMARK,
+  fetchReviewExport,
+  isReviewExportPackage,
+  isReviewSummaryItem,
+  useReviewList,
+  useReviewPack,
+  type ReviewExportPackage,
+  type ReviewSummaryItem,
+} from '../api/hooks'
 
 function Harness({ children }: { children: ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
@@ -409,5 +418,658 @@ describe('ReviewPack', () => {
     const { result } = renderHook(() => useReviewPack('RSK-KRI-MISSING'), { wrapper: Harness })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(result.current.data).toBeUndefined()
+  })
+
+  it('filters openable SYN-* reviews by multi-study, site, and evidence gap without Markdown export', async () => {
+    const summaryRow = (overrides: Partial<ReviewSummaryItem> & { subjectId: string }): ReviewSummaryItem => {
+      const base: ReviewSummaryItem = {
+        subjectId: overrides.subjectId,
+        subjectKind: 'risk',
+        studyId: 'SYN-STUDY-001',
+        candidateId: null,
+        siteId: 'SYN-SITE-201',
+        metric: 'informed_consent_sd',
+        level: 'action',
+        exceedanceCount: 1,
+        traceable: true,
+        configVersion: 'v1',
+        unit: 'SD',
+        warningThreshold: 2,
+        actionThreshold: 3,
+        thresholdId: 'THR-KRI-ICF-V1',
+        candidateStatus: '未确认',
+        humanDecision: '未确认',
+        generatedAt: '2026-10-05T00:00:00Z',
+        hasEvidenceGap: false,
+        evidenceGapCount: 0,
+        evidenceGapCodes: [],
+        evidenceGaps: [],
+        isSynthetic: true,
+        readOnly: true,
+        autoInferenceDisabled: true,
+      }
+      return { ...base, ...overrides }
+    }
+
+    const hist = summaryRow({ subjectId: 'RSK-KRI-HIST', siteId: 'SYN-SITE-201' })
+    const mistGap = summaryRow({
+      subjectId: 'RSK-KRI-01',
+      studyId: 'SYN-FICTION-MIST-001',
+      candidateId: 'KRI-01',
+      siteId: 'SYN-SITE-101',
+      metric: 'overdue_consent_rate',
+      configVersion: 'v-mist-1',
+      unit: '百分比',
+      warningThreshold: 4,
+      actionThreshold: 9,
+      thresholdId: 'THR-KRI-01-VMIST1',
+      generatedAt: '2026-11-18T03:00:00Z',
+      hasEvidenceGap: true,
+      evidenceGapCount: 3,
+      evidenceGapCodes: ['ROOT_CAUSE_MISSING', 'ACTION_SUMMARY_MISSING', 'EFFECTIVENESS_NOTE_MISSING'],
+      evidenceGaps: evidence().evidenceGaps,
+    })
+    const untraceableGap: ReviewSummaryItem = {
+      subjectId: 'RSK-KRI-MISSING',
+      subjectKind: 'risk',
+      studyId: 'SYN-STUDY-001',
+      candidateId: null,
+      siteId: 'SYN-SITE-401',
+      metric: 'informed_consent_sd',
+      level: 'action',
+      exceedanceCount: 1,
+      traceable: false,
+      label: '无法溯源',
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-11-03T00:00:00Z',
+      hasEvidenceGap: true,
+      evidenceGapCount: 1,
+      evidenceGapCodes: ['HISTORICAL_THRESHOLD_UNTRACEABLE'],
+      evidenceGaps: [{ code: 'HISTORICAL_THRESHOLD_UNTRACEABLE', label: '历史阈值无法溯源', detail: '绑定版本或研究号无法溯源。' }],
+      isSynthetic: true,
+      readOnly: true,
+      autoInferenceDisabled: true,
+    }
+    const wrongStudyGap: ReviewSummaryItem = {
+      ...untraceableGap,
+      subjectId: 'RSK-KRI-WRONG-STUDY',
+      studyId: 'SYN-STUDY-002',
+      siteId: 'SYN-SITE-402',
+    }
+    const allOpenable = [hist, untraceableGap, wrongStudyGap, mistGap]
+
+    vi.mocked(fetch).mockImplementation((input) => {
+      const rawUrl = String(input)
+      if (rawUrl.startsWith('/api/rbqm/reviews') && !rawUrl.includes('/api/rbqm/reviews/')) {
+        const parsed = new URL(rawUrl, 'http://localhost')
+        const studies = parsed.searchParams.getAll('studyId').flatMap((s) => s.split(',')).filter(Boolean)
+        const site = parsed.searchParams.get('siteId')
+        const gap = parsed.searchParams.get('hasEvidenceGap')
+        const filtered = allOpenable.filter((item) => {
+          if (studies.length > 0 && !studies.includes(item.studyId)) return false
+          if (site && item.siteId !== site) return false
+          if (gap === 'true' && !item.hasEvidenceGap) return false
+          if (gap === 'false' && item.hasEvidenceGap) return false
+          return true
+        })
+        return jsonResponse(envelope(filtered))
+      }
+      if (rawUrl.includes('/api/rbqm/study-candidates')) {
+        return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: ['RSK-QTL-001'] }))
+      }
+      if (rawUrl.includes('/api/rbqm/risks')) {
+        return jsonResponse(envelope([
+          risk('RSK-KRI-101', { title: '知情同意签署合规性' }),
+          risk('RSK-KRI-HIST', { siteId: 'SYN-SITE-201', exceedanceCount: 1, generatedAt: '2026-10-05T00:00:00Z' }),
+          risk('RSK-KRI-01', { studyId: 'SYN-FICTION-MIST-001', siteId: 'SYN-SITE-101', exceedanceCount: 1, generatedAt: '2026-11-18T03:00:00Z' }),
+        ]))
+      }
+      return jsonResponse(envelope(null))
+    })
+
+    render(<Harness><ReviewPack /></Harness>)
+    expect(await screen.findByLabelText('可复盘记录只读筛选')).toBeInTheDocument()
+    expect(document.querySelector('[data-filtered-review="RSK-KRI-101"]')).toBeNull()
+    expect(document.body.textContent?.toLowerCase()).not.toContain('markdown')
+
+    fireEvent.change(screen.getByLabelText('研究筛选'), {
+      target: { value: 'SYN-STUDY-001,SYN-FICTION-MIST-001' },
+    })
+    fireEvent.change(screen.getByLabelText('证据缺口筛选'), {
+      target: { value: 'true' },
+    })
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-MISSING"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-WRONG-STUDY"]')).toBeNull()
+    })
+    const untraceableRow = document.querySelector('[data-filtered-review="RSK-KRI-MISSING"]') as HTMLElement
+    expect(untraceableRow).toHaveTextContent('无法溯源')
+    expect(untraceableRow).not.toHaveTextContent('SD')
+    expect(untraceableRow).not.toHaveTextContent('预警界限')
+
+    fireEvent.change(screen.getByLabelText('证据缺口筛选'), {
+      target: { value: 'false' },
+    })
+    await waitFor(() => {
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-MISSING"]')).toBeNull()
+    })
+
+    fireEvent.change(screen.getByLabelText('研究筛选'), {
+      target: { value: 'SYN-FICTION-MIST-001' },
+    })
+    fireEvent.change(screen.getByLabelText('中心筛选'), {
+      target: { value: 'SYN-SITE-101' },
+    })
+    fireEvent.change(screen.getByLabelText('证据缺口筛选'), {
+      target: { value: 'all' },
+    })
+    await waitFor(() => {
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeNull()
+    })
+  })
+
+  it('exports structured JSON and renders read-only print view with watermark for RSK-KRI-HIST', async () => {
+    const entered = (value: string) => ({ entered: true, value, displayText: `人工录入研判：${value}` })
+    const histReview = {
+      subjectId: 'RSK-KRI-HIST',
+      subjectKind: 'risk' as const,
+      studyId: 'SYN-STUDY-001',
+      candidateId: null,
+      readOnly: true,
+      traceable: true,
+      configVersion: 'v1',
+      unit: 'SD',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      thresholdId: 'THR-KRI-ICF-V1',
+      exceedanceCount: 1,
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-10-05T00:00:00Z',
+      studyQtlIds: ['RSK-QTL-001'],
+      rcaEvidence: evidence({
+        auditTrail: [{ id: 'AUD-0004', eventType: 'TRANSITION', actor: '合成质量员甲', timestamp: '2026-10-20T00:00:00Z', fromStatus: 'Effectiveness_Check', toStatus: 'Closed', note: '历史合成例子已关闭。' }],
+        humanAssessment: {
+          sourceLabel: '人工录入研判',
+          rootCause: entered('合成根因：旧版知情同意书仍在使用。'),
+          actionSummary: entered('合成中心更换现行版本并复训。'),
+          effectivenessNote: entered('合成复核：随后两次访视未再使用旧版。'),
+        },
+        evidenceGaps: [],
+      }) as ReviewExportPackage['rcaEvidence'],
+    }
+    const exportedPayload: ReviewExportPackage = {
+      ...histReview,
+      isSynthetic: true,
+      dataSourceMode: 'synthetic',
+      syntheticWatermark: SYNTHETIC_REVIEW_WATERMARK,
+      exportedAt: '2026-12-14T05:00:00Z',
+      readOnly: true,
+      autoInferenceDisabled: true,
+    }
+
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:rbqm-review')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    if (typeof window.print !== 'function') {
+      Object.defineProperty(window, 'print', { configurable: true, writable: true, value: () => {} })
+    }
+    const printSnapshots: Array<{
+      subjectId: string | null
+      printedAt: string | null
+      sheetInBody: boolean
+      sheetText: string
+      hasIsolatedMainView: boolean
+      isolatedPackSubjectId: string | null
+      fourColumnsPresent: boolean
+    }> = []
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {
+      const sheet = document.body.querySelector('.review-print-sheet')
+      const isolatedMain = document.body.querySelector('[data-print-active="true"] .no-print-when-sheet')
+      const isolatedPack = isolatedMain?.querySelector('[data-review-pack]')
+      printSnapshots.push({
+        subjectId: sheet?.getAttribute('data-review-print-view') ?? null,
+        printedAt: sheet?.getAttribute('data-printed-at') ?? null,
+        sheetInBody: Boolean(sheet && document.body.contains(sheet)),
+        sheetText: sheet?.textContent ?? '',
+        hasIsolatedMainView: Boolean(isolatedMain),
+        isolatedPackSubjectId: isolatedPack?.getAttribute('data-review-pack') ?? null,
+        fourColumnsPresent: Boolean(
+          sheet?.querySelector('[aria-label="系统规则触发事实"]')
+          && sheet?.querySelector('[aria-label="关联审计流转留痕"]')
+          && sheet?.querySelector('[aria-label="人工录入研判"]')
+          && sheet?.querySelector('[aria-label="证据缺口"]'),
+        ),
+      })
+    })
+    const exportedHook = vi.fn()
+
+    const mistReview = {
+      subjectId: 'RSK-KRI-01',
+      subjectKind: 'risk' as const,
+      studyId: 'SYN-FICTION-MIST-001',
+      candidateId: 'KRI-01',
+      readOnly: true,
+      traceable: true,
+      configVersion: 'v-mist-1',
+      unit: '百分比',
+      warningThreshold: 4,
+      actionThreshold: 9,
+      thresholdId: 'THR-KRI-01-VMIST1',
+      exceedanceCount: 1,
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-11-18T03:00:00Z',
+      studyQtlIds: [],
+      rcaEvidence: evidence({
+        triggerFact: {
+          ...evidence().triggerFact,
+          metric: 'overdue_consent_rate',
+          metricValue: 9,
+          configVersion: 'v-mist-1',
+          unit: '百分比',
+          warningThreshold: 4,
+          actionThreshold: 9,
+          thresholdId: 'THR-KRI-01-VMIST1',
+        },
+        auditTrail: [{
+          id: 'AUD-0005',
+          eventType: 'RISK_DETECTED',
+          actor: '合成规则引擎',
+          timestamp: '2026-11-18T03:00:00Z',
+          fromStatus: null,
+          toStatus: 'Detected',
+          note: '合成规则触发。',
+        }],
+      }) as ReviewExportPackage['rcaEvidence'],
+    }
+
+    const summaryRows: ReviewSummaryItem[] = [
+      {
+        subjectId: 'RSK-KRI-HIST',
+        subjectKind: 'risk',
+        studyId: 'SYN-STUDY-001',
+        candidateId: null,
+        siteId: 'SYN-SITE-201',
+        metric: 'informed_consent_sd',
+        level: 'action',
+        exceedanceCount: 1,
+        traceable: true,
+        configVersion: 'v1',
+        unit: 'SD',
+        warningThreshold: 2,
+        actionThreshold: 3,
+        thresholdId: 'THR-KRI-ICF-V1',
+        candidateStatus: '未确认',
+        humanDecision: '未确认',
+        generatedAt: histReview.generatedAt,
+        hasEvidenceGap: false,
+        evidenceGapCount: 0,
+        evidenceGapCodes: [],
+        evidenceGaps: [],
+        isSynthetic: true,
+        readOnly: true,
+        autoInferenceDisabled: true,
+      },
+      {
+        subjectId: 'RSK-KRI-01',
+        subjectKind: 'risk',
+        studyId: 'SYN-FICTION-MIST-001',
+        candidateId: 'KRI-01',
+        siteId: 'SYN-SITE-101',
+        metric: 'overdue_consent_rate',
+        level: 'action',
+        exceedanceCount: 1,
+        traceable: true,
+        configVersion: 'v-mist-1',
+        unit: '百分比',
+        warningThreshold: 4,
+        actionThreshold: 9,
+        thresholdId: 'THR-KRI-01-VMIST1',
+        candidateStatus: '未确认',
+        humanDecision: '未确认',
+        generatedAt: mistReview.generatedAt,
+        hasEvidenceGap: true,
+        evidenceGapCount: 3,
+        evidenceGapCodes: ['ROOT_CAUSE_MISSING', 'ACTION_SUMMARY_MISSING', 'EFFECTIVENESS_NOTE_MISSING'],
+        evidenceGaps: evidence().evidenceGaps,
+        isSynthetic: true,
+        readOnly: true,
+        autoInferenceDisabled: true,
+      },
+    ]
+
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.startsWith('/api/rbqm/reviews') && !url.includes('/api/rbqm/reviews/')) {
+        return jsonResponse(envelope(summaryRows))
+      }
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-HIST/export')) return jsonResponse(exportedPayload)
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-HIST')) return jsonResponse(envelope(histReview))
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-01')) return jsonResponse(envelope(mistReview))
+      if (url.includes('/api/rbqm/study-candidates')) return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: ['RSK-QTL-001'] }))
+      if (url.includes('/api/rbqm/risks')) {
+        return jsonResponse(envelope([
+          risk('RSK-KRI-HIST', { siteId: 'SYN-SITE-201', exceedanceCount: 1, generatedAt: histReview.generatedAt }),
+          risk('RSK-KRI-01', { studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-01', siteId: 'SYN-SITE-101', exceedanceCount: 1, generatedAt: mistReview.generatedAt }),
+        ]))
+      }
+      return jsonResponse(envelope(null))
+    })
+
+    render(<Harness><ReviewPack onExported={exportedHook} /></Harness>)
+    fireEvent.click(await screen.findByRole('button', { name: '打开复盘 RSK-KRI-HIST' }))
+    expect(await screen.findByRole('button', { name: '导出结构化 JSON' })).toBeInTheDocument()
+    expect(screen.queryByText(/markdown/i)).not.toBeInTheDocument()
+    expect(printSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '导出结构化 JSON' }))
+    await waitFor(() => expect(exportedHook).toHaveBeenCalledTimes(1))
+    expect(exportedHook.mock.calls[0][0]).toEqual({
+      filename: 'rbqm-review-RSK-KRI-HIST.json',
+      payload: exportedPayload,
+    })
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('已导出结构化 JSON：rbqm-review-RSK-KRI-HIST.json')).toBeInTheDocument()
+
+    // Path 1: First print click on an already-open review detail view
+    fireEvent.click(screen.getByRole('button', { name: '打印只读复盘视图' }))
+    await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1))
+    expect(printSnapshots).toHaveLength(1)
+    expect(printSnapshots[0].sheetInBody).toBe(true)
+    expect(printSnapshots[0].subjectId).toBe('RSK-KRI-HIST')
+    expect(printSnapshots[0].printedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/)
+    expect(printSnapshots[0].sheetText).toContain('主体 ID：RSK-KRI-HIST')
+    expect(printSnapshots[0].sheetText).toContain(SYNTHETIC_REVIEW_WATERMARK)
+    expect(printSnapshots[0].sheetText).toContain(`打印视图时间戳：${String(printSnapshots[0].printedAt)}`)
+    expect(printSnapshots[0].sheetText).toContain('AUD-0004')
+    expect(printSnapshots[0].sheetText).toContain('人工录入研判：合成根因：旧版知情同意书仍在使用。')
+    expect(printSnapshots[0].sheetText).toContain('无证据缺口')
+    expect(printSnapshots[0].fourColumnsPresent).toBe(true)
+    expect(printSnapshots[0].hasIsolatedMainView).toBe(true)
+    expect(printSnapshots[0].isolatedPackSubjectId).toBe('RSK-KRI-HIST')
+
+    const printSheet = await screen.findByLabelText('只读复盘打印视图')
+    expect(printSheet).toHaveTextContent(SYNTHETIC_REVIEW_WATERMARK)
+    expect(printSheet).toHaveTextContent('复盘生成时间：2026-10-05T00:00:00Z')
+    expect(printSheet).toHaveTextContent('打印视图时间戳：')
+    expect(printSheet).toHaveTextContent('阈值版本 v1 · 单位 SD · 预警界限 2 · 行动界限 3')
+    expect(printSheet).toHaveTextContent('AUD-0004')
+    expect(printSheet).toHaveTextContent('人工录入研判：合成根因：旧版知情同意书仍在使用。')
+    expect(printSheet).toHaveTextContent('无证据缺口')
+    expect(printSheet).toHaveTextContent('不含自动根因推断，规则触发不等同于已证实根因')
+    expect(printSheet).not.toHaveTextContent('未记录')
+
+    // Collapsing preview does not invoke window.print again
+    fireEvent.click(screen.getByRole('button', { name: '收起打印视图' }))
+    expect(printSpy).toHaveBeenCalledTimes(1)
+
+    // Path 2: Clicking row-level "打印视图" on another record not currently open in detail view
+    fireEvent.click(await screen.findByRole('button', { name: '打印视图 RSK-KRI-01' }))
+    await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(2))
+    expect(printSnapshots).toHaveLength(2)
+    expect(printSnapshots[1].sheetInBody).toBe(true)
+    expect(printSnapshots[1].subjectId).toBe('RSK-KRI-01')
+    expect(printSnapshots[1].printedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/)
+    expect(printSnapshots[1].sheetText).toContain('主体 ID：RSK-KRI-01')
+    expect(printSnapshots[1].sheetText).toContain(SYNTHETIC_REVIEW_WATERMARK)
+    expect(printSnapshots[1].sheetText).toContain(`打印视图时间戳：${String(printSnapshots[1].printedAt)}`)
+    expect(printSnapshots[1].sheetText).toContain('阈值版本 v-mist-1 · 单位 百分比 · 预警界限 4 · 行动界限 9')
+    expect(printSnapshots[1].sheetText).toContain('AUD-0005')
+    expect(printSnapshots[1].sheetText).toContain('根因：未录入（证据缺口）')
+    expect(printSnapshots[1].fourColumnsPresent).toBe(true)
+    expect(printSnapshots[1].hasIsolatedMainView).toBe(true)
+    expect(printSnapshots[1].isolatedPackSubjectId).toBe('RSK-KRI-01')
+
+    printSpy.mockRestore()
+    createObjectUrlSpy.mockRestore()
+    revokeObjectUrlSpy.mockRestore()
+  })
+
+  it('refuses 422 or malformed exports without forging a local JSON file and enforces SYN-* contracts', async () => {
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:should-not-create')
+    const exportedHook = vi.fn()
+    const mistReview = {
+      subjectId: 'RSK-KRI-01',
+      subjectKind: 'risk',
+      studyId: 'SYN-FICTION-MIST-001',
+      candidateId: 'KRI-01',
+      readOnly: true,
+      traceable: true,
+      configVersion: 'v-mist-1',
+      unit: '百分比',
+      warningThreshold: 4,
+      actionThreshold: 9,
+      thresholdId: 'THR-KRI-01-VMIST1',
+      exceedanceCount: 1,
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-11-18T03:00:00Z',
+      studyQtlIds: [],
+      rcaEvidence: evidence({
+        triggerFact: { ...evidence().triggerFact, metric: 'overdue_consent_rate', metricValue: 9, configVersion: 'v-mist-1', unit: '百分比', warningThreshold: 4, actionThreshold: 9, thresholdId: 'THR-KRI-01-VMIST1' },
+      }),
+    }
+
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/export')) {
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: false, code: 'REVIEW_NOT_OPENABLE', message: '这条记录没有记下越界次数和生成时间，未导出复盘包。' }),
+          { status: 422 },
+        ))
+      }
+      if (url.includes('/api/rbqm/reviews/')) return jsonResponse(envelope(mistReview))
+      if (url.includes('/api/rbqm/study-candidates')) return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: [] }))
+      if (url.includes('/api/rbqm/risks')) return jsonResponse(envelope([risk('RSK-KRI-01', { studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-01', exceedanceCount: 1, generatedAt: mistReview.generatedAt })]))
+      return jsonResponse(envelope(null))
+    })
+
+    render(<Harness><ReviewPack onExported={exportedHook} /></Harness>)
+    fireEvent.click(await screen.findByRole('button', { name: '打开复盘 KRI-01' }))
+    fireEvent.click(await screen.findByRole('button', { name: '导出结构化 JSON' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('REVIEW_NOT_OPENABLE')
+    expect(alert).not.toHaveTextContent('未记录')
+    expect(createObjectUrlSpy).not.toHaveBeenCalled()
+    expect(exportedHook).not.toHaveBeenCalled()
+
+    await expect(fetchReviewExport('RSK-KRI-101')).rejects.toMatchObject({ status: 422 })
+
+    expect(isReviewSummaryItem({
+      subjectId: 'RSK-KRI-MISSING',
+      subjectKind: 'risk',
+      studyId: 'SYN-STUDY-001',
+      candidateId: null,
+      siteId: 'SYN-SITE-401',
+      metric: 'informed_consent_sd',
+      level: 'action',
+      exceedanceCount: 1,
+      traceable: false,
+      label: '无法溯源',
+      unit: 'SD',
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-11-03T00:00:00Z',
+      hasEvidenceGap: true,
+      evidenceGapCount: 1,
+      evidenceGapCodes: ['HISTORICAL_THRESHOLD_UNTRACEABLE'],
+      evidenceGaps: [{ code: 'HISTORICAL_THRESHOLD_UNTRACEABLE', label: '历史阈值无法溯源', detail: '绑定版本或研究号无法溯源。' }],
+      isSynthetic: true,
+      readOnly: true,
+      autoInferenceDisabled: true,
+    })).toBe(false)
+
+    expect(isReviewExportPackage({
+      ...mistReview,
+      studyId: 'REAL-STUDY-01',
+      isSynthetic: true,
+      dataSourceMode: 'synthetic',
+      syntheticWatermark: SYNTHETIC_REVIEW_WATERMARK,
+      exportedAt: '2026-12-14T05:00:00Z',
+      autoInferenceDisabled: true,
+    })).toBe(false)
+
+    vi.mocked(fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ ok: false, code: 'NON_SYNTHETIC_STUDY', message: '仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。' }), { status: 422 })),
+    )
+    const { result } = renderHook(() => useReviewList({ studyIds: ['REAL-STUDY-01'] }), { wrapper: Harness })
+    await waitFor(() => expect(result.current.isError).toBe(true))
+
+    createObjectUrlSpy.mockRestore()
+  })
+
+  it('fails closed without downloading JSON when export response has clinical mode, tampered watermark, or invalid exportedAt, and never prints on 422 row load failure', async () => {
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:must-not-download')
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    if (typeof window.print !== 'function') {
+      Object.defineProperty(window, 'print', { configurable: true, writable: true, value: () => {} })
+    }
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
+    const exportedHook = vi.fn()
+
+    const validExportBase = {
+      subjectId: 'RSK-KRI-01',
+      subjectKind: 'risk' as const,
+      studyId: 'SYN-FICTION-MIST-001',
+      candidateId: 'KRI-01',
+      readOnly: true as const,
+      traceable: true,
+      configVersion: 'v-mist-1',
+      unit: '百分比',
+      warningThreshold: 4,
+      actionThreshold: 9,
+      thresholdId: 'THR-KRI-01-VMIST1',
+      exceedanceCount: 1,
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-11-18T03:00:00Z',
+      studyQtlIds: [],
+      rcaEvidence: evidence({
+        triggerFact: {
+          ...evidence().triggerFact,
+          metric: 'overdue_consent_rate',
+          metricValue: 9,
+          configVersion: 'v-mist-1',
+          unit: '百分比',
+          warningThreshold: 4,
+          actionThreshold: 9,
+          thresholdId: 'THR-KRI-01-VMIST1',
+        },
+      }),
+      isSynthetic: true as const,
+      dataSourceMode: 'synthetic' as const,
+      syntheticWatermark: SYNTHETIC_REVIEW_WATERMARK,
+      exportedAt: '2026-12-14T05:00:00Z',
+      autoInferenceDisabled: true as const,
+    }
+
+    expect(isReviewExportPackage(validExportBase)).toBe(true)
+    expect(isReviewExportPackage({ ...validExportBase, exportedAt: '2026-12-14T05:00:00.250+00:00' })).toBe(true)
+
+    const malformedPayloads: Array<{ label: string; payload: Record<string, unknown> }> = [
+      { label: 'clinical dataSourceMode', payload: { ...validExportBase, dataSourceMode: 'clinical' } },
+      { label: 'missing dataSourceMode', payload: { ...validExportBase, dataSourceMode: undefined } },
+      { label: 'tampered watermark containing SYN-*', payload: { ...validExportBase, syntheticWatermark: '篡改水印（SYN-*）非官方声明' } },
+      { label: 'non-timestamp exportedAt', payload: { ...validExportBase, exportedAt: 'invalid-time' } },
+      { label: 'non-UTC exportedAt offset', payload: { ...validExportBase, exportedAt: '2026-12-14T05:00:00+08:00' } },
+      { label: 'impossible calendar date exportedAt', payload: { ...validExportBase, exportedAt: '2026-02-30T05:00:00Z' } },
+      { label: 'non-synthetic flag', payload: { ...validExportBase, isSynthetic: false } },
+      { label: 'readOnly false', payload: { ...validExportBase, readOnly: false } },
+      { label: 'autoInferenceDisabled false', payload: { ...validExportBase, autoInferenceDisabled: false } },
+    ]
+
+    for (const bad of malformedPayloads) {
+      expect(isReviewExportPackage(bad.payload), bad.label).toBe(false)
+    }
+
+    let currentBadExport = malformedPayloads[0].payload
+    const brokenRow: ReviewSummaryItem = {
+      subjectId: 'RSK-KRI-BROKEN',
+      subjectKind: 'risk',
+      studyId: 'SYN-STUDY-001',
+      candidateId: null,
+      siteId: 'SYN-SITE-101',
+      metric: 'informed_consent_sd',
+      level: 'action',
+      exceedanceCount: 1,
+      traceable: true,
+      configVersion: 'v1',
+      unit: 'SD',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      thresholdId: 'THR-KRI-ICF-V1',
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-11-18T03:00:00Z',
+      hasEvidenceGap: true,
+      evidenceGapCount: 3,
+      evidenceGapCodes: ['ROOT_CAUSE_MISSING', 'ACTION_SUMMARY_MISSING', 'EFFECTIVENESS_NOTE_MISSING'],
+      evidenceGaps: evidence().evidenceGaps,
+      isSynthetic: true,
+      readOnly: true,
+      autoInferenceDisabled: true,
+    }
+
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.startsWith('/api/rbqm/reviews') && !url.includes('/api/rbqm/reviews/')) {
+        return jsonResponse(envelope([brokenRow]))
+      }
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-01/export')) {
+        return jsonResponse(currentBadExport)
+      }
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-BROKEN')) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: false, code: 'REVIEW_NOT_OPENABLE' }), { status: 422 }))
+      }
+      if (url.includes('/api/rbqm/reviews/')) {
+        return jsonResponse(envelope(validExportBase))
+      }
+      if (url.includes('/api/rbqm/study-candidates')) {
+        return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: [] }))
+      }
+      if (url.includes('/api/rbqm/risks')) {
+        return jsonResponse(envelope([
+          risk('RSK-KRI-01', {
+            studyId: 'SYN-FICTION-MIST-001',
+            candidateId: 'KRI-01',
+            exceedanceCount: 1,
+            generatedAt: validExportBase.generatedAt,
+          }),
+        ]))
+      }
+      return jsonResponse(envelope(null))
+    })
+
+    render(<Harness><ReviewPack onExported={exportedHook} /></Harness>)
+    fireEvent.click(await screen.findByRole('button', { name: '打开复盘 KRI-01' }))
+    const exportBtn = await screen.findByRole('button', { name: '导出结构化 JSON' })
+
+    for (const bad of malformedPayloads.slice(0, 4)) {
+      currentBadExport = bad.payload
+      fireEvent.click(exportBtn)
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveAttribute('data-review-export-error', 'true')
+      expect(alert).toHaveTextContent('无法导出只读复盘 JSON，未生成本地文件。')
+      expect(createObjectUrlSpy).not.toHaveBeenCalled()
+      expect(anchorClickSpy).not.toHaveBeenCalled()
+      expect(exportedHook).not.toHaveBeenCalled()
+    }
+
+    // Row print trigger on a record that fails with 422 must never invoke window.print
+    fireEvent.click(await screen.findByRole('button', { name: '打印视图 RSK-KRI-BROKEN' }))
+    expect(await screen.findByText('无法加载这条复盘。未改用另一套阈值。')).toBeInTheDocument()
+    expect(printSpy).not.toHaveBeenCalled()
+
+    printSpy.mockRestore()
+    anchorClickSpy.mockRestore()
+    createObjectUrlSpy.mockRestore()
   })
 })

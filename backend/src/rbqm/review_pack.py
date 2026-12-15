@@ -7,6 +7,8 @@ candidate, and does not re-judge the metric.
 
 from __future__ import annotations
 
+from copy import deepcopy
+from datetime import datetime, timezone
 from typing import Any
 
 from src.rbqm.bound_threshold import UNTRACEABLE, resolve_bound_threshold
@@ -14,6 +16,23 @@ from src.rbqm.bound_threshold import UNTRACEABLE, resolve_bound_threshold
 UNCONFIRMED = "未确认"
 PENDING = "待确认"
 CONFIRMED = "已确认"
+SYNTHETIC_REVIEW_WATERMARK = (
+    "完全合成数据只读复盘包（SYN-*）· 仅供 RBQM 方法学演示与复盘归档，非临床或监管系统记录"
+)
+
+
+def is_synthetic_id(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("SYN-") and bool(value[4:].strip())
+
+
+def is_synthetic_record(record: dict[str, Any]) -> bool:
+    study_id = record.get("studyId")
+    site_id = record.get("siteId")
+    if not is_synthetic_id(study_id):
+        return False
+    if site_id is not None and not is_synthetic_id(site_id):
+        return False
+    return True
 
 
 def _count(value: object) -> int | None:
@@ -196,3 +215,52 @@ def build_review(
         "evidenceGaps": gaps,
     }
     return payload
+
+
+def summarize_review(review: dict[str, Any]) -> dict[str, Any]:
+    """Project one already-built review into a read-only filter summary row."""
+    fact = review["rcaEvidence"]["triggerFact"]
+    gaps = [dict(gap) for gap in review["rcaEvidence"]["evidenceGaps"]]
+    summary: dict[str, Any] = {
+        "subjectId": review["subjectId"],
+        "subjectKind": review["subjectKind"],
+        "studyId": review["studyId"],
+        "candidateId": review["candidateId"],
+        "siteId": fact["siteId"],
+        "metric": fact["metric"],
+        "level": fact["level"],
+        "exceedanceCount": review["exceedanceCount"],
+        "traceable": review["traceable"],
+        "candidateStatus": review["candidateStatus"],
+        "humanDecision": review["humanDecision"],
+        "generatedAt": review["generatedAt"],
+        "hasEvidenceGap": len(gaps) > 0,
+        "evidenceGapCount": len(gaps),
+        "evidenceGapCodes": [gap["code"] for gap in gaps],
+        "evidenceGaps": gaps,
+        "isSynthetic": True,
+        "readOnly": True,
+        "autoInferenceDisabled": True,
+    }
+    if review["traceable"]:
+        for key in ("configVersion", "unit", "warningThreshold", "actionThreshold"):
+            summary[key] = review[key]
+        if "thresholdId" in review:
+            summary["thresholdId"] = review["thresholdId"]
+    else:
+        summary["label"] = review["label"]
+    return summary
+
+
+def build_review_export(review: dict[str, Any], *, exported_at: str | None = None) -> dict[str, Any]:
+    """Build a standalone read-only synthetic review export package from build_review."""
+    timestamp = exported_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "isSynthetic": True,
+        "dataSourceMode": "synthetic",
+        "syntheticWatermark": SYNTHETIC_REVIEW_WATERMARK,
+        "exportedAt": timestamp,
+        "readOnly": True,
+        "autoInferenceDisabled": True,
+        **deepcopy(review),
+    }

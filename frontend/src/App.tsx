@@ -36,6 +36,7 @@ const TAB_TITLES: Record<string, string> = {
   '/reports': '\u62a5\u544a\u4e2d\u5fc3',
   '/ctq-plan': '监测计划审阅',
   '/review': '监查复盘',
+  '/reviews': '监查复盘',
 }
 
 function NavItem({ to, icon: Icon, label }: { to: string; icon: React.ComponentType<{ size?: number }>; label: string }) {
@@ -125,6 +126,7 @@ function App() {
               <Route path="/reports" element={<ReportCenter />} />
               <Route path="/ctq-plan" element={<CtqPrelude />} />
               <Route path="/review" element={<ReviewPack />} />
+              <Route path="/reviews" element={<ReviewPack />} />
             </Routes>
           </div>
         </main>

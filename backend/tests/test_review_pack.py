@@ -1,6 +1,7 @@
 """Read-only review pack: copy the bound RBQM version, or stay untraceable."""
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.api.main import app
 from src.ctq.service import reset_store as reset_ctq
-from src.rbqm.review_pack import build_review
+from src.rbqm.review_pack import SYNTHETIC_REVIEW_WATERMARK, build_review
 from src.rbqm.service import get_store, reset_store as reset_rbqm
 from src.rbqm.synthetic import STUDY_ID
 
@@ -347,3 +348,272 @@ def test_non_synthetic_and_cross_subject_events_are_isolated_and_reads_do_not_mu
         assert [item["eventType"] for item in _review(CANDIDATE)["rcaEvidence"]["auditTrail"]] == ["CANDIDATE_RECORDED"]
     assert {key: store._state.get(key) for key in keys} == after_write
     assert before["risks"] == after_write["risks"]
+
+
+def test_filter_reviews_precisely_by_evidence_gap_study_and_site():
+    gap_resp = client.get(
+        "/api/rbqm/reviews",
+        params=[("studyId", "SYN-STUDY-001"), ("studyId", "SYN-FICTION-MIST-001"), ("hasEvidenceGap", "true")],
+    )
+    assert gap_resp.status_code == 200, gap_resp.text
+    gap_body = gap_resp.json()
+    assert gap_body["isSynthetic"] is True
+    gap_items = gap_body["data"]
+    gap_ids = [item["subjectId"] for item in gap_items]
+    assert "RSK-KRI-01" in gap_ids
+    assert "RSK-KRI-MISSING" in gap_ids
+    assert "RSK-KRI-HIST" not in gap_ids
+    assert "RSK-KRI-101" not in gap_ids
+    assert "RSK-KRI-WRONG-STUDY" not in gap_ids
+    kri_01 = next(item for item in gap_items if item["subjectId"] == "RSK-KRI-01")
+    assert kri_01["hasEvidenceGap"] is True
+    assert kri_01["evidenceGapCount"] == 3
+    assert set(kri_01["evidenceGapCodes"]) == {
+        "ROOT_CAUSE_MISSING",
+        "ACTION_SUMMARY_MISSING",
+        "EFFECTIVENESS_NOTE_MISSING",
+    }
+    assert (kri_01["traceable"], kri_01["configVersion"], kri_01["unit"], kri_01["warningThreshold"], kri_01["actionThreshold"]) == (
+        True,
+        "v-mist-1",
+        "百分比",
+        4.0,
+        9.0,
+    )
+
+    complete_resp = client.get(
+        "/api/rbqm/reviews",
+        params=[("studyId", "SYN-STUDY-001,SYN-FICTION-MIST-001"), ("hasEvidenceGap", "false")],
+    )
+    assert complete_resp.status_code == 200, complete_resp.text
+    complete_items = complete_resp.json()["data"]
+    assert [item["subjectId"] for item in complete_items] == ["RSK-KRI-HIST"]
+    assert complete_items[0]["hasEvidenceGap"] is False
+    assert complete_items[0]["evidenceGapCount"] == 0
+    assert complete_items[0]["evidenceGapCodes"] == []
+    assert complete_items[0]["isSynthetic"] is True
+    assert complete_items[0]["readOnly"] is True
+
+    combo_mist = client.get("/api/rbqm/reviews", params={"studyId": "SYN-FICTION-MIST-001", "siteId": "SYN-SITE-101"})
+    assert combo_mist.status_code == 200
+    assert [item["subjectId"] for item in combo_mist.json()["data"]] == ["RSK-KRI-01"]
+
+    combo_empty = client.get("/api/rbqm/reviews", params={"studyId": "SYN-STUDY-001", "siteId": "SYN-SITE-101"})
+    assert combo_empty.status_code == 200
+    assert combo_empty.json()["data"] == []
+
+
+def test_export_complete_historical_review_pack_retains_bound_v1_and_four_rca_columns():
+    _approve_other_store(12)
+    saved = client.post("/api/rbqm/thresholds", json={
+        "operator": "合成质量员甲",
+        "rules": [{
+            "scope": "site_kri",
+            "ctqId": "CTQ-ICF",
+            "metric": "informed_consent_sd",
+            "dimension": "INFORMED CONSENT",
+            "unit": "SD",
+            "warningThreshold": 1.25,
+            "actionThreshold": 4.5,
+            "weight": 0.25,
+            "rationale": "较新版本，导出仍须绑定历史 v1。",
+        }],
+    })
+    assert saved.status_code == 200
+
+    response = client.get("/api/rbqm/reviews/RSK-KRI-HIST/export")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers["content-disposition"] == 'attachment; filename="rbqm-review-RSK-KRI-HIST.json"'
+    exported = response.json()
+    assert exported["isSynthetic"] is True
+    assert exported["readOnly"] is True
+    assert exported["autoInferenceDisabled"] is True
+    assert exported["syntheticWatermark"] == SYNTHETIC_REVIEW_WATERMARK
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", exported["exportedAt"])
+    assert (exported["subjectId"], exported["subjectKind"], exported["studyId"]) == ("RSK-KRI-HIST", "risk", STUDY_ID)
+    assert (exported["traceable"], exported["configVersion"], exported["unit"], exported["warningThreshold"], exported["actionThreshold"]) == (
+        True,
+        "v1",
+        "SD",
+        2.0,
+        3.0,
+    )
+    evidence = exported["rcaEvidence"]
+    assert evidence["autoInferenceDisabled"] is True
+    assert evidence["disclaimer"] == "不含自动根因推断，规则触发不等同于已证实根因"
+    assert [item["id"] for item in evidence["auditTrail"]] == ["AUD-0004"]
+    for key, original in (
+        ("rootCause", "合成根因：旧版知情同意书仍在使用。"),
+        ("actionSummary", "合成中心更换现行版本并复训。"),
+        ("effectivenessNote", "合成复核：随后两次访视未再使用旧版。"),
+    ):
+        assert evidence["humanAssessment"][key] == {
+            "entered": True,
+            "value": original,
+            "displayText": f"人工录入研判：{original}",
+        }
+    assert evidence["evidenceGaps"] == []
+    without_stamp = {k: v for k, v in exported.items() if k != "exportedAt"}
+    raw_text = json.dumps(without_stamp, ensure_ascii=False)
+    assert "未记录" not in raw_text
+    assert "1.25" not in raw_text
+    assert "4.5" not in raw_text
+
+
+def test_pending_candidate_filter_and_export_keep_two_observations_without_confirming_or_adding_qtl():
+    before_qtl = _qtl_ids()
+    opened = client.post("/api/rbqm/site-exceedances", json={
+        "operator": "中央监查员-合成",
+        "observations": [
+            {"studyId": STUDY_ID, "siteId": "SYN-SITE-101", "metric": "informed_consent_sd", "value": 3.5, "observedAt": "2026-11-02"},
+            {"studyId": STUDY_ID, "siteId": "SYN-SITE-101", "metric": "informed_consent_sd", "value": 3.8, "observedAt": "2026-11-09"},
+        ],
+    })
+    assert opened.status_code == 200
+
+    filtered = client.get(
+        "/api/rbqm/reviews",
+        params={"studyId": STUDY_ID, "siteId": "SYN-SITE-101", "hasEvidenceGap": "true"},
+    )
+    assert filtered.status_code == 200
+    rows = filtered.json()["data"]
+    assert [row["subjectId"] for row in rows] == [CANDIDATE]
+    assert rows[0]["subjectKind"] == "candidate"
+    assert rows[0]["exceedanceCount"] == 2
+    assert rows[0]["candidateStatus"] == "待确认"
+    assert rows[0]["humanDecision"] == "未确认"
+    assert (rows[0]["traceable"], rows[0]["configVersion"], rows[0]["warningThreshold"], rows[0]["actionThreshold"], rows[0]["unit"]) == (
+        True,
+        "v1",
+        2.0,
+        3.0,
+        "SD",
+    )
+    row_text = json.dumps(rows[0], ensure_ascii=False)
+    assert "已确认" not in row_text
+    assert "已升级" not in row_text
+    assert "未记录" not in row_text
+
+    exported_resp = client.get(f"/api/rbqm/reviews/{CANDIDATE}/export")
+    assert exported_resp.status_code == 200
+    assert exported_resp.headers["content-disposition"] == f'attachment; filename="rbqm-review-{CANDIDATE}.json"'
+    exported = exported_resp.json()
+    assert exported["isSynthetic"] is True
+    assert exported["syntheticWatermark"] == SYNTHETIC_REVIEW_WATERMARK
+    assert exported["exceedanceCount"] == 2
+    assert exported["candidateStatus"] == "待确认"
+    assert exported["humanDecision"] == "未确认"
+    assert (exported["configVersion"], exported["warningThreshold"], exported["actionThreshold"], exported["unit"]) == ("v1", 2.0, 3.0, "SD")
+    assert exported["rcaEvidence"]["triggerFact"]["observations"] == [
+        {"value": 3.5, "observedAt": "2026-11-02"},
+        {"value": 3.8, "observedAt": "2026-11-09"},
+    ]
+    export_text = json.dumps(exported, ensure_ascii=False)
+    assert "已确认" not in export_text
+    assert "已升级" not in export_text
+    assert "未记录" not in export_text
+    assert _qtl_ids() == before_qtl
+
+
+def test_untraceable_filter_and_export_do_not_borrow_limits_and_unopenable_risk_returns_422():
+    _approve_other_store(12)
+    listed = client.get("/api/rbqm/reviews").json()["data"]
+    listed_ids = {item["subjectId"] for item in listed}
+    assert "RSK-KRI-101" not in listed_ids
+    assert {"RSK-KRI-MISSING", "RSK-KRI-WRONG-STUDY"} <= listed_ids
+
+    for subject_id in ("RSK-KRI-MISSING", "RSK-KRI-WRONG-STUDY"):
+        summary = next(item for item in listed if item["subjectId"] == subject_id)
+        assert summary["traceable"] is False
+        assert summary["label"] == "无法溯源"
+        for forbidden_key in ("configVersion", "unit", "warningThreshold", "actionThreshold", "thresholdId"):
+            assert forbidden_key not in summary
+        summary_text = json.dumps(summary, ensure_ascii=False)
+        for token in ("1.5", "8.0", "9.0", "2.0", "3.0", "百分比", "SD", "v0", "v1", "未记录"):
+            assert token not in summary_text
+
+        exp_resp = client.get(f"/api/rbqm/reviews/{subject_id}/export")
+        assert exp_resp.status_code == 200
+        exported = exp_resp.json()
+        assert exported["traceable"] is False
+        assert exported["label"] == "无法溯源"
+        for forbidden_key in ("configVersion", "unit", "warningThreshold", "actionThreshold", "thresholdId"):
+            assert forbidden_key not in exported
+            assert exported["rcaEvidence"]["triggerFact"][forbidden_key] is None
+        without_stamp = {k: v for k, v in exported.items() if k != "exportedAt"}
+        exp_text = json.dumps(without_stamp, ensure_ascii=False)
+        for token in ("1.5", "8.0", "9.0", "2.0", "3.0", "百分比", "SD", "v0", "v1", "未记录"):
+            assert token not in exp_text
+
+    refused = client.get("/api/rbqm/reviews/RSK-KRI-101/export")
+    assert refused.status_code == 422
+    refused_body = refused.json()
+    assert refused_body["code"] == "REVIEW_NOT_OPENABLE"
+    assert "未记录" not in json.dumps(refused_body, ensure_ascii=False)
+    assert "warningThreshold" not in refused_body
+    assert "actionThreshold" not in refused_body
+
+    missing = client.get("/api/rbqm/reviews/RSK-DOES-NOT-EXIST/export")
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "REVIEW_NOT_FOUND"
+
+
+def test_non_synthetic_requests_fail_closed_and_filter_export_have_zero_state_mutation():
+    _approve_other_store(12)
+    store = get_store()
+    store._state["risks"].append({
+        "id": "RSK-REAL-01",
+        "studyId": "REAL-STUDY-01",
+        "siteId": "REAL-SITE-01",
+        "scope": "site_kri",
+        "metric": "informed_consent_sd",
+        "metricValue": 3.5,
+        "unit": "SD",
+        "configVersion": "v1",
+        "exceedanceCount": 1,
+        "generatedAt": "2026-11-19T00:00:00Z",
+        "rootCause": "真实试验记录不应被导出",
+    })
+
+    keys = ("risks", "studyCandidates", "actions", "tasks", "events", "versions", "rules")
+    before_state = {key: deepcopy(store._state[key]) for key in keys}
+    before_tick = store._tick
+    before_qtl = _qtl_ids()
+    before_ctq = deepcopy(client.get("/api/ctq/active").json())
+
+    for bad_params in (
+        [("studyId", "REAL-STUDY-01")],
+        [("studyId", "SYN-STUDY-001,REAL-STUDY-01")],
+        [("studyId", "OTHER-STUDY")],
+        [("studyId", "SYN-")],
+        [("studyId", "")],
+    ):
+        bad_filter = client.get("/api/rbqm/reviews", params=bad_params)
+        assert bad_filter.status_code == 422
+        assert bad_filter.json()["code"] == "NON_SYNTHETIC_STUDY"
+        assert "REAL-SITE-01" not in bad_filter.text
+        assert "真实试验记录" not in bad_filter.text
+
+    all_syn = client.get("/api/rbqm/reviews")
+    assert all_syn.status_code == 200
+    assert all(item["studyId"].startswith("SYN-") for item in all_syn.json()["data"])
+    assert "RSK-REAL-01" not in {item["subjectId"] for item in all_syn.json()["data"]}
+
+    bad_export = client.get("/api/rbqm/reviews/RSK-REAL-01/export")
+    assert bad_export.status_code == 422
+    assert bad_export.json()["code"] == "NON_SYNTHETIC_STUDY"
+    assert "真实试验记录" not in bad_export.text
+
+    ok_export = client.get("/api/rbqm/reviews/RSK-KRI-01/export")
+    assert ok_export.status_code == 200
+    assert "markdown" not in ok_export.headers.get("content-type", "").lower()
+
+    openapi = app.openapi()
+    export_params = openapi["paths"]["/api/rbqm/reviews/{subject_id}/export"]["get"].get("parameters", [])
+    assert all(param.get("name") != "format" for param in export_params)
+
+    assert {key: store._state[key] for key in keys} == before_state
+    assert store._tick == before_tick
+    assert _qtl_ids() == before_qtl
+    assert client.get("/api/ctq/active").json() == before_ctq

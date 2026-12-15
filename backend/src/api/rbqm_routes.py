@@ -1,4 +1,7 @@
-from fastapi import APIRouter
+import re
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -139,6 +142,40 @@ def save_thresholds(body: ThresholdVersionIn):
 @router.get("/api/rbqm/sites/comparison")
 def comparison():
     return envelope(get_store().comparison())
+
+
+@router.get("/api/rbqm/reviews")
+def list_reviews(
+    studyId: Annotated[list[str] | None, Query()] = None,
+    siteId: Annotated[list[str] | None, Query()] = None,
+    hasEvidenceGap: bool | None = None,
+):
+    try:
+        return envelope(
+            get_store().list_reviews(
+                study_ids=studyId,
+                site_ids=siteId,
+                has_evidence_gap=hasEvidenceGap,
+            )
+        )
+    except RbqmError as error:
+        return _fail(error)
+
+
+@router.get("/api/rbqm/reviews/{subject_id}/export")
+def export_review_pack(subject_id: str):
+    try:
+        exported = get_store().export_review_pack(subject_id)
+    except RbqmError as error:
+        return _fail(error)
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(exported["subjectId"]))
+    return JSONResponse(
+        status_code=200,
+        content=exported,
+        headers={
+            "Content-Disposition": f'attachment; filename="rbqm-review-{safe_name}.json"',
+        },
+    )
 
 
 @router.get("/api/rbqm/reviews/{subject_id}")

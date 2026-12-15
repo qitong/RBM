@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { FileText, Download, Plus, AlertTriangle, Clock, CheckCircle2, Loader2, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { FileText, Download, Plus, AlertTriangle, Clock, CheckCircle2, Loader2, X, FileSearch } from 'lucide-react'
 import { useReportList } from '../api/hooks'
 import type { Report, ReportType } from '../api/hooks'
 
@@ -324,6 +325,22 @@ export default function ReportCenter() {
       </div>
 
       <KpiBanner reports={allReports} />
+
+      <div
+        className="card mb-6 flex flex-wrap items-center justify-between gap-4"
+        style={{ padding: '16px 20px' }}
+        data-review-entry="true"
+      >
+        <div className="flex items-center gap-3">
+          <span style={{ color: 'var(--color-brand)' }}><FileSearch size={18} /></span>
+          <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+            <strong>单条合成复盘归档（SYN-* 只读）</strong>：按研究、中心与证据缺口筛选可复盘记录，支持结构化 JSON 导出与浏览器只读打印视图
+          </div>
+        </div>
+        <Link to="/review" className="btn-secondary" style={{ fontSize: '13px', padding: '6px 16px', textDecoration: 'none' }}>
+          前往监查复盘
+        </Link>
+      </div>
 
       <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
         {allReports.map(report => (
