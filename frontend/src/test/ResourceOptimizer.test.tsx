@@ -1,0 +1,209 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import ResourceOptimizer from '../components/ResourceOptimizer'
+import {
+  OPTIMIZER_BANNER_DISCLAIMER,
+  evaluateResourceOptimizerStatic,
+} from '../rbqm/resourceOptimizerStatic'
+
+function envelopeResponse(studyId: string | null, maxSignals: string | null) {
+  try {
+    const data = evaluateResourceOptimizerStatic(studyId, maxSignals)
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+        disclaimer: '合成研究验证数据，非真实临床试验监查证据',
+        configVersion: 'v1',
+        inputBatchHash: 'syn-seed-42',
+        fallbackActive: false,
+        data,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  } catch (err) {
+    const bodyText = err instanceof Error && 'body' in err ? String((err as { body: string }).body) : '{"ok":false}'
+    return new Response(bodyText, {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+}
+
+function renderOptimizer() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <ResourceOptimizer />
+    </QueryClientProvider>,
+  )
+}
+
+describe('ResourceOptimizer executive demo view', () => {
+  beforeEach(() => {
+    delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        return envelopeResponse(
+          parsed.searchParams.get('studyId'),
+          parsed.searchParams.has('maxSignals') ? parsed.searchParams.get('maxSignals') : null,
+        )
+      }),
+    )
+  })
+
+  afterEach(() => {
+    delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+    vi.unstubAllGlobals()
+  })
+
+  it('renders synthetic non-clinical banner, 4-column comparison, B_trap local search jump over greedy, and 6x4 matrix', async () => {
+    const { container } = renderOptimizer()
+
+    const banner = screen.getByTestId('optimizer-synthetic-banner')
+    expect(banner).toHaveTextContent(OPTIMIZER_BANNER_DISCLAIMER)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+    })
+
+    // Never uses man-hours wording anywhere
+    expect(container.textContent).toContain('最大可复核信号条数')
+    expect(container.textContent).not.toContain('监查人时')
+
+    const baselineCard = screen.getByTestId('method-card-baseline_medium')
+    const greedyCard = screen.getByTestId('method-card-greedy')
+    const localCard = screen.getByTestId('method-card-local_search')
+    const exactCard = screen.getByTestId('method-card-exact_benchmark')
+
+    expect(within(baselineCard).getByText('295')).toBeInTheDocument()
+    expect(within(greedyCard).getByText('304')).toBeInTheDocument()
+    expect(within(greedyCard).getByText('距精确基准差 20 分')).toBeInTheDocument()
+    expect(within(localCard).getByText('推荐权衡方案')).toBeInTheDocument()
+    expect(within(localCard).getByText('324')).toBeInTheDocument()
+    expect(within(localCard).getByText('+20 分')).toBeInTheDocument()
+    expect(within(exactCard).getByText('324')).toBeInTheDocument()
+    expect(within(exactCard).getByText(/小规模 6×3（3\^6 = 729 组）合成离散网格穷举仅作方法近似差距核验基准/)).toBeInTheDocument()
+
+    // Improvement path and uncovered risk list
+    const pathPanel = screen.getByRole('region', { name: '局部搜索改进路径与推荐理由' })
+    expect(pathPanel).toHaveTextContent('1 退 2 进邻域置换')
+    expect(pathPanel).toHaveTextContent('EDC 数据录入平均延迟')
+    expect(pathPanel).toHaveTextContent('知情同意书逾期重签率')
+    expect(pathPanel).toHaveTextContent('入排标准偏离研究级容忍限')
+
+    const matrix = screen.getByTestId('optimizer-indicator-matrix')
+    expect(within(matrix).getAllByText('保底硬约束：禁降宽档')).toHaveLength(3)
+    expect(within(matrix).getByText('严重不良事件迟报率')).toBeInTheDocument()
+    expect(within(matrix).getByText('访视超窗偏离离散度')).toBeInTheDocument()
+
+    const uncovered = screen.getByRole('region', { name: '未覆盖风险清单' })
+    expect(uncovered).toHaveTextContent('剩余未覆盖缺口：96 分')
+  })
+
+  it('recomputes when switching budgets via presets, slider, and integer input (including tight budget baseline over-limit)', async () => {
+    renderOptimizer()
+    await waitFor(() => expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument())
+
+    // Switch to tight budget preset (34 signals < 45 baseline signals)
+    fireEvent.click(screen.getByRole('button', { name: /紧预算基线超限/ }))
+    await waitFor(() => {
+      const baselineCard = screen.getByTestId('method-card-baseline_medium')
+      expect(within(baselineCard).getByText('超出当前预算（+11 条）')).toBeInTheDocument()
+    })
+    expect(within(screen.getByTestId('method-card-local_search')).getByText('271')).toBeInTheDocument()
+
+    // Adjust via integer input to ample budget (65 signals)
+    const input = screen.getByLabelText('最大可复核信号条数输入')
+    fireEvent.change(input, { target: { value: '65' } })
+    await waitFor(() => {
+      expect(within(screen.getByTestId('method-card-local_search')).getByText('388')).toBeInTheDocument()
+    })
+
+    // Adjust via range slider to 52 signals (another trap point where localSearch=341 > greedy=331)
+    const slider = screen.getByLabelText('最大可复核信号条数滑块')
+    fireEvent.change(slider, { target: { value: '52' } })
+    await waitFor(() => {
+      expect(within(screen.getByTestId('method-card-local_search')).getByText('341')).toBeInTheDocument()
+      expect(within(screen.getByTestId('method-card-greedy')).getByText('331')).toBeInTheDocument()
+    })
+  })
+
+  it('renders infeasible diagnostic panel below hard-floor minimum without fabricating any recommendation plans', async () => {
+    renderOptimizer()
+    await waitFor(() => expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: /不可行保底阻断/ }))
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-infeasible-panel')).toBeInTheDocument()
+    })
+
+    const diag = screen.getByTestId('optimizer-infeasible-panel')
+    expect(diag).toHaveTextContent('预算不可行：低于安全与知情同意保底硬约束')
+    expect(diag).toHaveTextContent('BUDGET_BELOW_HARD_CONSTRAINTS')
+    expect(diag).toHaveTextContent('18 条')
+    expect(diag).toHaveTextContent('26 条')
+    expect(diag).toHaveTextContent('缺口 8 条')
+    expect(within(diag).getAllByText(/保底硬约束：禁降宽档/)).toHaveLength(3)
+
+    // No solution columns or matrix rendered
+    expect(screen.queryByTestId('optimizer-four-columns')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('optimizer-indicator-matrix')).not.toBeInTheDocument()
+    expect(screen.queryByText('推荐权衡方案')).not.toBeInTheDocument()
+  })
+
+  it('fails closed in default mode when backend fails (network down, HTTP 500, or HTTP 422) without silent static fallback', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('backend unreachable')))
+    renderOptimizer()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-error-alert')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('optimizer-error-alert')).toHaveTextContent('未静默回退至本地静态数据')
+    expect(screen.queryByTestId('optimizer-four-columns')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('optimizer-offline-fallback-badge')).not.toBeInTheDocument()
+  })
+
+  it('fails closed on HTTP 500 in default mode without silent static fallback', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('Internal Server Error', { status: 500 })),
+    )
+    renderOptimizer()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-error-alert')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('optimizer-error-alert')).toHaveTextContent('HTTP_500')
+    expect(screen.queryByTestId('optimizer-four-columns')).not.toBeInTheDocument()
+  })
+
+  it('activates explicit read-only static benchmark mode only when VITE_RBQM_STATIC_FALLBACK=1', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('github pages static environment')))
+
+    renderOptimizer()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-offline-fallback-badge')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+    expect(within(screen.getByTestId('method-card-local_search')).getByText('324')).toBeInTheDocument()
+
+    // Interactive recalculation still works offline and enforces 422 on invalid input
+    fireEvent.click(screen.getByRole('button', { name: /不可行保底阻断/ }))
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-infeasible-panel')).toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByLabelText('最大可复核信号条数输入'), { target: { value: '-5' } })
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-error-alert')).toHaveTextContent('INVALID_SIGNAL_BUDGET')
+    })
+  })
+})

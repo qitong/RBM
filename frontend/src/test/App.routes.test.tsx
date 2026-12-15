@@ -66,4 +66,10 @@ describe('App routes', () => {
     renderAt('/reviews')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('监查复盘')
   })
+
+  it('renders the resource optimizer demo at /resource-optimizer', () => {
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
+    renderAt('/resource-optimizer')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('资源约束阈值寻优')
+  })
 })

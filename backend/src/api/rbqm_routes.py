@@ -1,10 +1,11 @@
 import re
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from src.rbqm.resource_optimizer import evaluate_resource_optimizer
 from src.rbqm.service import RbqmError, envelope, get_store
 from src.rbqm.synthetic import DISCLAIMER
 
@@ -210,3 +211,21 @@ def confirm_study_candidate(candidate_id: str, body: ConfirmCandidateIn):
     except RbqmError as error:
         return _fail(error)
     return envelope(confirmed)
+
+
+@router.get("/api/rbqm/resource-optimizer")
+def resource_optimizer(
+    request: Request,
+    studyId: str = "SYN-STUDY-OPT-001",
+    maxSignals: str | None = None,
+):
+    raw_studies = request.query_params.getlist("studyId")
+    raw_signals = request.query_params.getlist("maxSignals")
+    try:
+        evaluated = evaluate_resource_optimizer(
+            study_id=raw_studies if raw_studies else studyId,
+            max_signals=raw_signals if raw_signals else maxSignals,
+        )
+    except RbqmError as error:
+        return _fail(error)
+    return envelope(evaluated)

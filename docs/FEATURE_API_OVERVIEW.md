@@ -24,7 +24,7 @@ CtQ 计划文件和 RBQM 阈值版本是两套存储，本概览不把它们当�
 
 ## 入口与运行状态
 
-页面入口：`/dashboard`、`/alerts`、`/thresholds`、`/sites/:siteId`、`/benchmark`、`/correlation`、`/investigators`、`/forecast/:siteId`、`/capa`、`/tasks`、`/subjects`、`/data-quality`、`/risk-forecast`、`/audit`、`/reports`、`/ctq-plan`。
+页面入口：`/dashboard`、`/alerts`、`/thresholds`、`/resource-optimizer`、`/sites/:siteId`、`/benchmark`、`/correlation`、`/investigators`、`/forecast/:siteId`、`/capa`、`/tasks`、`/subjects`、`/data-quality`、`/risk-forecast`、`/audit`、`/reports`、`/ctq-plan`、`/review`。
 
 本机另行启动 FastAPI 后，才有模拟读取接口，例如 `/api/health`、`/api/sites`、`/api/benchmark`、`/api/correlation`、`/api/investigators`、`/api/capa`。GitHub Pages 只托管构建后的前端。Agent 不能凭 Pages 链接调用这些 HTTP 接口。
 
@@ -67,6 +67,10 @@ CI：`pull_request` 和 push `main` 都跑后端 pytest，以及前端的安装�
 ### 按证据关闭一条合成风险
 
 用途：把一条合成风险从发现走到关闭。调用入口：本机 `POST /api/rbqm/risks/{id}/transitions`。最小输入：目标状态、操作者，以及该步要求的根因、责任人或有效性复核。主要输出：新状态和审计记录。失败状态：缺证据时返回错误，状态保持不变。权限或前提：无鉴权，数据必须是合成的。证据：已合并的 PR #6，`docs/RBQM_STUDY_AND_SITE_STRATEGIES.md`。
+
+### 资源约束下的只读合成阈值寻优演示
+
+用途：在合成规划基准 `SYN-STUDY-OPT-001`（`seed=42`）上，按「最大可复核信号条数」预算评估 6 项合成指标的离散阈值档位组合，同屏对照固定全中档基线、贪婪基线、确定性局部搜索与 6×3（`3^6 = 729` 组）小规模精确穷举基准，并保留安全/知情同意/研究级 QTL 底线指标禁降宽档硬约束。调用入口：`/resource-optimizer`，以及本机 FastAPI 的 `GET /api/rbqm/resource-optimizer`。最小输入：`studyId=SYN-STUDY-OPT-001` 与正整数 `maxSignals`。主要输出：可行性诊断、各方案占用信号条数、加权风险覆盖得分、局部搜索改进路径与未覆盖风险清单。失败状态：非 `SYN-*` 或未注册基准、非正整数或超限预算返回 HTTP 422；低于保底预算返回 `feasible=false` 且不伪造推荐组合；默认后端不可用时失败关闭，仅在显式开启 `VITE_RBQM_STATIC_FALLBACK=1` 时走前端同口径只读静态合成评估。权限或前提：无鉴权，纯只读商务规划演示，不声称临床或监管最优，不写回也不合并 CtQ 计划存储与 RBQM 阈值版本存储。证据：`backend/src/rbqm/resource_optimizer.py`。
 
 ## 主要分支
 
