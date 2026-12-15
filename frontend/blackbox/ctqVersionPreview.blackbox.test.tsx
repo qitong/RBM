@@ -1,0 +1,721 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createServer } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
+import { useState, type ReactNode } from 'react'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ThresholdProvider, useThresholds } from '../src/context/ThresholdContext'
+import CtqPrelude from '../src/components/CtqPrelude'
+import {
+  BLOCKING_PREVIEW_LABEL,
+  SYNTHETIC_PREVIEW_BANNER,
+  SYNTHETIC_SD_PROTOCOL,
+  verifyPreviewPayload,
+  type CtqVersionPreviewResult,
+} from '../src/ctq/versionPreview'
+
+const REPO = path.resolve(import.meta.dirname, '../..')
+const BACKEND = path.join(REPO, 'backend')
+const MIST_PROTOCOL = readFileSync(
+  path.join(BACKEND, 'tests/fixtures/synthetic_mist_protocol.txt'),
+  'utf8',
+)
+const nativeFetch = globalThis.fetch.bind(globalThis)
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      server.close(() => resolve(port))
+    })
+    server.on('error', reject)
+  })
+}
+
+async function startApi(): Promise<{ port: number; proc: ChildProcess; storeFile: string }> {
+  const port = await freePort()
+  const storeFile = path.join(mkdtempSync(path.join(tmpdir(), 'rbm-ctq-preview-bb-')), 'plan.json')
+  const venvPython = path.join(BACKEND, '.venv', 'bin', 'python')
+  const python = existsSync(venvPython) ? venvPython : 'python3'
+  const proc = spawn(
+    python,
+    ['-m', 'uvicorn', 'src.api.main:app', '--host', '127.0.0.1', '--port', String(port)],
+    { cwd: BACKEND, env: { ...process.env, RBM_CTQ_STORE: storeFile }, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  let log = ''
+  proc.stdout?.on('data', (chunk) => { log += chunk.toString() })
+  proc.stderr?.on('data', (chunk) => { log += chunk.toString() })
+  const started = Date.now()
+  while (Date.now() - started < 15000) {
+    if (proc.exitCode !== null) throw new Error(`API exited ${proc.exitCode}: ${log}`)
+    try {
+      const res = await nativeFetch(`http://127.0.0.1:${port}/api/health`)
+      if (res.ok) return { port, proc, storeFile }
+    } catch {
+      await delay(100)
+    }
+  }
+  proc.kill()
+  throw new Error(`API did not start: ${log}`)
+}
+
+function stopApi(proc: ChildProcess) {
+  proc.kill()
+}
+
+async function sendRaw(port: number, method: string, pathname: string, body?: unknown) {
+  const res = await nativeFetch(`http://127.0.0.1:${port}${pathname}`, {
+    method,
+    headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  const json = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+  return { status: res.status, json }
+}
+
+function ThresholdStateSnapshot() {
+  const { categories, checkApprovedMetric } = useThresholds()
+  const snapshot = categories
+    .map((c) => `${c.id}:${c.warningThreshold}:${c.actionThreshold}:${Boolean(c.presetFromPlan)}`)
+    .join('|')
+  return (
+    <div
+      data-testid="threshold-context-snapshot"
+      data-categories={snapshot}
+      data-percent-gate={String(checkApprovedMetric(9, 'KRI-01'))}
+    />
+  )
+}
+
+function Harness({ children }: { children: ReactNode }) {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+  return (
+    <QueryClientProvider client={client}>
+      <ThresholdProvider>
+        <MemoryRouter initialEntries={['/ctq-plan']}>
+          {children}
+          <ThresholdStateSnapshot />
+        </MemoryRouter>
+      </ThresholdProvider>
+    </QueryClientProvider>
+  )
+}
+
+describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)', () => {
+  let port = 0
+  let proc: ChildProcess | null = null
+  let storeFile = ''
+
+  beforeAll(() => {
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = raw.startsWith('http') ? raw : `http://127.0.0.1:${port}${raw}`
+      return nativeFetch(url, init)
+    })
+  })
+
+  afterEach(() => {
+    localStorage.clear()
+    cleanup()
+  })
+
+  afterAll(() => {
+    if (proc) stopApi(proc)
+    vi.unstubAllGlobals()
+  })
+
+  async function boot() {
+    if (proc) stopApi(proc)
+    const started = await startApi()
+    port = started.port
+    proc = started.proc
+    storeFile = started.storeFile
+  }
+
+  it('Positive 1: previews SYN-FICTION-MIST-001 v-mist-1 (4%/9%) -> v-mist-2 (1%/2%) across 1.5%, 4.0%, 9.0% with % unit preserved', async () => {
+    await boot()
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1% \/ 行动 2%/),
+      ).toBeInTheDocument(),
+    )
+
+    const site1 = document.querySelector('[data-preview-site="SYN-SITE-01"]') as HTMLElement
+    const site2 = document.querySelector('[data-preview-site="SYN-SITE-02"]') as HTMLElement
+    const site3 = document.querySelector('[data-preview-site="SYN-SITE-03"]') as HTMLElement
+    expect(within(site1).getByText('1.5%')).toBeInTheDocument()
+    expect(within(site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
+    expect(within(site2).getByText('4.0%')).toBeInTheDocument()
+    expect(within(site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
+    expect(within(site3).getByText('9.0%')).toBeInTheDocument()
+    expect(within(site3).getByText('行动 -> 行动（不变）')).toBeInTheDocument()
+  }, 25000)
+
+  it('Positive 2: previews live /ctq-plan SD draft before approval and historical SD version before rollback without adding 2nd-3rd % rules', async () => {
+    await boot()
+
+    // Confirm built-in scenarios contain zero unauthorized 2nd/3rd percentage rules
+    const scenariosRes = await sendRaw(port, 'GET', '/api/ctq/version-preview/scenarios')
+    expect(scenariosRes.status).toBe(200)
+    expect((scenariosRes.json.scenarios as Array<{ scenarioId: string }>).map((s) => s.scenarioId)).toEqual([
+      'mist-v1-to-v2',
+      'sd-v1-to-v2',
+    ])
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
+
+    // Step 1: Extract & approve MP-0001 for SYN-FICTION-SD-001 (2 SD / 3 SD)
+    fireEvent.click(screen.getByRole('button', { name: '填入合成 SD 样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-02')).toBeInTheDocument())
+    fireEvent.click(screen.getByLabelText('接受 KRI-02'))
+    fireEvent.change(screen.getByLabelText('操作者'), { target: { value: '质量负责人-合成甲' } })
+    fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
+    await waitFor(() => expect(screen.getByText('已写入版本 MP-0001')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: '提取候选' })).not.toBeDisabled())
+
+    // Step 2: Extract second SD draft DR-0002, tighten to 1.5 SD / 2.5 SD, and preview BEFORE approving
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-02')).toBeInTheDocument())
+    fireEvent.click(screen.getByLabelText('接受 KRI-02'))
+    fireEvent.change(screen.getByLabelText('KRI-02 预警阈值'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText('KRI-02 行动阈值'), { target: { value: '2.5' } })
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/基线 v-mist-1 → 目标 v-mist-2/)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 2 SD \/ 行动 3 SD → 目标界限：预警 1\.5 SD \/ 行动 2\.5 SD/),
+      ).toBeInTheDocument(),
+    )
+    const sdSite1 = document.querySelector('[data-preview-site="SYN-SITE-SD-01"]') as HTMLElement
+    const sdSite2 = document.querySelector('[data-preview-site="SYN-SITE-SD-02"]') as HTMLElement
+    const sdSite3 = document.querySelector('[data-preview-site="SYN-SITE-SD-03"]') as HTMLElement
+    expect(within(sdSite1).getByText('1.6 SD')).toBeInTheDocument()
+    expect(within(sdSite1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
+    expect(within(sdSite2).getByText('-2.5 SD')).toBeInTheDocument()
+    expect(within(sdSite2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
+    expect(within(sdSite3).getByText('3.0 SD')).toBeInTheDocument()
+    expect(within(sdSite3).getByText('行动 -> 行动（不变）')).toBeInTheDocument()
+
+    // Verify active plan is still MP-0001 (pre-approve preview did not auto-approve)
+    const activeMid = await sendRaw(port, 'GET', '/api/ctq/active')
+    expect((activeMid.json.active as { versionId: string }).versionId).toBe('MP-0001')
+
+    // Step 3: Actually approve MP-0002, then preview rollback MP-0002 -> MP-0001 BEFORE rolling back
+    fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
+    await waitFor(() => expect(screen.getByText('已写入版本 MP-0002')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0002/)).toBeInTheDocument())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '回滚前预演（当前生效 vs 历史版本）' })).not.toBeDisabled(),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '回滚前预演（当前生效 vs 历史版本）' }))
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 1\.5 SD \/ 行动 2\.5 SD → 目标界限：预警 2 SD \/ 行动 3 SD/),
+      ).toBeInTheDocument(),
+    )
+    const rbSite1 = document.querySelector('[data-preview-site="SYN-SITE-SD-01"]') as HTMLElement
+    const rbSite2 = document.querySelector('[data-preview-site="SYN-SITE-SD-02"]') as HTMLElement
+    expect(within(rbSite1).getByText('预警 -> 正常（放宽降级）')).toBeInTheDocument()
+    expect(within(rbSite2).getByText('行动 -> 预警（放宽降级）')).toBeInTheDocument()
+
+    // Active plan remains MP-0002 (pre-rollback preview did not auto-rollback)
+    const activeEnd = await sendRaw(port, 'GET', '/api/ctq/active')
+    expect((activeEnd.json.active as { versionId: string }).versionId).toBe('MP-0002')
+  }, 30000)
+
+  it('Negative 1 & Negative 2: fails closed on unit/study mismatch in API and UI, and causes zero changes to CtQ store, RBQM, and ThresholdContext', async () => {
+    await boot()
+
+    // Approve an initial SYN-FICTION-MIST-001 plan with 2% / 3% (which matches default SD 2/3 so checkApprovedMetric stays fail-closed null)
+    const extracted = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: MIST_PROTOCOL })
+    const draftId = String(extracted.json.draftId)
+    await sendRaw(port, 'POST', `/api/ctq/drafts/${draftId}/approve`, {
+      operator: '审阅员-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          warningThreshold: 2,
+          actionThreshold: 3,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+
+    // Capture deep snapshots before opening/interacting with preview
+    const activeBefore = await sendRaw(port, 'GET', '/api/ctq/active')
+    const versionsBefore = await sendRaw(port, 'GET', '/api/ctq/versions')
+    const rbqmThresholdsBefore = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
+    const rbqmRisksBefore = await sendRaw(port, 'GET', '/api/rbqm/risks')
+    const diskBytesBefore = readFileSync(storeFile, 'utf8')
+
+    const pureMistBase = {
+      versionId: 'v-mist-1',
+      studyId: 'SYN-FICTION-MIST-001',
+      rules: [{ candidateId: 'KRI-01', metric: 'overdue_consent_rate', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 4, actionThreshold: 9, unit: '%' }],
+    }
+
+    // Direct API fail-closed checks: missing unit, SD mixed into KRI-01, study mismatch, non-SYN-* study, and cross-mode mixed payload
+    for (const badBody of [
+      {
+        mode: 'inline',
+        baseVersion: pureMistBase,
+        targetVersion: {
+          versionId: 'v-missing-unit',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-01', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 1, actionThreshold: 2, unit: '' }],
+        },
+      },
+      {
+        mode: 'inline',
+        baseVersion: pureMistBase,
+        targetVersion: {
+          versionId: 'v-sd-mixed',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-01', metric: 'overdue_consent_rate', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }],
+        },
+      },
+      {
+        mode: 'inline',
+        baseVersion: pureMistBase,
+        targetVersion: {
+          versionId: 'v-sd-2',
+          studyId: 'SYN-FICTION-SD-001',
+          rules: [{ candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 1.5, actionThreshold: 2.5, unit: 'SD' }],
+        },
+      },
+      {
+        mode: 'inline',
+        baseVersion: {
+          versionId: 'v-real-1',
+          studyId: 'CLINICAL-REAL-001',
+          rules: [{ candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }],
+        },
+        targetVersion: {
+          versionId: 'v-real-2',
+          studyId: 'CLINICAL-REAL-001',
+          rules: [{ candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 1, actionThreshold: 2, unit: 'SD' }],
+        },
+      },
+      {
+        baseVersionId: 'v-mist-1',
+        targetVersion: pureMistBase,
+      },
+    ]) {
+      const failed = await sendRaw(port, 'POST', '/api/ctq/version-preview', badBody)
+      expect(failed.status).toBe(422)
+      expect(failed.json.blockingLabel).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(failed.json.message)).toContain(BLOCKING_PREVIEW_LABEL)
+    }
+
+    // UI fail-closed check on /ctq-plan: active is SYN-FICTION-MIST-001 (%), extract SYN-FICTION-SD-001 (SD) draft and click pre-approve preview
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    const ctxBefore = screen.getByTestId('threshold-context-snapshot')
+    const categoriesBefore = ctxBefore.getAttribute('data-categories')
+    expect(ctxBefore.getAttribute('data-percent-gate')).toBe('null')
+
+    fireEvent.change(screen.getByLabelText('合成方案文本'), { target: { value: SYNTHETIC_SD_PROTOCOL } })
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-02')).toBeInTheDocument())
+    fireEvent.click(screen.getByLabelText('接受 KRI-02'))
+
+    // Before closing, compare active SYN-FICTION-MIST-001 against draft SYN-FICTION-SD-001 -> study & unit mismatch fail-closed!
+    // Note: extract created an unapproved draft in store; let's verify preview itself never changes active pointer, presets, or RBQM,
+    // and let's also verify pure preview session without extract leaves disk store byte-for-byte identical.
+    const activeAfterExtract = await sendRaw(port, 'GET', '/api/ctq/active')
+    const versionsAfterExtract = await sendRaw(port, 'GET', '/api/ctq/versions')
+    const diskBytesAfterExtract = readFileSync(storeFile, 'utf8')
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/基线 v-mist-1 → 目标 v-mist-2/)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    const alertEl = await screen.findByRole('alert')
+    expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+    expect(alertEl).toHaveTextContent(BLOCKING_PREVIEW_LABEL)
+
+    // Switch back to built-in scenarios and exit preview
+    fireEvent.click(screen.getByRole('button', { name: '内置 SD 预演（v-sd-1 → v-sd-2）' }))
+    await waitFor(() => expect(screen.getByText(/基线 v-sd-1 → 目标 v-sd-2/)).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('close-version-preview'))
+
+    // Verify 100% zero mutation across open -> switch -> fail-closed -> close preview
+    const activeAfterPreview = await sendRaw(port, 'GET', '/api/ctq/active')
+    const versionsAfterPreview = await sendRaw(port, 'GET', '/api/ctq/versions')
+    const rbqmThresholdsAfter = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
+    const rbqmRisksAfter = await sendRaw(port, 'GET', '/api/rbqm/risks')
+    const diskBytesAfterPreview = readFileSync(storeFile, 'utf8')
+
+    expect(activeAfterPreview.json).toEqual(activeBefore.json)
+    expect(activeAfterPreview.json).toEqual(activeAfterExtract.json)
+    expect(versionsAfterPreview.json).toEqual(versionsAfterExtract.json)
+    expect((versionsAfterPreview.json.versions as unknown[])).toEqual(versionsBefore.json.versions)
+    expect(diskBytesAfterPreview).toBe(diskBytesAfterExtract)
+    expect(diskBytesBefore.length).toBeGreaterThan(0)
+    expect(rbqmThresholdsAfter.json).toEqual(rbqmThresholdsBefore.json)
+    expect(rbqmRisksAfter.json).toEqual(rbqmRisksBefore.json)
+
+    const ctxAfter = screen.getByTestId('threshold-context-snapshot')
+    expect(ctxAfter.getAttribute('data-categories')).toBe(categoriesBefore)
+    expect(ctxAfter.getAttribute('data-percent-gate')).toBe('null')
+  }, 30000)
+
+  it('Blocker 1 & 2 black-box: draft preview fails closed 422 when all draftDecisions are accept=false, after unchecking, or with forged client unit', async () => {
+    await boot()
+
+    const d1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: MIST_PROTOCOL })
+    await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d1.json.draftId)}/approve`, {
+      operator: '审阅员-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          warningThreshold: 4,
+          actionThreshold: 9,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+
+    // Forged unit over server SD draft must return 422
+    const sdMistProtocol = MIST_PROTOCOL.replace(
+      '建议预警 4｜建议行动 9｜百分比｜INFORMED CONSENT',
+      '建议预警 1｜建议行动 2｜SD｜INFORMED CONSENT',
+    )
+    const sdMistDraft = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: sdMistProtocol })
+    const forgedRes = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      baseVersionId: 'MP-0001',
+      targetDraftId: String(sdMistDraft.json.draftId),
+      draftDecisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          unit: '%',
+          warningThreshold: 1,
+          actionThreshold: 2,
+        },
+      ],
+    })
+    expect(forgedRes.status).toBe(422)
+    expect(String(forgedRes.json.message)).toContain(BLOCKING_PREVIEW_LABEL)
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    // Extract fresh MIST draft (default accept: false)
+    fireEvent.click(screen.getByRole('button', { name: '填入合成样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-01')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    // Unchecked by default -> 422 fail-closed blocked state, zero migration table
+    await waitFor(() => {
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+      expect(alertEl).toHaveAttribute('data-preview-code', 'NO_ACCEPTED_KRI')
+      expect(alertEl).toHaveTextContent(BLOCKING_PREVIEW_LABEL)
+    })
+    expect(document.querySelector('[data-preview-site="SYN-SITE-01"]')).toBeNull()
+
+    // Check KRI-01 and tighten to 1% / 2% -> 200 migration table
+    fireEvent.click(screen.getByLabelText('接受 KRI-01'))
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '2' } })
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1% \/ 行动 2%/),
+      ).toBeInTheDocument(),
+    )
+    expect(document.querySelector('[data-preview-site="SYN-SITE-01"]')).not.toBeNull()
+
+    // Uncheck KRI-01 -> immediately returns 422 fail-closed and clears migration table
+    fireEvent.click(screen.getByLabelText('接受 KRI-01'))
+    await waitFor(() => {
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+      expect(alertEl).toHaveAttribute('data-preview-code', 'NO_ACCEPTED_KRI')
+    })
+    expect(document.querySelector('[data-preview-site="SYN-SITE-01"]')).toBeNull()
+  }, 30000)
+
+  it('Blocker 3 black-box: MP-0001 -> MP-0002 -> MP-0003 rollback preview only offers MP-0002 and rejects MP-0003 -> MP-0001 with 422', async () => {
+    await boot()
+
+    for (const [warnVal, actVal] of [
+      [2.5, 3.5],
+      [2.0, 3.0],
+      [1.5, 2.5],
+    ]) {
+      const d = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: SYNTHETIC_SD_PROTOCOL })
+      const approved = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d.json.draftId)}/approve`, {
+        operator: '质量负责人-合成甲',
+        decisions: [
+          {
+            candidateId: 'KRI-02',
+            accept: true,
+            warningThreshold: warnVal,
+            actionThreshold: actVal,
+            monitoringMethod: 'CENTRAL_REVIEW',
+          },
+        ],
+      })
+      expect(approved.status).toBe(200)
+    }
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0003/)).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '回滚前预演（当前生效 vs 历史版本）' }))
+
+    const selectEl = (await screen.findByLabelText('回滚对比目标版本')) as HTMLSelectElement
+    const options = Array.from(selectEl.options).map((o) => o.value)
+    expect(options).toEqual(['MP-0002'])
+    expect(options).not.toContain('MP-0001')
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 1\.5 SD \/ 行动 2\.5 SD → 目标界限：预警 2 SD \/ 行动 3 SD/),
+      ).toBeInTheDocument(),
+    )
+
+    // Manual HTTP requests bypassing UI for MP-0003 -> MP-0001 across every mode MUST return 422
+    for (const bypassPayload of [
+      { mode: 'rollback', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: null, baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'inline', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'scenario', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'draft', baseVersionId: 'MP-0003', targetVersionId: 'MP-0001' },
+      { mode: 'scenario', scenarioId: 'sd-v1-to-v2', targetVersionId: 'MP-0001' },
+    ]) {
+      const rejected = await sendRaw(port, 'POST', '/api/ctq/version-preview', bypassPayload)
+      expect(rejected.status).toBe(422)
+      expect(rejected.json.blockingLabel).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(rejected.json.message)).toContain(BLOCKING_PREVIEW_LABEL)
+    }
+  }, 30000)
+
+  it('Round 2 Blocker 2 black-box: live draft preview and SD inline preview preserve exact high-precision decimals (0.1234567 / 2.3456789 / 1e-5 / 1e-7 / 1000000) end-to-end while blocking single-digit tamper', async () => {
+    await boot()
+
+    const d1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: MIST_PROTOCOL })
+    const approved = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d1.json.draftId)}/approve`, {
+      operator: '审阅员-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-01',
+          accept: true,
+          warningThreshold: 4,
+          actionThreshold: 9,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+    expect(approved.status).toBe(200)
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: '填入合成样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-01')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByLabelText('接受 KRI-01'))
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '0.1234567' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '2.3456789' } })
+
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.1234567% \/ 行动 2\.3456789%/),
+      ).toBeInTheDocument(),
+    )
+    expect(document.querySelector('[data-preview-status="ready"]')).not.toBeNull()
+    expect(document.querySelector('[data-preview-status="blocked"]')).toBeNull()
+
+    // Update inputs to tiny scientific notation 1e-7 and large integer 1000000, then 1e-5
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-7' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '1000000' } })
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1e-7% \/ 行动 1000000%/),
+      ).toBeInTheDocument(),
+    )
+
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-5' } })
+    await waitFor(() =>
+      expect(
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.00001% \/ 行动 1000000%/),
+      ).toBeInTheDocument(),
+    )
+
+    // Verify high-precision positive/negative SD observations and bounds from real FastAPI pass verifyPreviewPayload,
+    // while tampering any single digit or unit is strictly rejected
+    const sdRes = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      mode: 'inline',
+      baseVersion: {
+        versionId: 'v-sd-hi-1',
+        studyId: 'SYN-FICTION-SD-001',
+        rules: [
+          {
+            candidateId: 'KRI-02',
+            rbmCategoryId: 'SAFETY REPORTING',
+            warningThreshold: 1e-5,
+            actionThreshold: 1000000,
+            unit: 'SD',
+          },
+        ],
+      },
+      targetVersion: {
+        versionId: 'v-sd-hi-2',
+        studyId: 'SYN-FICTION-SD-001',
+        rules: [
+          {
+            candidateId: 'KRI-02',
+            rbmCategoryId: 'SAFETY REPORTING',
+            warningThreshold: 1e-7,
+            actionThreshold: 0.1234567,
+            unit: 'SD',
+          },
+        ],
+      },
+      observations: [
+        { siteId: 'SYN-SITE-SD-01', studyId: 'SYN-FICTION-SD-001', value: -0.1234567, unit: 'SD' },
+        { siteId: 'SYN-SITE-SD-02', studyId: 'SYN-FICTION-SD-001', value: -1e-7, unit: 'SD' },
+        { siteId: 'SYN-SITE-SD-03', studyId: 'SYN-FICTION-SD-001', value: 1000000, unit: 'SD' },
+      ],
+    })
+    expect(sdRes.status).toBe(200)
+    const verifiedSd = verifyPreviewPayload(sdRes.json)
+    expect(verifiedSd.ok).toBe(true)
+    if (!verifiedSd.ok) return
+    expect(verifiedSd.data.ruleComparisons[0].siteImpacts.map((s) => s.formattedValue)).toEqual([
+      '-0.1234567 SD',
+      '-1e-7 SD',
+      '1000000.0 SD',
+    ])
+
+    const tamperedDigit = structuredClone(sdRes.json) as unknown as CtqVersionPreviewResult
+    tamperedDigit.ruleComparisons[0].siteImpacts[0].formattedValue = '-0.123457 SD'
+    expect(verifyPreviewPayload(tamperedDigit)).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'FORMAT_MISMATCH',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+
+    const tamperedUnit = structuredClone(sdRes.json) as unknown as CtqVersionPreviewResult
+    tamperedUnit.ruleComparisons[0].targetBounds.formattedAction = '0.1234567%'
+    expect(verifyPreviewPayload(tamperedUnit)).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'FORMAT_MISMATCH',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+  }, 35000)
+
+  it('Round 3 non-blocking black-box: real Uvicorn HTTP stack returns 422 fail-closed (never 500) on 400-digit JSON integers with zero store mutation', async () => {
+    await boot()
+
+    const d1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: SYNTHETIC_SD_PROTOCOL })
+    const approved = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(d1.json.draftId)}/approve`, {
+      operator: '质量负责人-合成甲',
+      decisions: [
+        {
+          candidateId: 'KRI-02',
+          accept: true,
+          warningThreshold: 2,
+          actionThreshold: 3,
+          monitoringMethod: 'CENTRAL_REVIEW',
+        },
+      ],
+    })
+    expect(approved.status).toBe(200)
+    const d2 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: SYNTHETIC_SD_PROTOCOL })
+    const draftId = String(d2.json.draftId)
+
+    const activeBefore = await sendRaw(port, 'GET', '/api/ctq/active')
+    const diskBefore = readFileSync(storeFile, 'utf8')
+
+    const hugePosLiteral = `1${'0'.repeat(400)}`
+    const hugeNegLiteral = `-1${'0'.repeat(400)}`
+
+    const rawJsonPayloads: Array<[string, string, string]> = [
+      [
+        'obs_pos_400_digits',
+        `{"mode":"scenario","scenarioId":"mist-v1-to-v2","observations":[{"siteId":"SYN-SITE-01","studyId":"SYN-FICTION-MIST-001","candidateId":"KRI-01","value":${hugePosLiteral},"unit":"%"}]}`,
+        'INVALID_OBSERVATION_VALUE',
+      ],
+      [
+        'obs_neg_400_digits',
+        `{"mode":"scenario","scenarioId":"sd-v1-to-v2","observations":[{"siteId":"SYN-SITE-SD-01","studyId":"SYN-FICTION-SD-001","candidateId":"KRI-02","value":${hugeNegLiteral},"unit":"SD"}]}`,
+        'INVALID_OBSERVATION_VALUE',
+      ],
+      [
+        'draft_action_400_digits',
+        `{"mode":"draft","baseVersionId":"MP-0001","targetDraftId":${JSON.stringify(draftId)},"draftDecisions":[{"candidateId":"KRI-02","accept":true,"warningThreshold":1.5,"actionThreshold":${hugePosLiteral}}]}`,
+        'INVALID_BOUNDS',
+      ],
+      [
+        'inline_warning_400_digits',
+        `{"mode":"inline","baseVersion":{"versionId":"v-sd-1","studyId":"SYN-FICTION-SD-001","rules":[{"candidateId":"KRI-02","rbmCategoryId":"SAFETY REPORTING","warningThreshold":2,"actionThreshold":3,"unit":"SD"}]},"targetVersion":{"versionId":"v-sd-2","studyId":"SYN-FICTION-SD-001","rules":[{"candidateId":"KRI-02","rbmCategoryId":"SAFETY REPORTING","warningThreshold":${hugePosLiteral},"actionThreshold":3,"unit":"SD"}]}}`,
+        'INVALID_BOUNDS',
+      ],
+    ]
+
+    for (const [label, rawJson, expectedCode] of rawJsonPayloads) {
+      const res = await nativeFetch(`http://127.0.0.1:${port}/api/ctq/version-preview`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: rawJson,
+      })
+      expect(res.status, label).toBe(422)
+      const body = (await res.json()) as Record<string, unknown>
+      expect(body.ok, label).toBe(false)
+      expect(body.comparable, label).toBe(false)
+      expect(body.readOnly, label).toBe(true)
+      expect(body.autoApplied, label).toBe(false)
+      expect(body.code, label).toBe(expectedCode)
+      expect(body.blockingLabel, label).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(body.message), label).toContain(BLOCKING_PREVIEW_LABEL)
+      expect(body.ruleComparisons, label).toBeUndefined()
+    }
+
+    const activeAfter = await sendRaw(port, 'GET', '/api/ctq/active')
+    const diskAfter = readFileSync(storeFile, 'utf8')
+    expect(activeAfter.json).toEqual(activeBefore.json)
+    expect(diskAfter).toBe(diskBefore)
+  }, 25000)
+})
