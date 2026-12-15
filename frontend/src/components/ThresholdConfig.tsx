@@ -1,4 +1,5 @@
 import { ShieldCheck, Info, Save, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Link, useInRouterContext } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { postThresholdVersion, useActiveMonitoringPlan, useRbqmThresholds } from '../api/hooks';
 import { useThresholds } from '../context/ThresholdContext';
@@ -37,6 +38,7 @@ export default function ThresholdConfig() {
   const [versionMessage, setVersionMessage] = useState('');
   const effective = thresholdsForReadEntry(plan.data);
   const pending = plan.data?.pendingCapabilities ?? [];
+  const inRouter = useInRouterContext();
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 max-w-[1440px] mx-auto space-y-6 relative z-10 pb-12">
@@ -96,6 +98,33 @@ export default function ThresholdConfig() {
        </section>
 
        <OverdueConsentJudgment />
+
+       <section aria-label="资源约束阈值寻优演示入口" className="bg-surface-container-high rounded-xl p-6 border border-outline-variant/50 relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+             <h2 className="text-lg font-bold text-on-surface flex items-center gap-2">
+                <SlidersHorizontal size={18} />
+                资源约束下的近似最优风险阈值组合（只读商务规划演示）
+             </h2>
+             <p className="text-sm text-on-surface-variant mt-1">
+                基于合成基准 SYN-STUDY-OPT-001（seed=42）按「最大可复核信号条数」预算评估贪婪基线、确定性局部搜索与 6×3 精确穷举基准；全程只读，不写回本页或 CtQ 任何已绑定阈值。
+             </p>
+          </div>
+          {inRouter ? (
+            <Link
+              to="/resource-optimizer"
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg border border-outline-variant text-sm font-medium text-on-surface hover:bg-surface-container shrink-0"
+            >
+              打开资源约束阈值寻优
+            </Link>
+          ) : (
+            <a
+              href="/resource-optimizer"
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg border border-outline-variant text-sm font-medium text-on-surface hover:bg-surface-container shrink-0"
+            >
+              打开资源约束阈值寻优
+            </a>
+          )}
+       </section>
 
        <section aria-label="研究级与中心级阈值版本" className="bg-surface-container-high rounded-xl p-6 border border-outline-variant/50 relative z-10">
           <h2 className="text-xl font-bold text-on-surface mb-2">研究级与中心级阈值版本</h2>

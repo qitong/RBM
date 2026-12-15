@@ -1,4 +1,4 @@
-import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch } from 'lucide-react'
+import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal } from 'lucide-react'
 import { NavLink, Route, Routes, Navigate, useLocation } from 'react-router-dom'
 import { ThresholdProvider } from './context/ThresholdContext'
 import GlobalDashboard from './components/GlobalDashboard'
@@ -19,6 +19,7 @@ import AuditTrail from './components/AuditTrail'
 import ReportCenter from './components/ReportCenter'
 import CtqPrelude from './components/CtqPrelude'
 import ReviewPack from './components/ReviewPack'
+import ResourceOptimizer from './components/ResourceOptimizer'
 
 const TAB_TITLES: Record<string, string> = {
   '/dashboard': '全局风险大屏',
@@ -37,6 +38,7 @@ const TAB_TITLES: Record<string, string> = {
   '/ctq-plan': '监测计划审阅',
   '/review': '监查复盘',
   '/reviews': '监查复盘',
+  '/resource-optimizer': '资源约束阈值寻优',
 }
 
 function NavItem({ to, icon: Icon, label }: { to: string; icon: React.ComponentType<{ size?: number }>; label: string }) {
@@ -71,7 +73,7 @@ function App() {
             <Activity className="mr-3" style={{ color: 'var(--color-brand)' }} size={20} />
             <span className="text-h3">RBM</span>
           </div>
-          <div className="flex-1 py-6 flex flex-col gap-1 px-4">
+          <div className="flex-1 py-6 flex flex-col gap-1 px-4 overflow-y-auto">
             <p className="text-mono px-3 mb-4">功能模块</p>
             <NavItem to="/dashboard" icon={LayoutDashboard} label="全局风险大屏" />
             <NavItem to="/alerts" icon={AlertTriangle} label="预警跟踪与闭环" />
@@ -90,6 +92,7 @@ function App() {
             <div className="mt-8">
               <p className="text-mono px-3 mb-4">系统设置</p>
               <NavItem to="/thresholds" icon={Settings} label="预警阈值配置" />
+              <NavItem to="/resource-optimizer" icon={SlidersHorizontal} label="资源约束阈值寻优" />
             </div>
           </div>
         </nav>
@@ -127,6 +130,7 @@ function App() {
               <Route path="/ctq-plan" element={<CtqPrelude />} />
               <Route path="/review" element={<ReviewPack />} />
               <Route path="/reviews" element={<ReviewPack />} />
+              <Route path="/resource-optimizer" element={<ResourceOptimizer />} />
             </Routes>
           </div>
         </main>

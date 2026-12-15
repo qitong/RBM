@@ -1,5 +1,20 @@
 import { useQuery } from '@tanstack/react-query'
-import { apiGet, apiGetStrict, apiSendStrict } from './client'
+import { ApiError, apiGet, apiGetStrict, apiSendStrict } from './client'
+import {
+  SYNTHETIC_OPTIMIZER_STUDY_ID,
+  evaluateResourceOptimizerStatic,
+  isResourceOptimizerResult,
+  type OptimizerHardConstraint,
+  type OptimizerImprovementStep,
+  type OptimizerIndicator,
+  type OptimizerIndicatorSelection,
+  type OptimizerMethodPlan,
+  type OptimizerPresetScenario,
+  type OptimizerTierKey,
+  type OptimizerTierSpec,
+  type OptimizerUncoveredRisk,
+  type ResourceOptimizerResult,
+} from '../rbqm/resourceOptimizerStatic'
 
 export interface Site {
   id: string
@@ -966,4 +981,97 @@ export async function fetchReviewExport(subjectId: string): Promise<ReviewExport
     throw new Error('review export contract mismatch')
   }
   return raw
+}
+
+export type {
+  OptimizerHardConstraint,
+  OptimizerImprovementStep,
+  OptimizerIndicator,
+  OptimizerIndicatorSelection,
+  OptimizerMethodPlan,
+  OptimizerPresetScenario,
+  OptimizerTierKey,
+  OptimizerTierSpec,
+  OptimizerUncoveredRisk,
+  ResourceOptimizerResult,
+}
+
+export interface ResourceOptimizerEnvelope {
+  data: ResourceOptimizerResult
+  fallbackActive: boolean
+}
+
+export function buildResourceOptimizerPath(
+  studyId: string = SYNTHETIC_OPTIMIZER_STUDY_ID,
+  maxSignals?: string | number | null,
+): string {
+  const params = new URLSearchParams()
+  params.set('studyId', studyId)
+  if (maxSignals !== undefined && maxSignals !== null) {
+    params.set('maxSignals', String(maxSignals))
+  }
+  return `/api/rbqm/resource-optimizer?${params.toString()}`
+}
+
+export async function fetchResourceOptimizer(
+  studyId: string = SYNTHETIC_OPTIMIZER_STUDY_ID,
+  maxSignals?: string | number | null,
+): Promise<ResourceOptimizerEnvelope> {
+  const path = buildResourceOptimizerPath(studyId, maxSignals)
+  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+
+  if (!explicitStaticFallback) {
+    const raw = await apiGetStrict<unknown>(path)
+    if (!isObject(raw) || raw.isSynthetic !== true || !('data' in raw)) {
+      throw new Error('resource optimizer envelope mismatch')
+    }
+    const body = unwrapContract<unknown>(raw)
+    if (!isResourceOptimizerResult(body)) {
+      throw new Error('resource optimizer contract mismatch')
+    }
+    return {
+      data: body,
+      fallbackActive: raw.fallbackActive === true,
+    }
+  }
+
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  try {
+    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+    const text = await res.text()
+    if (res.ok && text) {
+      const parsed = JSON.parse(text) as unknown
+      if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
+        const body = unwrapContract<unknown>(parsed)
+        if (isResourceOptimizerResult(body)) {
+          return {
+            data: body,
+            fallbackActive: parsed.fallbackActive === true,
+          }
+        }
+      }
+    }
+    if (res.status === 422 && text) {
+      throw new ApiError(422, text)
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) {
+      throw error
+    }
+  }
+
+  return {
+    data: evaluateResourceOptimizerStatic(studyId, maxSignals),
+    fallbackActive: true,
+  }
+}
+
+export function useResourceOptimizer(
+  studyId: string = SYNTHETIC_OPTIMIZER_STUDY_ID,
+  maxSignals?: string | number | null,
+) {
+  return useQuery({
+    queryKey: ['rbqm-resource-optimizer', studyId, maxSignals ?? 'default'],
+    queryFn: () => fetchResourceOptimizer(studyId, maxSignals),
+  })
 }
