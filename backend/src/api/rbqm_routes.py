@@ -179,20 +179,61 @@ def review_summary(request: Request, studyId: str | None = None):
         return _fail(error)
 
 
+_REVIEW_LIST_ALLOWED_PARAMS: frozenset[str] = frozenset({
+    "studyId",
+    "siteId",
+    "hasEvidenceGap",
+    "evidenceGapCode",
+})
+
+
 @router.get("/api/rbqm/reviews")
 def list_reviews(
+    request: Request,
     studyId: Annotated[list[str] | None, Query()] = None,
     siteId: Annotated[list[str] | None, Query()] = None,
     hasEvidenceGap: bool | None = None,
     evidenceGapCode: str | None = None,
 ):
+    _ = evidenceGapCode
+    raw_query = request.url.query
+    items = list(request.query_params.multi_items())
     try:
+        if raw_query:
+            segments = raw_query.split("&")
+            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
+                raise RbqmError(
+                    422,
+                    "INVALID_REVIEW_LIST_QUERY",
+                    "复盘筛选查询参数格式非法，已拒绝请求。",
+                )
+        for key, _val in items:
+            if key not in _REVIEW_LIST_ALLOWED_PARAMS:
+                raise RbqmError(
+                    422,
+                    "UNKNOWN_QUERY_PARAM",
+                    "复盘筛选包含未知查询参数，请求已拒绝。",
+                )
+        if len(request.query_params.getlist("hasEvidenceGap")) > 1:
+            raise RbqmError(
+                422,
+                "MULTIPLE_EVIDENCE_GAP_FLAGS",
+                "复盘筛选不支持重复传入多个 hasEvidenceGap 参数，请求已拒绝。",
+            )
+        gap_code_values = request.query_params.getlist("evidenceGapCode")
+        if len(gap_code_values) > 1:
+            raise RbqmError(
+                422,
+                "MULTIPLE_EVIDENCE_GAP_CODES",
+                "复盘筛选不支持重复传入多个 evidenceGapCode 参数，请求已拒绝。",
+            )
+        selected_gap_code = gap_code_values[0] if len(gap_code_values) == 1 else None
         return envelope(
             get_store().list_reviews(
                 study_ids=studyId,
                 site_ids=siteId,
                 has_evidence_gap=hasEvidenceGap,
-                evidence_gap_code=evidenceGapCode,
+                evidence_gap_code=selected_gap_code,
             )
         )
     except RbqmError as error:

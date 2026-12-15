@@ -20,6 +20,7 @@ import {
   REVIEW_SUMMARY_BANNER_TEXT,
   REVIEW_SUMMARY_WATERMARK,
   evaluateReviewSummaryStatic,
+  isCleanSyntheticId,
   isReviewGapChecklistExportPackage,
   isReviewSummaryData,
   type ReviewEvidenceGap,
@@ -955,6 +956,26 @@ export function isReviewExportPackage(value: unknown): value is ReviewExportPack
   )
 }
 
+const VALID_EVIDENCE_GAP_CODES: ReadonlySet<string> = new Set(
+  EVIDENCE_GAP_CATALOG.map((item) => item.code),
+)
+
+function assertValidEvidenceGapCodeFilter(rawCode: string): string {
+  if (rawCode !== rawCode.trim() || !VALID_EVIDENCE_GAP_CODES.has(rawCode)) {
+    throw new ApiError(
+      422,
+      JSON.stringify({
+        ok: false,
+        code: 'INVALID_EVIDENCE_GAP_CODE',
+        message: '仅允许按已知证据缺口编码筛选，非法缺口编码已拒绝。',
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+      }),
+    )
+  }
+  return rawCode
+}
+
 export function buildReviewListPath(filters?: ReviewListFilters): string {
   const params = new URLSearchParams()
   for (const raw of filters?.studyIds ?? []) {
@@ -969,8 +990,8 @@ export function buildReviewListPath(filters?: ReviewListFilters): string {
   } else if (filters?.hasEvidenceGap === 'false') {
     params.set('hasEvidenceGap', 'false')
   }
-  if (filters?.evidenceGapCode && filters.evidenceGapCode.trim()) {
-    params.set('evidenceGapCode', filters.evidenceGapCode.trim())
+  if (filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null) {
+    params.set('evidenceGapCode', filters.evidenceGapCode)
   }
   const query = params.toString()
   return query ? `/api/rbqm/reviews?${query}` : '/api/rbqm/reviews'
@@ -980,13 +1001,30 @@ export function filterReviewSummaryItems(
   items: readonly ReviewSummaryItem[],
   filters?: ReviewListFilters,
 ): ReviewSummaryItem[] {
-  const allowedStudies = (filters?.studyIds ?? [])
-    .flatMap((raw) => raw.split(','))
-    .map((s) => s.trim())
-    .filter(Boolean)
+  const allowedStudies: string[] = []
+  for (const raw of filters?.studyIds ?? []) {
+    for (const part of raw.split(',').map((s) => s.trim())) {
+      if (!isCleanSyntheticId(part)) {
+        throw new ApiError(
+          422,
+          JSON.stringify({
+            ok: false,
+            code: 'NON_SYNTHETIC_STUDY',
+            message: '仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。',
+            dataSourceMode: 'synthetic',
+            isSynthetic: true,
+          }),
+        )
+      }
+      allowedStudies.push(part)
+    }
+  }
   const site = filters?.siteId?.trim() || null
   const gap = filters?.hasEvidenceGap
-  const gapCode = filters?.evidenceGapCode?.trim() || null
+  const gapCode =
+    filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null
+      ? assertValidEvidenceGapCodeFilter(filters.evidenceGapCode)
+      : null
 
   return items.filter((item) => {
     if (allowedStudies.length > 0 && !allowedStudies.includes(item.studyId)) return false
@@ -1043,6 +1081,7 @@ export {
   REVIEW_SUMMARY_BANNER_TEXT,
   REVIEW_SUMMARY_WATERMARK,
   evaluateReviewSummaryStatic,
+  isCleanSyntheticId,
   isReviewGapChecklistExportPackage,
   isReviewSummaryData,
 }

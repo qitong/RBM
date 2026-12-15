@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import offlineSnapshot from '../../public/api/rbqm-offline.json'
 import ReviewSummaryBoard from '../components/ReviewSummaryBoard'
@@ -8,11 +8,15 @@ import ReviewPack from '../components/ReviewPack'
 import {
   REVIEW_SUMMARY_BANNER_TEXT,
   REVIEW_SUMMARY_WATERMARK,
+  buildReviewListPath,
   evaluateReviewSummaryStatic,
+  filterReviewSummaryItems,
   isReviewGapChecklistExportPackage,
   isReviewSummaryData,
+  useReviewList,
   type ReviewGapChecklistExportPackage,
   type ReviewSummaryData,
+  type ReviewSummaryItem,
 } from '../api/hooks'
 
 const OFFLINE_DATASETS = offlineSnapshot.datasets as unknown as Record<string, unknown>
@@ -502,5 +506,68 @@ describe('ReviewSummaryBoard', () => {
       expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
       expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeTruthy()
     })
+  })
+
+  it('never silently omits empty or whitespace evidenceGapCode and fails closed in both live and offline modes', async () => {
+    expect(buildReviewListPath({ evidenceGapCode: '' })).toBe('/api/rbqm/reviews?evidenceGapCode=')
+    expect(buildReviewListPath({ evidenceGapCode: '   ' })).toBe('/api/rbqm/reviews?evidenceGapCode=+++')
+    expect(buildReviewListPath({ evidenceGapCode: ' HISTORICAL_THRESHOLD_UNTRACEABLE ' })).toBe(
+      '/api/rbqm/reviews?evidenceGapCode=+HISTORICAL_THRESHOLD_UNTRACEABLE+',
+    )
+    expect(buildReviewListPath({ evidenceGapCode: null })).toBe('/api/rbqm/reviews')
+    expect(buildReviewListPath({ evidenceGapCode: undefined })).toBe('/api/rbqm/reviews')
+
+    const rows = OFFLINE_DATASETS['/api/rbqm/reviews'] as ReviewSummaryItem[]
+    expect(() => filterReviewSummaryItems(rows, { evidenceGapCode: '' })).toThrow()
+    expect(() => filterReviewSummaryItems(rows, { evidenceGapCode: '   ' })).toThrow()
+    expect(() =>
+      filterReviewSummaryItems(rows, { evidenceGapCode: ' HISTORICAL_THRESHOLD_UNTRACEABLE' }),
+    ).toThrow()
+
+    // Live mode: sends raw empty/whitespace evidenceGapCode to API and fails closed on 422
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        if (parsed.searchParams.has('evidenceGapCode')) {
+          const val = parsed.searchParams.get('evidenceGapCode') ?? ''
+          if (!val || val !== val.trim()) {
+            return new Response(
+              JSON.stringify({ ok: false, code: 'INVALID_EVIDENCE_GAP_CODE' }),
+              { status: 422 },
+            )
+          }
+        }
+        return new Response(JSON.stringify(makeEnvelope(rows)), { status: 200 })
+      }),
+    )
+
+    for (const badCode of ['', '   ', ' HISTORICAL_THRESHOLD_UNTRACEABLE ']) {
+      const { result } = renderHook(() => useReviewList({ evidenceGapCode: badCode }), {
+        wrapper: Harness,
+      })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+    }
+
+    // Offline static fallback mode: also fails closed with 422 on empty/whitespace evidenceGapCode
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (raw.includes('api/rbqm-offline.json')) {
+          return new Response(JSON.stringify(offlineSnapshot), { status: 200 })
+        }
+        throw new Error('offline static environment')
+      }),
+    )
+
+    for (const badCode of ['', '   ']) {
+      const { result } = renderHook(() => useReviewList({ evidenceGapCode: badCode }), {
+        wrapper: Harness,
+      })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+    }
   })
 })

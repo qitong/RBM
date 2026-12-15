@@ -380,11 +380,22 @@ def test_confirming_candidate_removes_it_from_review_list_and_summary_and_blocks
         "RSK-KRI-MISSING",
         "RSK-KRI-WRONG-STUDY",
     ]
-    bad_gap_code = client.get(
-        "/api/rbqm/reviews",
-        params={"evidenceGapCode": "UNKNOWN_GAP_CODE"},
-    )
-    assert bad_gap_code.status_code == 422
+    for bad_review_query in (
+        "?evidenceGapCode=UNKNOWN_GAP_CODE",
+        "?evidenceGapCode=",
+        "?evidenceGapCode=%20%20",
+        "?evidenceGapCode=%20HISTORICAL_THRESHOLD_UNTRACEABLE",
+        "?evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE%20",
+        "?evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE&evidenceGapCode=ROOT_CAUSE_MISSING",
+        "?evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE&evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE",
+        "?evidenceGapCode=&evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE",
+        "?hasEvidenceGap=true&hasEvidenceGap=false",
+        "?foo=bar",
+        "?evidenceGapCode",
+    ):
+        bad_resp = client.get(f"/api/rbqm/reviews{bad_review_query}")
+        assert bad_resp.status_code == 422, f"Expected 422 for {bad_review_query}, got {bad_resp.status_code}: {bad_resp.text}"
+        assert bad_resp.json()["ok"] is False
 
 
 def test_untraceable_thresholds_never_leak_limits_and_unopenable_records_stay_isolated():

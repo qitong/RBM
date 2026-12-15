@@ -361,6 +361,18 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       expect(bad.json.ok).toBe(false)
     }
 
+    for (const badReviewsQuery of [
+      '?evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE&evidenceGapCode=ROOT_CAUSE_MISSING',
+      '?evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE&evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE',
+      '?evidenceGapCode=&evidenceGapCode=HISTORICAL_THRESHOLD_UNTRACEABLE',
+      '?evidenceGapCode=',
+      '?evidenceGapCode=%20%20',
+    ]) {
+      const badList = await send(port, 'GET', `/api/rbqm/reviews${badReviewsQuery}`)
+      expect(badList.status).toBe(422)
+      expect(badList.json.ok).toBe(false)
+    }
+
     expect(document.body.textContent).not.toContain('未记录')
 
     // Verify 100% zero mutation across RBQM Store AND CtQ plan memory + disk file
