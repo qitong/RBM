@@ -234,12 +234,27 @@ class Store:
         study_ids: list[str] | None = None,
         site_ids: list[str] | None = None,
         has_evidence_gap: bool | None = None,
+        evidence_gap_code: str | None = None,
     ) -> list[dict[str, Any]]:
         from src.rbqm.review_pack import (
+            EVIDENCE_GAP_CATALOG,
             collect_synthetic_review_entries,
             is_synthetic_id,
             summarize_review,
         )
+
+        valid_gap_codes = {code for code, _label, _detail in EVIDENCE_GAP_CATALOG}
+        if evidence_gap_code is not None:
+            if (
+                not isinstance(evidence_gap_code, str)
+                or evidence_gap_code != evidence_gap_code.strip()
+                or evidence_gap_code not in valid_gap_codes
+            ):
+                raise RbqmError(
+                    422,
+                    "INVALID_EVIDENCE_GAP_CODE",
+                    "仅允许按已知证据缺口编码筛选，非法缺口编码已拒绝。",
+                )
 
         allowed_studies: set[str] | None = None
         if study_ids is not None:
@@ -282,6 +297,8 @@ class Store:
                 continue
             if has_evidence_gap is not None and item["hasEvidenceGap"] is not has_evidence_gap:
                 continue
+            if evidence_gap_code is not None and evidence_gap_code not in item["evidenceGapCodes"]:
+                continue
             filtered.append(item)
         return filtered
 
@@ -321,7 +338,7 @@ class Store:
                 raise RbqmError(
                     422,
                     "REVIEW_NOT_OPENABLE",
-                    "仅支持导出研究级候选复盘包。",
+                    "仅支持导出待确认研究级候选复盘包。",
                 )
             if not has_reading(record, candidate, subject_kind):
                 raise RbqmError(

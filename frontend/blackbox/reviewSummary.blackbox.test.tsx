@@ -265,6 +265,22 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
     expect(candRow.textContent).not.toContain('已确认')
     expect(candRow.textContent).not.toContain('已升级')
 
+    // Precise gap-category click sync against real FastAPI: HISTORICAL_THRESHOLD_UNTRACEABLE excludes RSK-KRI-01 & candidate
+    fireEvent.click(screen.getByRole('button', { name: '按缺口筛选 历史阈值无法溯源' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-active-gap-code="HISTORICAL_THRESHOLD_UNTRACEABLE"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-MISSING"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-WRONG-STUDY"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeNull()
+      expect(document.querySelector(`[data-filtered-review="${CANDIDATE_ID}"]`)).toBeNull()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '按缺口筛选 历史阈值无法溯源' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-active-gap-code]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
+      expect(document.querySelector(`[data-filtered-review="${CANDIDATE_ID}"]`)).toBeTruthy()
+    })
+
     // Export ALL studies checklist JSON
     fireEvent.click(screen.getByRole('button', { name: '导出研究级证据缺口清单 JSON' }))
     await waitFor(() => expect(summaryExports).toHaveLength(1))

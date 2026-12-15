@@ -231,15 +231,18 @@ describe('ReviewSummaryBoard', () => {
             studyId: string
             siteId: string | null
             hasEvidenceGap: boolean
+            evidenceGapCodes: string[]
           }>
           const studies = parsed.searchParams.getAll('studyId')
           const site = parsed.searchParams.get('siteId')
           const gap = parsed.searchParams.get('hasEvidenceGap')
+          const gapCode = parsed.searchParams.get('evidenceGapCode')
           const filtered = rows.filter((item) => {
             if (studies.length > 0 && !studies.includes(item.studyId)) return false
             if (site && item.siteId !== site) return false
             if (gap === 'true' && !item.hasEvidenceGap) return false
             if (gap === 'false' && item.hasEvidenceGap) return false
+            if (gapCode && !item.evidenceGapCodes.includes(gapCode)) return false
             return true
           })
           return new Response(JSON.stringify(makeEnvelope(filtered)), { status: 200 })
@@ -250,6 +253,19 @@ describe('ReviewSummaryBoard', () => {
 
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:gap-checklist')
     const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    if (typeof HTMLElement.prototype.scrollIntoView !== 'function') {
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+        configurable: true,
+        writable: true,
+        value: () => {},
+      })
+    }
+    const scrollTargets: Element[] = []
+    const scrollSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: Element) {
+        scrollTargets.push(this)
+      })
     const exported: Array<{ filename: string; payload: ReviewGapChecklistExportPackage }> = []
 
     render(
@@ -265,13 +281,40 @@ describe('ReviewSummaryBoard', () => {
       )
     })
 
-    // Click-through penetration on RSK-KRI-01 opens 4-column single review pack detail
+    // Detail section is NOT mounted before first penetration click
+    expect(screen.queryByLabelText('复盘')).toBeNull()
+    expect(scrollSpy).not.toHaveBeenCalled()
+
+    // Gap category click syncs evidenceGapCode precisely -> excludes RSK-KRI-01 (which only has human-assessment gaps)
+    fireEvent.click(screen.getByRole('button', { name: '按缺口筛选 历史阈值无法溯源' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-active-gap-code="HISTORICAL_THRESHOLD_UNTRACEABLE"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-MISSING"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-WRONG-STUDY"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeNull()
+    })
+
+    // Clicking the same gap category button again clears the gap-code filter and restores RSK-KRI-01 & RSK-KRI-HIST
+    fireEvent.click(screen.getByRole('button', { name: '按缺口筛选 历史阈值无法溯源' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-active-gap-code]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeTruthy()
+    })
+
+    // First click-through penetration on RSK-KRI-01 mounts detail section AND scrolls it into view after load
     fireEvent.click(screen.getByRole('button', { name: '穿透核查 RSK-KRI-01' }))
     const detailPack = await waitFor(() => {
       const node = document.querySelector('[data-review-pack="RSK-KRI-01"]')
       expect(node).toBeTruthy()
       return node as HTMLElement
     })
+    await waitFor(() => {
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+    })
+    expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' })
+    expect(scrollTargets[0]).toBe(screen.getByLabelText('复盘'))
     expect(detailPack).toHaveTextContent('阈值版本 v-mist-1 · 单位 百分比 · 预警界限 4 · 行动界限 9')
     expect(within(detailPack).getByLabelText('系统规则触发事实')).toBeInTheDocument()
     expect(within(detailPack).getByLabelText('关联审计流转留痕')).toBeInTheDocument()
@@ -313,6 +356,7 @@ describe('ReviewSummaryBoard', () => {
     expect(exported[1].payload.studyFilter).toBe('SYN-STUDY-001')
     expect(exported[1].payload.totals.withEvidenceGapsCount).toBe(1)
 
+    scrollSpy.mockRestore()
     createUrlSpy.mockRestore()
     revokeUrlSpy.mockRestore()
   })
@@ -407,5 +451,56 @@ describe('ReviewSummaryBoard', () => {
 
     createUrlSpy.mockRestore()
     revokeUrlSpy.mockRestore()
+  })
+
+  it('keeps precise evidenceGapCode filter sync consistent in VITE_RBQM_STATIC_FALLBACK=1 static offline mode', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        if (raw.includes('api/rbqm-offline.json')) {
+          return new Response(JSON.stringify(offlineSnapshot), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error('static hosting without FastAPI')
+      }),
+    )
+
+    render(
+      <Harness>
+        <ReviewPack />
+      </Harness>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-summary-offline-badge')).toBeInTheDocument()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
+    })
+
+    // Select HISTORICAL_THRESHOLD_UNTRACEABLE -> RSK-KRI-01 and RSK-KRI-HIST must be filtered out offline too
+    fireEvent.click(screen.getByRole('button', { name: '按缺口筛选 历史阈值无法溯源' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-active-gap-code="HISTORICAL_THRESHOLD_UNTRACEABLE"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-MISSING"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-WRONG-STUDY"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeNull()
+    })
+
+    // Reset filter button in ReviewPack clears synced gap code in both panels
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-active-gap-code]')).toBeNull()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-01"]')).toBeTruthy()
+      expect(document.querySelector('[data-filtered-review="RSK-KRI-HIST"]')).toBeTruthy()
+    })
   })
 })

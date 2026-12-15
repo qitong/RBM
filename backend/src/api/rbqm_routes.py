@@ -184,6 +184,7 @@ def list_reviews(
     studyId: Annotated[list[str] | None, Query()] = None,
     siteId: Annotated[list[str] | None, Query()] = None,
     hasEvidenceGap: bool | None = None,
+    evidenceGapCode: str | None = None,
 ):
     try:
         return envelope(
@@ -191,6 +192,7 @@ def list_reviews(
                 study_ids=studyId,
                 site_ids=siteId,
                 has_evidence_gap=hasEvidenceGap,
+                evidence_gap_code=evidenceGapCode,
             )
         )
     except RbqmError as error:

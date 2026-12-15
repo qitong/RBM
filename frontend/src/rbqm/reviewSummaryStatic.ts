@@ -8,6 +8,7 @@ export const REVIEW_SUMMARY_BANNER_TEXT =
 
 export const UNOPENABLE_REASON_CODE = 'REVIEW_NOT_OPENABLE' as const
 export const UNOPENABLE_REASON_LABEL = '没有记下越界次数和生成时间，不能打开复盘。'
+export const ELIGIBLE_REVIEW_CANDIDATE_STATUS = 'pending_confirmation' as const
 
 export const EVIDENCE_GAP_CATALOG = [
   {
@@ -370,8 +371,23 @@ interface StaticSeedRisk {
   hasAuditEvent: boolean
 }
 
+interface StaticSeedCandidate {
+  id: string
+  status: string
+  studyId: string
+  siteId: string
+  scope: string
+  metric: string
+  configVersion: string
+  exceedanceCount?: number
+  exceedanceObservations?: Array<{ value: number; observedAt: string }>
+  generatedAt?: string
+  hasAuditEvent: boolean
+}
+
 const STATIC_SEED_STUDY_ID = 'SYN-STUDY-001'
 const STATIC_GENERATED_AT = '2026-11-18T03:00:00Z'
+const STATIC_SEED_CANDIDATES: readonly StaticSeedCandidate[] = []
 
 const STATIC_SEED_VERSIONS: readonly StaticSeedVersion[] = [
   {
@@ -572,6 +588,15 @@ export function evaluateReviewSummaryStatic(studyFilter?: string | null): Review
       knownStudiesSet.add(risk.studyId)
     }
   }
+  for (const candidate of STATIC_SEED_CANDIDATES) {
+    if (
+      candidate.status === ELIGIBLE_REVIEW_CANDIDATE_STATUS
+      && isCleanSyntheticId(candidate.studyId)
+      && isCleanSyntheticId(candidate.siteId)
+    ) {
+      knownStudiesSet.add(candidate.studyId)
+    }
+  }
   const availableStudies = Array.from(knownStudiesSet).sort()
 
   const normalizedFilter = studyFilter === undefined || studyFilter === null ? null : studyFilter
@@ -716,6 +741,96 @@ export function evaluateReviewSummaryStatic(studyFilter?: string | null): Review
       }
       openGapChecklist.push(checklistRow)
     }
+  }
+
+  for (const candidate of STATIC_SEED_CANDIDATES) {
+    if (candidate.status !== ELIGIBLE_REVIEW_CANDIDATE_STATUS) continue
+    if (!isCleanSyntheticId(candidate.studyId) || !isCleanSyntheticId(candidate.siteId)) continue
+    if (normalizedFilter !== null && candidate.studyId !== normalizedFilter) continue
+
+    const bucket = ensureBucket(candidate.studyId, candidate.siteId)
+    const openable =
+      typeof candidate.exceedanceCount === 'number'
+      && typeof candidate.generatedAt === 'string'
+      && candidate.generatedAt.length > 0
+
+    if (!openable) {
+      bucket.unopenableCount += 1
+      unopenableItems.push({
+        subjectId: candidate.id,
+        subjectKind: 'candidate',
+        studyId: candidate.studyId,
+        siteId: candidate.siteId,
+        scope: candidate.scope,
+        metric: candidate.metric,
+        reasonCode: UNOPENABLE_REASON_CODE,
+        reasonLabel: UNOPENABLE_REASON_LABEL,
+      })
+      continue
+    }
+
+    openableCount += 1
+    bucket.openableCount += 1
+    const bound = resolveStaticBoundRule({
+      id: candidate.id,
+      studyId: candidate.studyId,
+      siteId: candidate.siteId,
+      scope: candidate.scope === 'study_candidate' ? 'site_kri' : candidate.scope,
+      metric: candidate.metric,
+      configVersion: candidate.configVersion,
+      rootCause: null,
+      actionSummary: null,
+      effectivenessNote: null,
+      hasAuditEvent: candidate.hasAuditEvent,
+    })
+    const gaps: ReviewEvidenceGap[] = []
+    if (!bound) {
+      untraceableCount += 1
+      bucket.untraceableThresholdCount += 1
+      gaps.push({ ...EVIDENCE_GAP_CATALOG[0] })
+    }
+    gaps.push({ ...EVIDENCE_GAP_CATALOG[1] })
+    gaps.push({ ...EVIDENCE_GAP_CATALOG[2] })
+    gaps.push({ ...EVIDENCE_GAP_CATALOG[3] })
+    if (!candidate.hasAuditEvent) {
+      gaps.push({ ...EVIDENCE_GAP_CATALOG[4] })
+    }
+    if (!candidate.exceedanceObservations || candidate.exceedanceObservations.length === 0) {
+      gaps.push({ ...EVIDENCE_GAP_CATALOG[5] })
+    }
+
+    withGapsCount += 1
+    bucket.withEvidenceGapsCount += 1
+    for (const gap of gaps) {
+      gapBuckets[gap.code].push(candidate.id)
+    }
+    const checklistRow: ReviewOpenGapChecklistItem = {
+      subjectId: candidate.id,
+      candidateId: candidate.id,
+      subjectKind: 'candidate',
+      studyId: candidate.studyId,
+      siteId: candidate.siteId,
+      scope: candidate.scope,
+      metric: candidate.metric,
+      exceedanceCount: candidate.exceedanceCount!,
+      generatedAt: candidate.generatedAt!,
+      traceable: Boolean(bound),
+      candidateStatus: '待确认',
+      humanDecision: '未确认',
+      gapCount: gaps.length,
+      evidenceGapCodes: gaps.map((g) => g.code),
+      evidenceGaps: gaps,
+    }
+    if (bound) {
+      checklistRow.configVersion = bound.configVersion
+      checklistRow.unit = bound.unit
+      checklistRow.warningThreshold = bound.warningThreshold
+      checklistRow.actionThreshold = bound.actionThreshold
+      checklistRow.thresholdId = bound.thresholdId
+    } else {
+      checklistRow.label = '无法溯源'
+    }
+    openGapChecklist.push(checklistRow)
   }
 
   const gapDistribution: ReviewGapDistributionItem[] = EVIDENCE_GAP_CATALOG.map((cat) => ({

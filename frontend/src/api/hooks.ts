@@ -858,6 +858,7 @@ export interface ReviewListFilters {
   studyIds?: string[]
   siteId?: string
   hasEvidenceGap?: 'all' | 'true' | 'false'
+  evidenceGapCode?: string | null
 }
 
 function isSyntheticCode(value: unknown): value is string {
@@ -968,8 +969,33 @@ export function buildReviewListPath(filters?: ReviewListFilters): string {
   } else if (filters?.hasEvidenceGap === 'false') {
     params.set('hasEvidenceGap', 'false')
   }
+  if (filters?.evidenceGapCode && filters.evidenceGapCode.trim()) {
+    params.set('evidenceGapCode', filters.evidenceGapCode.trim())
+  }
   const query = params.toString()
   return query ? `/api/rbqm/reviews?${query}` : '/api/rbqm/reviews'
+}
+
+export function filterReviewSummaryItems(
+  items: readonly ReviewSummaryItem[],
+  filters?: ReviewListFilters,
+): ReviewSummaryItem[] {
+  const allowedStudies = (filters?.studyIds ?? [])
+    .flatMap((raw) => raw.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const site = filters?.siteId?.trim() || null
+  const gap = filters?.hasEvidenceGap
+  const gapCode = filters?.evidenceGapCode?.trim() || null
+
+  return items.filter((item) => {
+    if (allowedStudies.length > 0 && !allowedStudies.includes(item.studyId)) return false
+    if (site && item.siteId !== site) return false
+    if (gap === 'true' && !item.hasEvidenceGap) return false
+    if (gap === 'false' && item.hasEvidenceGap) return false
+    if (gapCode && !item.evidenceGapCodes.includes(gapCode)) return false
+    return true
+  })
 }
 
 export function useReviewList(filters?: ReviewListFilters) {
@@ -982,7 +1008,20 @@ export function useReviewList(filters?: ReviewListFilters) {
         return null
       }
       const body = unwrapContract<unknown>(raw)
-      if (body === null) return null
+      if (body === null) {
+        if (
+          import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+          && raw.fallbackActive === true
+          && path !== '/api/rbqm/reviews'
+        ) {
+          const baseRaw = await apiGetStrict<unknown>('/api/rbqm/reviews')
+          const baseBody = unwrapContract<unknown>(baseRaw)
+          if (Array.isArray(baseBody) && baseBody.every(isReviewSummaryItem)) {
+            return filterReviewSummaryItems(baseBody, filters)
+          }
+        }
+        return null
+      }
       if (!Array.isArray(body) || !body.every(isReviewSummaryItem)) {
         throw new Error('review list contract mismatch')
       }

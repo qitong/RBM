@@ -13,11 +13,13 @@ export interface ReviewSummaryFilterSync {
   studyIds: string[]
   siteId?: string
   hasEvidenceGap?: 'all' | 'true' | 'false'
+  evidenceGapCode?: string | null
 }
 
 export interface ReviewSummaryBoardProps {
   embedded?: boolean
   initialStudyId?: string
+  syncedGapCode?: string | null
   onSelectSubject?: (subjectId: string) => void
   onSyncFilter?: (filter: ReviewSummaryFilterSync) => void
   onSummaryExported?: (result: {
@@ -85,13 +87,14 @@ function isTraceableChecklistItem(item: ReviewOpenGapChecklistItem): boolean {
 export default function ReviewSummaryBoard({
   embedded = false,
   initialStudyId = '',
+  syncedGapCode,
   onSelectSubject,
   onSyncFilter,
   onSummaryExported,
 }: ReviewSummaryBoardProps = {}) {
   const [selectedStudy, setSelectedStudy] = useState<string>(initialStudyId)
   const [knownStudies, setKnownStudies] = useState<string[]>([])
-  const [activeGapCode, setActiveGapCode] = useState<string | null>(null)
+  const [activeGapCode, setActiveGapCode] = useState<string | null>(syncedGapCode ?? null)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [lastExport, setLastExport] = useState<{
@@ -103,6 +106,12 @@ export default function ReviewSummaryBoard({
   const summaryQuery = useReviewSummary(selectedStudy ? selectedStudy : null)
   const envelope = summaryQuery.data
   const summary = envelope?.data ?? null
+
+  useEffect(() => {
+    if (syncedGapCode !== undefined) {
+      setActiveGapCode(syncedGapCode)
+    }
+  }, [syncedGapCode])
 
   useEffect(() => {
     if (summary && summary.availableStudies.length > 0) {
@@ -163,9 +172,26 @@ export default function ReviewSummaryBoard({
   }
 
   function handleStudyChange(nextStudy: string) {
+    const hadGapFilter = activeGapCode !== null
     setSelectedStudy(nextStudy)
     setActiveGapCode(null)
     setExportError(null)
+    if (hadGapFilter) {
+      onSyncFilter?.({
+        studyIds: nextStudy ? [nextStudy] : [],
+        hasEvidenceGap: 'all',
+        evidenceGapCode: null,
+      })
+    }
+  }
+
+  function handleClearGapCategory() {
+    setActiveGapCode(null)
+    onSyncFilter?.({
+      studyIds: selectedStudy ? [selectedStudy] : [],
+      hasEvidenceGap: 'all',
+      evidenceGapCode: null,
+    })
   }
 
   function handleSelectGapCategory(code: string) {
@@ -173,7 +199,8 @@ export default function ReviewSummaryBoard({
     setActiveGapCode(nextCode)
     onSyncFilter?.({
       studyIds: selectedStudy ? [selectedStudy] : [],
-      hasEvidenceGap: 'true',
+      hasEvidenceGap: nextCode ? 'true' : 'all',
+      evidenceGapCode: nextCode,
     })
   }
 
@@ -365,7 +392,7 @@ export default function ReviewSummaryBoard({
                   <button
                     type="button"
                     className="btn-secondary text-small"
-                    onClick={() => setActiveGapCode(null)}
+                    onClick={handleClearGapCategory}
                   >
                     显示全部未闭环缺口
                   </button>
@@ -470,6 +497,7 @@ export default function ReviewSummaryBoard({
                                     studyIds: [row.studyId],
                                     siteId: row.siteId ?? undefined,
                                     hasEvidenceGap: 'all',
+                                    evidenceGapCode: null,
                                   })
                                 }
                               >

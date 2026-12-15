@@ -16,7 +16,7 @@ from src.rbqm.bound_threshold import UNTRACEABLE, resolve_bound_threshold
 UNCONFIRMED = "未确认"
 PENDING = "待确认"
 CONFIRMED = "已确认"
-REVIEW_CANDIDATE_STATUSES: tuple[str, str] = ("pending_confirmation", "confirmed")
+REVIEW_CANDIDATE_STATUSES: tuple[str, ...] = ("pending_confirmation",)
 SYNTHETIC_REVIEW_WATERMARK = (
     "完全合成数据只读复盘包（SYN-*）· 仅供 RBQM 方法学演示与复盘归档，非临床或监管系统记录"
 )
@@ -364,4 +364,3 @@ def collect_synthetic_review_entries(
         _collect_one(candidate, candidate, "candidate")
 
     return openable_reviews, unopenable_items
-

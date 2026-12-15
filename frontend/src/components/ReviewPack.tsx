@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import {
+  EVIDENCE_GAP_CATALOG,
   SYNTHETIC_REVIEW_WATERMARK,
   fetchReviewExport,
   useRbqmRisks,
@@ -231,14 +232,29 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
   const [selectedStudies, setSelectedStudies] = useState<string[]>([])
   const [selectedSite, setSelectedSite] = useState<string>('')
   const [gapFilter, setGapFilter] = useState<'all' | 'true' | 'false'>('all')
+  const [selectedGapCode, setSelectedGapCode] = useState<string | null>(null)
 
   const unfilteredReviews = useReviewList()
-  const hasActiveFilter = selectedStudies.length > 0 || selectedSite.length > 0 || gapFilter !== 'all'
+  const hasActiveFilter =
+    selectedStudies.length > 0
+    || selectedSite.length > 0
+    || gapFilter !== 'all'
+    || selectedGapCode !== null
   const filteredReviews = useReviewList({
     studyIds: selectedStudies,
     siteId: selectedSite || undefined,
     hasEvidenceGap: gapFilter,
+    evidenceGapCode: selectedGapCode,
   })
+  const displayedFilteredReviews = useMemo(() => {
+    if (!filteredReviews.data) return null
+    if (!selectedGapCode) return filteredReviews.data
+    return filteredReviews.data.filter((item) => item.evidenceGapCodes.includes(selectedGapCode))
+  }, [filteredReviews.data, selectedGapCode])
+  const selectedGapMeta = useMemo(
+    () => EVIDENCE_GAP_CATALOG.find((item) => item.code === selectedGapCode) ?? null,
+    [selectedGapCode],
+  )
 
   const [openId, setOpenId] = useState<string | null>(null)
   const review = useReviewPack(openId)
@@ -250,10 +266,29 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
   const [printOpen, setPrintOpen] = useState(false)
   const [printedAt, setPrintedAt] = useState<string>('')
   const [pendingPrint, setPendingPrint] = useState<PendingPrintRequest | null>(null)
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    seq: number
+    targetId: string
+  } | null>(null)
   const printRequestSeqRef = useRef(0)
   const lastExecutedPrintIdRef = useRef(0)
+  const scrollRequestSeqRef = useRef(0)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const detailSectionRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return
+    if (openId !== pendingScrollTarget.targetId) return
+    if (review.isLoading) return
+    const section = detailSectionRef.current
+    if (!section) return
+    setPendingScrollTarget(null)
+    try {
+      section.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    } catch {
+      // jsdom does not implement smooth scrollIntoView options unless stubbed
+    }
+  }, [openId, pendingScrollTarget, review.data, review.isError, review.isLoading])
 
   const activePrintSheet = Boolean(
     printOpen
@@ -346,23 +381,23 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
     setExportError(null)
     setPrintOpen(false)
     setPendingPrint(null)
+    setPendingScrollTarget(null)
   }
 
   function handleSummarySelectSubject(subjectId: string) {
     selectReview(subjectId)
-    if (typeof detailSectionRef.current?.scrollIntoView === 'function') {
-      try {
-        detailSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      } catch {
-        // jsdom does not implement smooth scrollIntoView
-      }
-    }
+    scrollRequestSeqRef.current += 1
+    setPendingScrollTarget({
+      seq: scrollRequestSeqRef.current,
+      targetId: subjectId,
+    })
   }
 
   function handleSummarySyncFilter(next: ReviewSummaryFilterSync) {
     setSelectedStudies(next.studyIds)
     setSelectedSite(next.siteId ?? '')
     setGapFilter(next.hasEvidenceGap ?? 'all')
+    setSelectedGapCode(next.evidenceGapCode ?? null)
   }
 
   async function handleExport(subjectId: string) {
@@ -435,6 +470,7 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
 
       <ReviewSummaryBoard
         embedded
+        syncedGapCode={selectedGapCode}
         onSelectSubject={handleSummarySelectSubject}
         onSyncFilter={handleSummarySyncFilter}
         onSummaryExported={onSummaryExported}
@@ -457,6 +493,7 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
                   setSelectedStudies([])
                   setSelectedSite('')
                   setGapFilter('all')
+                  setSelectedGapCode(null)
                 }}
               >
                 重置筛选
@@ -543,7 +580,13 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
                 id="review-filter-gap"
                 aria-label="证据缺口筛选"
                 value={gapFilter}
-                onChange={(event) => setGapFilter(event.target.value as 'all' | 'true' | 'false')}
+                onChange={(event) => {
+                  const nextVal = event.target.value as 'all' | 'true' | 'false'
+                  setGapFilter(nextVal)
+                  if (nextVal !== 'true') {
+                    setSelectedGapCode(null)
+                  }
+                }}
                 className="w-full px-3 py-2 rounded-lg border text-small"
                 style={{ borderColor: 'var(--color-border-medium)' }}
               >
@@ -551,6 +594,24 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
                 <option value="true">存在证据缺口</option>
                 <option value="false">无证据缺口</option>
               </select>
+              {selectedGapCode && (
+                <div
+                  data-active-gap-code={selectedGapCode}
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-small bg-blue-50"
+                  style={{ borderColor: 'var(--color-brand)' }}
+                >
+                  <span>
+                    已联动缺口类别：{selectedGapMeta?.label ?? selectedGapCode}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary text-small"
+                    onClick={() => setSelectedGapCode(null)}
+                  >
+                    清除缺口类别
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -562,16 +623,16 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
             </p>
           )}
 
-          {!filteredReviews.isLoading && !filteredReviews.isError && filteredReviews.data && (
+          {!filteredReviews.isLoading && !filteredReviews.isError && displayedFilteredReviews && (
             <div>
-              <p className="text-small mb-3" data-filtered-count={String(filteredReviews.data.length)}>
-                命中可复盘记录 {filteredReviews.data.length} 条
+              <p className="text-small mb-3" data-filtered-count={String(displayedFilteredReviews.length)}>
+                命中可复盘记录 {displayedFilteredReviews.length} 条
               </p>
-              {filteredReviews.data.length === 0 ? (
+              {displayedFilteredReviews.length === 0 ? (
                 <p className="text-small">当前筛选条件下没有命中的可打开合成复盘记录。</p>
               ) : (
                 <div className="flex flex-col gap-3">
-                  {filteredReviews.data.map((item) => (
+                  {displayedFilteredReviews.map((item) => (
                     <article
                       key={item.subjectId}
                       data-filtered-review={item.subjectId}

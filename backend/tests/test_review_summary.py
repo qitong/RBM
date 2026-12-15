@@ -293,7 +293,7 @@ def test_pending_candidate_after_two_exceedances_updates_summary_as_unconfirmed_
     assert _qtl_ids() == before_qtl
 
 
-def test_confirmed_candidate_and_candidate_missing_observations_stay_consistent_with_review_list():
+def test_confirming_candidate_removes_it_from_review_list_and_summary_and_blocks_export_422():
     client.post(
         "/api/rbqm/site-exceedances",
         json={
@@ -304,13 +304,52 @@ def test_confirmed_candidate_and_candidate_missing_observations_stay_consistent_
             ],
         },
     )
+
+    # While pending_confirmation: present in list_reviews, present in review-summary, and exportable (200)
+    pending_list = client.get("/api/rbqm/reviews").json()["data"]
+    assert CANDIDATE in [row["subjectId"] for row in pending_list]
+    pending_summary_all = _get_summary()
+    pending_summary_study = _get_summary(f"?studyId={STUDY_ID}")
+    assert CANDIDATE in [row["subjectId"] for row in pending_summary_all["openGapChecklist"]]
+    assert CANDIDATE in [row["subjectId"] for row in pending_summary_study["openGapChecklist"]]
+    assert pending_summary_all["totals"]["openableCount"] == 5
+    assert pending_summary_study["totals"]["openableCount"] == 3
+    pending_export = client.get(f"/api/rbqm/reviews/{CANDIDATE}/export")
+    assert pending_export.status_code == 200, pending_export.text
+
+    # Confirm the candidate -> must leave GET /api/rbqm/reviews & GET /api/rbqm/review-summary, and single export must return 422
     confirmed = client.post(
         f"/api/rbqm/study-candidates/{CANDIDATE}/confirm",
         json={"operator": "质量负责人-合成甲"},
     )
-    assert confirmed.status_code == 200
+    assert confirmed.status_code == 200, confirmed.text
 
-    # Also test a synthetic candidate without exceedanceObservations triggers CANDIDATE_OBSERVATIONS_MISSING
+    after_list = client.get("/api/rbqm/reviews").json()["data"]
+    assert CANDIDATE not in [row["subjectId"] for row in after_list]
+
+    after_summary_all = _get_summary()
+    after_summary_study = _get_summary(f"?studyId={STUDY_ID}")
+    _assert_summary_matches_single_review_list(after_summary_all, None)
+    _assert_summary_matches_single_review_list(after_summary_study, STUDY_ID)
+    assert CANDIDATE not in [row["subjectId"] for row in after_summary_all["openGapChecklist"]]
+    assert CANDIDATE not in [row["subjectId"] for row in after_summary_study["openGapChecklist"]]
+    assert after_summary_all["totals"]["openableCount"] == 4
+    assert after_summary_study["totals"]["openableCount"] == 2
+    for dist in after_summary_all["gapDistribution"]:
+        assert CANDIDATE not in dist["subjectIds"]
+
+    confirmed_export = client.get(f"/api/rbqm/reviews/{CANDIDATE}/export")
+    assert confirmed_export.status_code == 422
+    assert confirmed_export.json()["code"] == "REVIEW_NOT_OPENABLE"
+
+    # Single-record detail GET /api/rbqm/reviews/{subject_id} preserves existing read-only detail behavior
+    detail_resp = client.get(f"/api/rbqm/reviews/{CANDIDATE}")
+    assert detail_resp.status_code == 200, detail_resp.text
+    assert detail_resp.json()["data"]["candidateStatus"] == "已确认"
+    assert detail_resp.json()["data"]["humanDecision"] == "质量负责人-合成甲"
+    assert _qtl_ids() == ["RSK-QTL-001"]
+
+    # Pending candidate without exceedanceObservations triggers CANDIDATE_OBSERVATIONS_MISSING and filters by evidenceGapCode
     store = get_store()
     store._state["studyCandidates"].append({
         "id": "CAND-SYN-SITE-203-informed_consent_sd",
@@ -325,17 +364,27 @@ def test_confirmed_candidate_and_candidate_missing_observations_stay_consistent_
         "generatedAt": "2026-11-24T08:05:00Z",
     })
 
-    summary = _get_summary(f"?studyId={STUDY_ID}")
-    _assert_summary_matches_single_review_list(summary, STUDY_ID)
-    confirmed_item = next(item for item in summary["openGapChecklist"] if item["subjectId"] == CANDIDATE)
-    assert confirmed_item["candidateStatus"] == "已确认"
-    assert confirmed_item["humanDecision"] == "质量负责人-合成甲"
-    assert _qtl_ids() == ["RSK-QTL-001"]
-
-    dist_by_code = {row["code"]: row for row in summary["gapDistribution"]}
+    obs_gap_summary = _get_summary(f"?studyId={STUDY_ID}")
+    _assert_summary_matches_single_review_list(obs_gap_summary, STUDY_ID)
+    dist_by_code = {row["code"]: row for row in obs_gap_summary["gapDistribution"]}
     assert dist_by_code["CANDIDATE_OBSERVATIONS_MISSING"]["subjectIds"] == [
         "CAND-SYN-SITE-203-informed_consent_sd"
     ]
+
+    untraceable_only = client.get(
+        "/api/rbqm/reviews",
+        params={"hasEvidenceGap": "true", "evidenceGapCode": "HISTORICAL_THRESHOLD_UNTRACEABLE"},
+    )
+    assert untraceable_only.status_code == 200
+    assert [row["subjectId"] for row in untraceable_only.json()["data"]] == [
+        "RSK-KRI-MISSING",
+        "RSK-KRI-WRONG-STUDY",
+    ]
+    bad_gap_code = client.get(
+        "/api/rbqm/reviews",
+        params={"evidenceGapCode": "UNKNOWN_GAP_CODE"},
+    )
+    assert bad_gap_code.status_code == 422
 
 
 def test_untraceable_thresholds_never_leak_limits_and_unopenable_records_stay_isolated():
