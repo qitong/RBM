@@ -645,4 +645,64 @@ describe('ReviewSummaryBoard', () => {
       expect(result.current.error).toMatchObject({ status: 422 })
     }
   })
+
+  it('fails closed on non-literal hasEvidenceGap in both live API and static offline mode', async () => {
+    const rows = OFFLINE_DATASETS['/api/rbqm/reviews'] as ReviewSummaryItem[]
+    const illegalGapFilters: ReviewListFilters[] = [
+      { hasEvidenceGap: 'yes' as never },
+      { hasEvidenceGap: '' as never },
+      { hasEvidenceGap: '1' as never },
+    ]
+    expect(buildReviewListPath(illegalGapFilters[0])).toBe('/api/rbqm/reviews?hasEvidenceGap=yes')
+    expect(buildReviewListPath(illegalGapFilters[1])).toBe('/api/rbqm/reviews?hasEvidenceGap=')
+    expect(buildReviewListPath(illegalGapFilters[2])).toBe('/api/rbqm/reviews?hasEvidenceGap=1')
+    expect(buildReviewListPath({ hasEvidenceGap: 'all' })).toBe('/api/rbqm/reviews')
+    expect(buildReviewListPath({ hasEvidenceGap: 'true' })).toBe('/api/rbqm/reviews?hasEvidenceGap=true')
+
+    for (const filters of illegalGapFilters) {
+      expect(() => filterReviewSummaryItems(rows, filters)).toThrow(ApiError)
+      try {
+        filterReviewSummaryItems(rows, filters)
+      } catch (error) {
+        expect(error).toMatchObject({ status: 422 })
+      }
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        const gap = parsed.searchParams.get('hasEvidenceGap')
+        if (gap !== null && gap !== 'true' && gap !== 'false') {
+          return new Response(JSON.stringify({ ok: false, code: 'INVALID_EVIDENCE_GAP_FLAG' }), { status: 422 })
+        }
+        return new Response(JSON.stringify(makeEnvelope(rows)), { status: 200 })
+      }),
+    )
+    for (const filters of illegalGapFilters) {
+      const { result } = renderHook(() => useReviewList(filters), { wrapper: Harness })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.error).toMatchObject({ status: 422 })
+      expect(result.current.data).toBeUndefined()
+    }
+
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (raw.includes('api/rbqm-offline.json')) {
+          return new Response(JSON.stringify(offlineSnapshot), { status: 200 })
+        }
+        throw new Error('offline static environment')
+      }),
+    )
+    for (const filters of illegalGapFilters) {
+      const { result } = renderHook(() => useReviewList(filters), { wrapper: Harness })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.error).toMatchObject({ status: 422 })
+      expect(result.current.data).toBeUndefined()
+    }
+  })
 })

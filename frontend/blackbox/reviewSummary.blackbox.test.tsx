@@ -412,6 +412,17 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       '/api/rbqm/reviews?siteId=SYN-SITE-101&siteId=SYN-SITE-102',
     )
     expect(distinctSites.status).toBe(200)
+    for (const badGap of ['yes', '1', 'on', '0', 'no', 'off', 'TRUE', '', ' ', 'all']) {
+      const badFlag = await send(
+        port,
+        'GET',
+        `/api/rbqm/reviews?hasEvidenceGap=${encodeURIComponent(badGap)}`,
+      )
+      expect(badFlag.status).toBe(422)
+      expect(badFlag.json.code).toBe('INVALID_EVIDENCE_GAP_FLAG')
+    }
+    expect((await send(port, 'GET', '/api/rbqm/reviews?hasEvidenceGap=true')).status).toBe(200)
+    expect((await send(port, 'GET', '/api/rbqm/reviews?hasEvidenceGap=false')).status).toBe(200)
 
     expect(buildReviewListPath({ studyIds: ['SYN-STUDY-001', 'SYN-STUDY-001'] })).toContain(
       'studyId=SYN-STUDY-001&studyId=SYN-STUDY-001',
@@ -423,7 +434,13 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       { studyIds: ['SYN-STUDY-001', 'SYN-STUDY-001'] },
       { siteId: '   ' },
       { siteId: 'REAL-SITE-01' },
+      { hasEvidenceGap: 'yes' as never },
+      { hasEvidenceGap: '' as never },
+      { hasEvidenceGap: '1' as never },
     ]
+    expect(buildReviewListPath({ hasEvidenceGap: 'yes' as never })).toContain('hasEvidenceGap=yes')
+    expect(buildReviewListPath({ hasEvidenceGap: '' as never })).toContain('hasEvidenceGap=')
+    expect(buildReviewListPath({ hasEvidenceGap: '1' as never })).toContain('hasEvidenceGap=1')
     for (const filters of rejectedFilters) {
       const { result, unmount } = renderHook(() => useReviewList(filters), { wrapper: Harness })
       await waitFor(() => expect(result.current.isError).toBe(true))

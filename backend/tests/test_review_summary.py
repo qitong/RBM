@@ -484,6 +484,40 @@ def test_same_study_or_site_filters_are_rejected_and_distinct_or_filters_stay_re
     assert store._exceedance_observations == before_obs
 
 
+def test_has_evidence_gap_accepts_only_literal_true_or_false():
+    rejected = [
+        "?hasEvidenceGap=yes",
+        "?hasEvidenceGap=1",
+        "?hasEvidenceGap=on",
+        "?hasEvidenceGap=0",
+        "?hasEvidenceGap=no",
+        "?hasEvidenceGap=off",
+        "?hasEvidenceGap=TRUE",
+        "?hasEvidenceGap=",
+        "?hasEvidenceGap=%20",
+        "?hasEvidenceGap=all",
+    ]
+    for query in rejected:
+        resp = client.get(f"/api/rbqm/reviews{query}")
+        assert resp.status_code == 422, f"Expected 422 for {query}, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert body["ok"] is False
+        assert body["code"] == "INVALID_EVIDENCE_GAP_FLAG"
+        assert body["isSynthetic"] is True
+
+    omitted = client.get("/api/rbqm/reviews")
+    assert omitted.status_code == 200
+    only_true = client.get("/api/rbqm/reviews", params={"hasEvidenceGap": "true"})
+    only_false = client.get("/api/rbqm/reviews", params={"hasEvidenceGap": "false"})
+    assert only_true.status_code == 200
+    assert only_false.status_code == 200
+    assert all(item["hasEvidenceGap"] is True for item in only_true.json()["data"])
+    assert all(item["hasEvidenceGap"] is False for item in only_false.json()["data"])
+    assert {item["subjectId"] for item in only_true.json()["data"] + only_false.json()["data"]} == {
+        item["subjectId"] for item in omitted.json()["data"]
+    }
+
+
 def test_invalid_non_synthetic_unknown_duplicate_and_extra_query_params_fail_closed_422():
     invalid_queries = [
         "?studyId=REAL-STUDY-01",

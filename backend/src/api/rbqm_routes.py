@@ -192,10 +192,10 @@ def list_reviews(
     request: Request,
     studyId: Annotated[list[str] | None, Query()] = None,
     siteId: Annotated[list[str] | None, Query()] = None,
-    hasEvidenceGap: bool | None = None,
+    hasEvidenceGap: str | None = None,
     evidenceGapCode: str | None = None,
 ):
-    _ = (studyId, siteId, evidenceGapCode)
+    _ = (studyId, siteId, hasEvidenceGap, evidenceGapCode)
     raw_query = request.url.query
     items = list(request.query_params.multi_items())
     try:
@@ -214,12 +214,26 @@ def list_reviews(
                     "UNKNOWN_QUERY_PARAM",
                     "复盘筛选包含未知查询参数，请求已拒绝。",
                 )
-        if len(request.query_params.getlist("hasEvidenceGap")) > 1:
+        raw_gap_flags = request.query_params.getlist("hasEvidenceGap")
+        if len(raw_gap_flags) > 1:
             raise RbqmError(
                 422,
                 "MULTIPLE_EVIDENCE_GAP_FLAGS",
                 "复盘筛选不支持重复传入多个 hasEvidenceGap 参数，请求已拒绝。",
             )
+        if len(raw_gap_flags) == 1:
+            if raw_gap_flags[0] == "true":
+                parsed_has_gap: bool | None = True
+            elif raw_gap_flags[0] == "false":
+                parsed_has_gap = False
+            else:
+                raise RbqmError(
+                    422,
+                    "INVALID_EVIDENCE_GAP_FLAG",
+                    "复盘筛选 hasEvidenceGap 仅支持字面量 true 或 false，非法参数已拒绝。",
+                )
+        else:
+            parsed_has_gap = None
         gap_code_values = request.query_params.getlist("evidenceGapCode")
         if len(gap_code_values) > 1:
             raise RbqmError(
@@ -234,7 +248,7 @@ def list_reviews(
             get_store().list_reviews(
                 study_ids=study_values or None,
                 site_ids=site_values or None,
-                has_evidence_gap=hasEvidenceGap,
+                has_evidence_gap=parsed_has_gap,
                 evidence_gap_code=selected_gap_code,
             )
         )

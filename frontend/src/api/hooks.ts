@@ -984,10 +984,12 @@ export function buildReviewListPath(filters?: ReviewListFilters): string {
   if (filters?.siteId !== undefined) {
     params.set('siteId', filters.siteId)
   }
-  if (filters?.hasEvidenceGap === 'true') {
-    params.set('hasEvidenceGap', 'true')
-  } else if (filters?.hasEvidenceGap === 'false') {
-    params.set('hasEvidenceGap', 'false')
+  if (filters?.hasEvidenceGap !== undefined && filters.hasEvidenceGap !== 'all') {
+    if (filters.hasEvidenceGap === 'true' || filters.hasEvidenceGap === 'false') {
+      params.set('hasEvidenceGap', filters.hasEvidenceGap)
+    } else {
+      params.set('hasEvidenceGap', String(filters.hasEvidenceGap))
+    }
   }
   if (filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null) {
     params.set('evidenceGapCode', filters.evidenceGapCode)
@@ -1054,6 +1056,12 @@ export function filterReviewSummaryItems(
     allowedSites = seenSites
   }
   const gap = filters?.hasEvidenceGap
+  if (gap !== undefined && gap !== 'all' && gap !== 'true' && gap !== 'false') {
+    rejectReviewListFilter(
+      'INVALID_EVIDENCE_GAP_FLAG',
+      '复盘筛选 hasEvidenceGap 仅支持字面量 true 或 false，非法参数已拒绝。',
+    )
+  }
   const gapCode =
     filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null
       ? assertValidEvidenceGapCodeFilter(filters.evidenceGapCode)
