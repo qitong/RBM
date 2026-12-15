@@ -8,9 +8,11 @@ import {
   useReviewPack,
   useStudyCandidates,
   type ReviewExportPackage,
+  type ReviewGapChecklistExportPackage,
   type ReviewRecord,
 } from '../api/hooks'
 import SyntheticNote from '../rbqm/SyntheticNote'
+import ReviewSummaryBoard, { type ReviewSummaryFilterSync } from './ReviewSummaryBoard'
 
 interface PendingPrintRequest {
   requestId: number
@@ -216,9 +218,13 @@ function ReviewPrintView({ review, printedAt }: { review: ReviewRecord; printedA
 
 export interface ReviewPackProps {
   onExported?: (result: { filename: string; payload: ReviewExportPackage }) => void
+  onSummaryExported?: (result: {
+    filename: string
+    payload: ReviewGapChecklistExportPackage
+  }) => void
 }
 
-export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
+export default function ReviewPack({ onExported, onSummaryExported }: ReviewPackProps = {}) {
   const risks = useRbqmRisks()
   const candidates = useStudyCandidates()
 
@@ -247,6 +253,7 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
   const printRequestSeqRef = useRef(0)
   const lastExecutedPrintIdRef = useRef(0)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const detailSectionRef = useRef<HTMLElement | null>(null)
 
   const activePrintSheet = Boolean(
     printOpen
@@ -341,6 +348,23 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
     setPendingPrint(null)
   }
 
+  function handleSummarySelectSubject(subjectId: string) {
+    selectReview(subjectId)
+    if (typeof detailSectionRef.current?.scrollIntoView === 'function') {
+      try {
+        detailSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      } catch {
+        // jsdom does not implement smooth scrollIntoView
+      }
+    }
+  }
+
+  function handleSummarySyncFilter(next: ReviewSummaryFilterSync) {
+    setSelectedStudies(next.studyIds)
+    setSelectedSite(next.siteId ?? '')
+    setGapFilter(next.hasEvidenceGap ?? 'all')
+  }
+
   async function handleExport(subjectId: string) {
     setExportingId(subjectId)
     setExportError(null)
@@ -408,6 +432,13 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
           打开一条合成风险或一条待确认候选，只读它已经绑定的历史阈值。人还没确认时，决定写未确认。
         </p>
       </header>
+
+      <ReviewSummaryBoard
+        embedded
+        onSelectSubject={handleSummarySelectSubject}
+        onSyncFilter={handleSummarySyncFilter}
+        onSummaryExported={onSummaryExported}
+      />
 
       {showFilterPanel && (
         <section aria-label="可复盘记录只读筛选" className="card mb-8 no-print">
@@ -645,7 +676,7 @@ export default function ReviewPack({ onExported }: ReviewPackProps = {}) {
       )}
 
       {openId && (
-        <section className="mt-8" aria-label="复盘">
+        <section ref={detailSectionRef} className="mt-8" aria-label="复盘">
           {review.isLoading && <p className="text-small">加载复盘…</p>}
           {review.isError && <p className="text-red-600">无法加载这条复盘。未改用另一套阈值。</p>}
           {review.data && (

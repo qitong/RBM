@@ -4,10 +4,230 @@
   "dataSourceMode": "synthetic",
   "disclaimer": "合成研究验证数据，非真实临床试验监查证据",
   "datasets": {
-    "/api/rbqm/risks": [],
+    "/api/rbqm/risks": [
+      {
+        "id": "RSK-KRI-101",
+        "studyId": "SYN-STUDY-001",
+        "siteId": "SYN-SITE-101",
+        "scope": "site_kri",
+        "ctqId": "CTQ-ICF",
+        "dimension": "INFORMED CONSENT",
+        "title": "知情同意签署合规性",
+        "metric": "informed_consent_sd",
+        "metricValue": 3.5,
+        "unit": "SD",
+        "level": "action",
+        "status": "Detected",
+        "configVersion": "v1",
+        "rootCause": null,
+        "assignee": null,
+        "dueDate": null,
+        "actionSummary": null,
+        "effectivenessNote": null,
+        "taskId": null,
+        "capaId": null,
+        "boundThreshold": {
+          "traceable": true,
+          "configVersion": "v1",
+          "studyId": "SYN-STUDY-001",
+          "unit": "SD",
+          "warningThreshold": 2.0,
+          "actionThreshold": 3.0,
+          "thresholdId": "THR-KRI-ICF-V1"
+        }
+      },
+      {
+        "id": "RSK-KRI-105",
+        "studyId": "SYN-STUDY-001",
+        "siteId": "SYN-SITE-105",
+        "scope": "site_kri",
+        "ctqId": "CTQ-ICF",
+        "dimension": "INFORMED CONSENT",
+        "title": "知情同意低报信号",
+        "metric": "informed_consent_sd",
+        "metricValue": -3.5,
+        "unit": "SD",
+        "level": "action",
+        "status": "Detected",
+        "configVersion": "v1",
+        "rootCause": null,
+        "assignee": null,
+        "dueDate": null,
+        "actionSummary": null,
+        "effectivenessNote": null,
+        "taskId": null,
+        "capaId": null,
+        "boundThreshold": {
+          "traceable": true,
+          "configVersion": "v1",
+          "studyId": "SYN-STUDY-001",
+          "unit": "SD",
+          "warningThreshold": 2.0,
+          "actionThreshold": 3.0,
+          "thresholdId": "THR-KRI-ICF-V1"
+        }
+      },
+      {
+        "id": "RSK-QTL-001",
+        "studyId": "SYN-STUDY-001",
+        "siteId": null,
+        "scope": "study_qtl",
+        "ctqId": "CTQ-PD",
+        "dimension": "IMPORTANT_PD_PROPORTION",
+        "title": "重要方案偏离比例",
+        "metric": "important_pd_proportion",
+        "metricValue": 0.125,
+        "unit": "proportion",
+        "level": "action",
+        "status": "Detected",
+        "configVersion": "v1",
+        "rootCause": null,
+        "assignee": null,
+        "dueDate": null,
+        "actionSummary": null,
+        "effectivenessNote": null,
+        "taskId": null,
+        "capaId": null,
+        "boundThreshold": {
+          "traceable": true,
+          "configVersion": "v1",
+          "studyId": "SYN-STUDY-001",
+          "unit": "proportion",
+          "warningThreshold": 0.0625,
+          "actionThreshold": 0.125,
+          "thresholdId": "THR-QTL-PD-V1"
+        }
+      },
+      {
+        "id": "RSK-KRI-HIST",
+        "studyId": "SYN-STUDY-001",
+        "siteId": "SYN-SITE-201",
+        "scope": "site_kri",
+        "ctqId": "CTQ-ICF",
+        "dimension": "INFORMED CONSENT",
+        "title": "历史合成闭环",
+        "metric": "informed_consent_sd",
+        "metricValue": 3.5,
+        "unit": "SD",
+        "level": "action",
+        "status": "Closed",
+        "configVersion": "v1",
+        "exceedanceCount": 1,
+        "generatedAt": "2026-10-05T00:00:00Z",
+        "rootCause": "合成根因：旧版知情同意书仍在使用。",
+        "assignee": "合成CRA-甲",
+        "dueDate": "2026-10-20",
+        "actionSummary": "合成中心更换现行版本并复训。",
+        "effectivenessNote": "合成复核：随后两次访视未再使用旧版。",
+        "taskId": "TASK-SYN-003",
+        "capaId": "CAPA-SYN-003",
+        "boundThreshold": {
+          "traceable": true,
+          "configVersion": "v1",
+          "studyId": "SYN-STUDY-001",
+          "unit": "SD",
+          "warningThreshold": 2.0,
+          "actionThreshold": 3.0,
+          "thresholdId": "THR-KRI-ICF-V1"
+        }
+      },
+      {
+        "id": "RSK-KRI-MISSING",
+        "studyId": "SYN-STUDY-001",
+        "siteId": "SYN-SITE-401",
+        "scope": "site_kri",
+        "ctqId": "CTQ-ICF",
+        "dimension": "INFORMED CONSENT",
+        "title": "版本缺失的合成信号",
+        "metric": "informed_consent_sd",
+        "metricValue": 3.5,
+        "unit": "SD",
+        "level": "action",
+        "status": "Detected",
+        "configVersion": "v0",
+        "exceedanceCount": 1,
+        "generatedAt": "2026-11-03T00:00:00Z",
+        "rootCause": null,
+        "assignee": null,
+        "dueDate": null,
+        "actionSummary": null,
+        "effectivenessNote": null,
+        "taskId": null,
+        "capaId": null,
+        "boundThreshold": {
+          "traceable": false,
+          "label": "无法溯源"
+        }
+      },
+      {
+        "id": "RSK-KRI-WRONG-STUDY",
+        "studyId": "SYN-STUDY-002",
+        "siteId": "SYN-SITE-402",
+        "scope": "site_kri",
+        "ctqId": "CTQ-ICF",
+        "dimension": "INFORMED CONSENT",
+        "title": "研究号不符的合成信号",
+        "metric": "informed_consent_sd",
+        "metricValue": 3.5,
+        "unit": "SD",
+        "level": "action",
+        "status": "Detected",
+        "configVersion": "v1",
+        "exceedanceCount": 1,
+        "generatedAt": "2026-11-04T00:00:00Z",
+        "rootCause": null,
+        "assignee": null,
+        "dueDate": null,
+        "actionSummary": null,
+        "effectivenessNote": null,
+        "taskId": null,
+        "capaId": null,
+        "boundThreshold": {
+          "traceable": false,
+          "label": "无法溯源"
+        }
+      },
+      {
+        "id": "RSK-KRI-01",
+        "studyId": "SYN-FICTION-MIST-001",
+        "siteId": "SYN-SITE-101",
+        "scope": "site_kri",
+        "ctqId": "CTQ-ICF",
+        "candidateId": "KRI-01",
+        "dimension": "INFORMED CONSENT",
+        "title": "逾期签署比例",
+        "metric": "overdue_consent_rate",
+        "metricValue": 9,
+        "unit": "百分比",
+        "level": "action",
+        "status": "Detected",
+        "configVersion": "v-mist-1",
+        "exceedanceCount": 1,
+        "generatedAt": "2026-11-18T03:00:00Z",
+        "rootCause": null,
+        "assignee": null,
+        "dueDate": null,
+        "actionSummary": null,
+        "effectivenessNote": null,
+        "taskId": null,
+        "capaId": null,
+        "boundThreshold": {
+          "traceable": true,
+          "configVersion": "v-mist-1",
+          "studyId": "SYN-FICTION-MIST-001",
+          "unit": "百分比",
+          "warningThreshold": 4.0,
+          "actionThreshold": 9.0,
+          "thresholdId": "THR-KRI-01-VMIST1"
+        }
+      }
+    ],
     "/api/rbqm/tasks": [],
     "/api/rbqm/actions": [],
-    "/api/rbqm/audit": { "logs": [], "events": [] },
+    "/api/rbqm/audit": {
+      "logs": [],
+      "events": []
+    },
     "/api/rbqm/capa/efficiency": {
       "avgCycleTimeDays": 0,
       "medianCycleTimeDays": 0,
@@ -15,7 +235,1383 @@
       "bySite": [],
       "byCategory": []
     },
-    "/api/rbqm/sites/comparison": { "seed": 42, "points": [], "visits": {} },
-    "/api/rbqm/thresholds": { "configVersion": "v1", "versions": [], "rules": [] }
+    "/api/rbqm/sites/comparison": {
+      "seed": 42,
+      "points": [],
+      "visits": {}
+    },
+    "/api/rbqm/thresholds": {
+      "configVersion": "v1",
+      "versions": [],
+      "rules": []
+    },
+    "/api/rbqm/study-candidates": {
+      "pending": [],
+      "studyLevel": [],
+      "studyQtlIds": [
+        "RSK-QTL-001"
+      ]
+    },
+    "/api/rbqm/reviews": [
+      {
+        "subjectId": "RSK-KRI-HIST",
+        "subjectKind": "risk",
+        "studyId": "SYN-STUDY-001",
+        "candidateId": null,
+        "siteId": "SYN-SITE-201",
+        "metric": "informed_consent_sd",
+        "level": "action",
+        "exceedanceCount": 1,
+        "traceable": true,
+        "candidateStatus": "未确认",
+        "humanDecision": "未确认",
+        "generatedAt": "2026-10-05T00:00:00Z",
+        "hasEvidenceGap": false,
+        "evidenceGapCount": 0,
+        "evidenceGapCodes": [],
+        "evidenceGaps": [],
+        "isSynthetic": true,
+        "readOnly": true,
+        "autoInferenceDisabled": true,
+        "configVersion": "v1",
+        "unit": "SD",
+        "warningThreshold": 2.0,
+        "actionThreshold": 3.0,
+        "thresholdId": "THR-KRI-ICF-V1"
+      },
+      {
+        "subjectId": "RSK-KRI-MISSING",
+        "subjectKind": "risk",
+        "studyId": "SYN-STUDY-001",
+        "candidateId": null,
+        "siteId": "SYN-SITE-401",
+        "metric": "informed_consent_sd",
+        "level": "action",
+        "exceedanceCount": 1,
+        "traceable": false,
+        "candidateStatus": "未确认",
+        "humanDecision": "未确认",
+        "generatedAt": "2026-11-03T00:00:00Z",
+        "hasEvidenceGap": true,
+        "evidenceGapCount": 5,
+        "evidenceGapCodes": [
+          "HISTORICAL_THRESHOLD_UNTRACEABLE",
+          "ROOT_CAUSE_MISSING",
+          "ACTION_SUMMARY_MISSING",
+          "EFFECTIVENESS_NOTE_MISSING",
+          "AUDIT_TRAIL_MISSING"
+        ],
+        "evidenceGaps": [
+          {
+            "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "label": "历史阈值无法溯源",
+            "detail": "绑定版本或研究号无法溯源。"
+          },
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          },
+          {
+            "code": "AUDIT_TRAIL_MISSING",
+            "label": "关联审计留痕未录入（证据缺口）",
+            "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+          }
+        ],
+        "isSynthetic": true,
+        "readOnly": true,
+        "autoInferenceDisabled": true,
+        "label": "无法溯源"
+      },
+      {
+        "subjectId": "RSK-KRI-WRONG-STUDY",
+        "subjectKind": "risk",
+        "studyId": "SYN-STUDY-002",
+        "candidateId": null,
+        "siteId": "SYN-SITE-402",
+        "metric": "informed_consent_sd",
+        "level": "action",
+        "exceedanceCount": 1,
+        "traceable": false,
+        "candidateStatus": "未确认",
+        "humanDecision": "未确认",
+        "generatedAt": "2026-11-04T00:00:00Z",
+        "hasEvidenceGap": true,
+        "evidenceGapCount": 5,
+        "evidenceGapCodes": [
+          "HISTORICAL_THRESHOLD_UNTRACEABLE",
+          "ROOT_CAUSE_MISSING",
+          "ACTION_SUMMARY_MISSING",
+          "EFFECTIVENESS_NOTE_MISSING",
+          "AUDIT_TRAIL_MISSING"
+        ],
+        "evidenceGaps": [
+          {
+            "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "label": "历史阈值无法溯源",
+            "detail": "绑定版本或研究号无法溯源。"
+          },
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          },
+          {
+            "code": "AUDIT_TRAIL_MISSING",
+            "label": "关联审计留痕未录入（证据缺口）",
+            "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+          }
+        ],
+        "isSynthetic": true,
+        "readOnly": true,
+        "autoInferenceDisabled": true,
+        "label": "无法溯源"
+      },
+      {
+        "subjectId": "RSK-KRI-01",
+        "subjectKind": "risk",
+        "studyId": "SYN-FICTION-MIST-001",
+        "candidateId": "KRI-01",
+        "siteId": "SYN-SITE-101",
+        "metric": "overdue_consent_rate",
+        "level": "action",
+        "exceedanceCount": 1,
+        "traceable": true,
+        "candidateStatus": "未确认",
+        "humanDecision": "未确认",
+        "generatedAt": "2026-11-18T03:00:00Z",
+        "hasEvidenceGap": true,
+        "evidenceGapCount": 3,
+        "evidenceGapCodes": [
+          "ROOT_CAUSE_MISSING",
+          "ACTION_SUMMARY_MISSING",
+          "EFFECTIVENESS_NOTE_MISSING"
+        ],
+        "evidenceGaps": [
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          }
+        ],
+        "isSynthetic": true,
+        "readOnly": true,
+        "autoInferenceDisabled": true,
+        "configVersion": "v-mist-1",
+        "unit": "百分比",
+        "warningThreshold": 4.0,
+        "actionThreshold": 9.0,
+        "thresholdId": "THR-KRI-01-VMIST1"
+      }
+    ],
+    "/api/rbqm/reviews/RSK-KRI-HIST": {
+      "subjectId": "RSK-KRI-HIST",
+      "subjectKind": "risk",
+      "studyId": "SYN-STUDY-001",
+      "candidateId": null,
+      "readOnly": true,
+      "exceedanceCount": 1,
+      "candidateStatus": "未确认",
+      "humanDecision": "未确认",
+      "generatedAt": "2026-10-05T00:00:00Z",
+      "studyQtlIds": [
+        "RSK-QTL-001"
+      ],
+      "traceable": true,
+      "configVersion": "v1",
+      "unit": "SD",
+      "warningThreshold": 2.0,
+      "actionThreshold": 3.0,
+      "thresholdId": "THR-KRI-ICF-V1",
+      "rcaEvidence": {
+        "autoInferenceDisabled": true,
+        "disclaimer": "不含自动根因推断，规则触发不等同于已证实根因",
+        "triggerFact": {
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "level": "action",
+          "scope": "site_kri",
+          "siteId": "SYN-SITE-201",
+          "observations": [],
+          "configVersion": "v1",
+          "unit": "SD",
+          "warningThreshold": 2.0,
+          "actionThreshold": 3.0,
+          "thresholdId": "THR-KRI-ICF-V1"
+        },
+        "auditTrail": [
+          {
+            "id": "AUD-0004",
+            "eventType": "TRANSITION",
+            "actor": "合成质量员甲",
+            "timestamp": "2026-10-20T00:00:00Z",
+            "fromStatus": "Effectiveness_Check",
+            "toStatus": "Closed",
+            "note": "历史合成例子已关闭。"
+          }
+        ],
+        "humanAssessment": {
+          "sourceLabel": "人工录入研判",
+          "rootCause": {
+            "entered": true,
+            "value": "合成根因：旧版知情同意书仍在使用。",
+            "displayText": "人工录入研判：合成根因：旧版知情同意书仍在使用。"
+          },
+          "actionSummary": {
+            "entered": true,
+            "value": "合成中心更换现行版本并复训。",
+            "displayText": "人工录入研判：合成中心更换现行版本并复训。"
+          },
+          "effectivenessNote": {
+            "entered": true,
+            "value": "合成复核：随后两次访视未再使用旧版。",
+            "displayText": "人工录入研判：合成复核：随后两次访视未再使用旧版。"
+          }
+        },
+        "evidenceGaps": []
+      }
+    },
+    "/api/rbqm/reviews/RSK-KRI-MISSING": {
+      "subjectId": "RSK-KRI-MISSING",
+      "subjectKind": "risk",
+      "studyId": "SYN-STUDY-001",
+      "candidateId": null,
+      "readOnly": true,
+      "exceedanceCount": 1,
+      "candidateStatus": "未确认",
+      "humanDecision": "未确认",
+      "generatedAt": "2026-11-03T00:00:00Z",
+      "studyQtlIds": [
+        "RSK-QTL-001"
+      ],
+      "traceable": false,
+      "label": "无法溯源",
+      "rcaEvidence": {
+        "autoInferenceDisabled": true,
+        "disclaimer": "不含自动根因推断，规则触发不等同于已证实根因",
+        "triggerFact": {
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "level": "action",
+          "scope": "site_kri",
+          "siteId": "SYN-SITE-401",
+          "observations": [],
+          "configVersion": null,
+          "unit": null,
+          "warningThreshold": null,
+          "actionThreshold": null,
+          "thresholdId": null
+        },
+        "auditTrail": [],
+        "humanAssessment": {
+          "sourceLabel": "人工录入研判",
+          "rootCause": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "actionSummary": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "effectivenessNote": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          }
+        },
+        "evidenceGaps": [
+          {
+            "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "label": "历史阈值无法溯源",
+            "detail": "绑定版本或研究号无法溯源。"
+          },
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          },
+          {
+            "code": "AUDIT_TRAIL_MISSING",
+            "label": "关联审计留痕未录入（证据缺口）",
+            "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+          }
+        ]
+      }
+    },
+    "/api/rbqm/reviews/RSK-KRI-WRONG-STUDY": {
+      "subjectId": "RSK-KRI-WRONG-STUDY",
+      "subjectKind": "risk",
+      "studyId": "SYN-STUDY-002",
+      "candidateId": null,
+      "readOnly": true,
+      "exceedanceCount": 1,
+      "candidateStatus": "未确认",
+      "humanDecision": "未确认",
+      "generatedAt": "2026-11-04T00:00:00Z",
+      "studyQtlIds": [],
+      "traceable": false,
+      "label": "无法溯源",
+      "rcaEvidence": {
+        "autoInferenceDisabled": true,
+        "disclaimer": "不含自动根因推断，规则触发不等同于已证实根因",
+        "triggerFact": {
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "level": "action",
+          "scope": "site_kri",
+          "siteId": "SYN-SITE-402",
+          "observations": [],
+          "configVersion": null,
+          "unit": null,
+          "warningThreshold": null,
+          "actionThreshold": null,
+          "thresholdId": null
+        },
+        "auditTrail": [],
+        "humanAssessment": {
+          "sourceLabel": "人工录入研判",
+          "rootCause": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "actionSummary": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "effectivenessNote": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          }
+        },
+        "evidenceGaps": [
+          {
+            "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "label": "历史阈值无法溯源",
+            "detail": "绑定版本或研究号无法溯源。"
+          },
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          },
+          {
+            "code": "AUDIT_TRAIL_MISSING",
+            "label": "关联审计留痕未录入（证据缺口）",
+            "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+          }
+        ]
+      }
+    },
+    "/api/rbqm/reviews/RSK-KRI-01": {
+      "subjectId": "RSK-KRI-01",
+      "subjectKind": "risk",
+      "studyId": "SYN-FICTION-MIST-001",
+      "candidateId": "KRI-01",
+      "readOnly": true,
+      "exceedanceCount": 1,
+      "candidateStatus": "未确认",
+      "humanDecision": "未确认",
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "studyQtlIds": [],
+      "traceable": true,
+      "configVersion": "v-mist-1",
+      "unit": "百分比",
+      "warningThreshold": 4.0,
+      "actionThreshold": 9.0,
+      "thresholdId": "THR-KRI-01-VMIST1",
+      "rcaEvidence": {
+        "autoInferenceDisabled": true,
+        "disclaimer": "不含自动根因推断，规则触发不等同于已证实根因",
+        "triggerFact": {
+          "metric": "overdue_consent_rate",
+          "metricValue": 9,
+          "level": "action",
+          "scope": "site_kri",
+          "siteId": "SYN-SITE-101",
+          "observations": [],
+          "configVersion": "v-mist-1",
+          "unit": "百分比",
+          "warningThreshold": 4.0,
+          "actionThreshold": 9.0,
+          "thresholdId": "THR-KRI-01-VMIST1"
+        },
+        "auditTrail": [
+          {
+            "id": "AUD-0005",
+            "eventType": "RISK_DETECTED",
+            "actor": "合成规则引擎",
+            "timestamp": "2026-11-18T03:00:00Z",
+            "fromStatus": null,
+            "toStatus": "Detected",
+            "note": "合成逾期签署比例达到绑定行动界限。"
+          }
+        ],
+        "humanAssessment": {
+          "sourceLabel": "人工录入研判",
+          "rootCause": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "actionSummary": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "effectivenessNote": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          }
+        },
+        "evidenceGaps": [
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          }
+        ]
+      }
+    },
+    "/api/rbqm/reviews/KRI-01": {
+      "subjectId": "RSK-KRI-01",
+      "subjectKind": "risk",
+      "studyId": "SYN-FICTION-MIST-001",
+      "candidateId": "KRI-01",
+      "readOnly": true,
+      "exceedanceCount": 1,
+      "candidateStatus": "未确认",
+      "humanDecision": "未确认",
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "studyQtlIds": [],
+      "traceable": true,
+      "configVersion": "v-mist-1",
+      "unit": "百分比",
+      "warningThreshold": 4.0,
+      "actionThreshold": 9.0,
+      "thresholdId": "THR-KRI-01-VMIST1",
+      "rcaEvidence": {
+        "autoInferenceDisabled": true,
+        "disclaimer": "不含自动根因推断，规则触发不等同于已证实根因",
+        "triggerFact": {
+          "metric": "overdue_consent_rate",
+          "metricValue": 9,
+          "level": "action",
+          "scope": "site_kri",
+          "siteId": "SYN-SITE-101",
+          "observations": [],
+          "configVersion": "v-mist-1",
+          "unit": "百分比",
+          "warningThreshold": 4.0,
+          "actionThreshold": 9.0,
+          "thresholdId": "THR-KRI-01-VMIST1"
+        },
+        "auditTrail": [
+          {
+            "id": "AUD-0005",
+            "eventType": "RISK_DETECTED",
+            "actor": "合成规则引擎",
+            "timestamp": "2026-11-18T03:00:00Z",
+            "fromStatus": null,
+            "toStatus": "Detected",
+            "note": "合成逾期签署比例达到绑定行动界限。"
+          }
+        ],
+        "humanAssessment": {
+          "sourceLabel": "人工录入研判",
+          "rootCause": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "actionSummary": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          },
+          "effectivenessNote": {
+            "entered": false,
+            "value": null,
+            "displayText": "未录入（证据缺口）"
+          }
+        },
+        "evidenceGaps": [
+          {
+            "code": "ROOT_CAUSE_MISSING",
+            "label": "根因未录入（证据缺口）",
+            "detail": "根因未录入（证据缺口）。"
+          },
+          {
+            "code": "ACTION_SUMMARY_MISSING",
+            "label": "处置摘要未录入（证据缺口）",
+            "detail": "处置摘要未录入（证据缺口）。"
+          },
+          {
+            "code": "EFFECTIVENESS_NOTE_MISSING",
+            "label": "有效性验证说明未录入（证据缺口）",
+            "detail": "有效性验证说明未录入（证据缺口）。"
+          }
+        ]
+      }
+    },
+    "/api/rbqm/review-summary": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "disclaimer": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "studyFilter": null,
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openableCount": 4,
+        "completeEvidenceCount": 1,
+        "withEvidenceGapsCount": 3,
+        "untraceableThresholdCount": 2,
+        "unopenableCount": 3
+      },
+      "gapDistribution": [
+        {
+          "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+          "label": "历史阈值无法溯源",
+          "subjectCount": 2,
+          "subjectIds": [
+            "RSK-KRI-MISSING",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "ROOT_CAUSE_MISSING",
+          "label": "根因未录入（证据缺口）",
+          "subjectCount": 3,
+          "subjectIds": [
+            "RSK-KRI-MISSING",
+            "RSK-KRI-WRONG-STUDY",
+            "RSK-KRI-01"
+          ]
+        },
+        {
+          "code": "ACTION_SUMMARY_MISSING",
+          "label": "处置摘要未录入（证据缺口）",
+          "subjectCount": 3,
+          "subjectIds": [
+            "RSK-KRI-MISSING",
+            "RSK-KRI-WRONG-STUDY",
+            "RSK-KRI-01"
+          ]
+        },
+        {
+          "code": "EFFECTIVENESS_NOTE_MISSING",
+          "label": "有效性验证说明未录入（证据缺口）",
+          "subjectCount": 3,
+          "subjectIds": [
+            "RSK-KRI-MISSING",
+            "RSK-KRI-WRONG-STUDY",
+            "RSK-KRI-01"
+          ]
+        },
+        {
+          "code": "AUDIT_TRAIL_MISSING",
+          "label": "关联审计留痕未录入（证据缺口）",
+          "subjectCount": 2,
+          "subjectIds": [
+            "RSK-KRI-MISSING",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "CANDIDATE_OBSERVATIONS_MISSING",
+          "label": "候选观测明细未录入（证据缺口）",
+          "subjectCount": 0,
+          "subjectIds": []
+        }
+      ],
+      "siteBreakdown": [
+        {
+          "studyId": "SYN-FICTION-MIST-001",
+          "siteId": "SYN-SITE-101",
+          "scopeLabel": "中心级 · SYN-SITE-101",
+          "openableCount": 1,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 1,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 0
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scopeLabel": "研究级 · 全研究",
+          "openableCount": 0,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 1
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scopeLabel": "中心级 · SYN-SITE-101",
+          "openableCount": 0,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 1
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scopeLabel": "中心级 · SYN-SITE-105",
+          "openableCount": 0,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 1
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-201",
+          "scopeLabel": "中心级 · SYN-SITE-201",
+          "openableCount": 1,
+          "completeEvidenceCount": 1,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 0
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scopeLabel": "中心级 · SYN-SITE-401",
+          "openableCount": 1,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 1,
+          "untraceableThresholdCount": 1,
+          "unopenableCount": 0
+        },
+        {
+          "studyId": "SYN-STUDY-002",
+          "siteId": "SYN-SITE-402",
+          "scopeLabel": "中心级 · SYN-SITE-402",
+          "openableCount": 1,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 1,
+          "untraceableThresholdCount": 1,
+          "unopenableCount": 0
+        }
+      ],
+      "openGapChecklist": [
+        {
+          "subjectId": "RSK-KRI-MISSING",
+          "candidateId": null,
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-03T00:00:00Z",
+          "traceable": false,
+          "candidateStatus": "未确认",
+          "humanDecision": "未确认",
+          "gapCount": 5,
+          "evidenceGapCodes": [
+            "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "ROOT_CAUSE_MISSING",
+            "ACTION_SUMMARY_MISSING",
+            "EFFECTIVENESS_NOTE_MISSING",
+            "AUDIT_TRAIL_MISSING"
+          ],
+          "evidenceGaps": [
+            {
+              "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+              "label": "历史阈值无法溯源",
+              "detail": "绑定版本或研究号无法溯源。"
+            },
+            {
+              "code": "ROOT_CAUSE_MISSING",
+              "label": "根因未录入（证据缺口）",
+              "detail": "根因未录入（证据缺口）。"
+            },
+            {
+              "code": "ACTION_SUMMARY_MISSING",
+              "label": "处置摘要未录入（证据缺口）",
+              "detail": "处置摘要未录入（证据缺口）。"
+            },
+            {
+              "code": "EFFECTIVENESS_NOTE_MISSING",
+              "label": "有效性验证说明未录入（证据缺口）",
+              "detail": "有效性验证说明未录入（证据缺口）。"
+            },
+            {
+              "code": "AUDIT_TRAIL_MISSING",
+              "label": "关联审计留痕未录入（证据缺口）",
+              "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+            }
+          ],
+          "label": "无法溯源"
+        },
+        {
+          "subjectId": "RSK-KRI-WRONG-STUDY",
+          "candidateId": null,
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-002",
+          "siteId": "SYN-SITE-402",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-04T00:00:00Z",
+          "traceable": false,
+          "candidateStatus": "未确认",
+          "humanDecision": "未确认",
+          "gapCount": 5,
+          "evidenceGapCodes": [
+            "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "ROOT_CAUSE_MISSING",
+            "ACTION_SUMMARY_MISSING",
+            "EFFECTIVENESS_NOTE_MISSING",
+            "AUDIT_TRAIL_MISSING"
+          ],
+          "evidenceGaps": [
+            {
+              "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+              "label": "历史阈值无法溯源",
+              "detail": "绑定版本或研究号无法溯源。"
+            },
+            {
+              "code": "ROOT_CAUSE_MISSING",
+              "label": "根因未录入（证据缺口）",
+              "detail": "根因未录入（证据缺口）。"
+            },
+            {
+              "code": "ACTION_SUMMARY_MISSING",
+              "label": "处置摘要未录入（证据缺口）",
+              "detail": "处置摘要未录入（证据缺口）。"
+            },
+            {
+              "code": "EFFECTIVENESS_NOTE_MISSING",
+              "label": "有效性验证说明未录入（证据缺口）",
+              "detail": "有效性验证说明未录入（证据缺口）。"
+            },
+            {
+              "code": "AUDIT_TRAIL_MISSING",
+              "label": "关联审计留痕未录入（证据缺口）",
+              "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+            }
+          ],
+          "label": "无法溯源"
+        },
+        {
+          "subjectId": "RSK-KRI-01",
+          "candidateId": "KRI-01",
+          "subjectKind": "risk",
+          "studyId": "SYN-FICTION-MIST-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "metric": "overdue_consent_rate",
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-18T03:00:00Z",
+          "traceable": true,
+          "candidateStatus": "未确认",
+          "humanDecision": "未确认",
+          "gapCount": 3,
+          "evidenceGapCodes": [
+            "ROOT_CAUSE_MISSING",
+            "ACTION_SUMMARY_MISSING",
+            "EFFECTIVENESS_NOTE_MISSING"
+          ],
+          "evidenceGaps": [
+            {
+              "code": "ROOT_CAUSE_MISSING",
+              "label": "根因未录入（证据缺口）",
+              "detail": "根因未录入（证据缺口）。"
+            },
+            {
+              "code": "ACTION_SUMMARY_MISSING",
+              "label": "处置摘要未录入（证据缺口）",
+              "detail": "处置摘要未录入（证据缺口）。"
+            },
+            {
+              "code": "EFFECTIVENESS_NOTE_MISSING",
+              "label": "有效性验证说明未录入（证据缺口）",
+              "detail": "有效性验证说明未录入（证据缺口）。"
+            }
+          ],
+          "configVersion": "v-mist-1",
+          "unit": "百分比",
+          "warningThreshold": 4.0,
+          "actionThreshold": 9.0,
+          "thresholdId": "THR-KRI-01-VMIST1"
+        }
+      ],
+      "unopenableItems": [
+        {
+          "subjectId": "RSK-KRI-101",
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "reasonCode": "REVIEW_NOT_OPENABLE",
+          "reasonLabel": "没有记下越界次数和生成时间，不能打开复盘。"
+        },
+        {
+          "subjectId": "RSK-KRI-105",
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "reasonCode": "REVIEW_NOT_OPENABLE",
+          "reasonLabel": "没有记下越界次数和生成时间，不能打开复盘。"
+        },
+        {
+          "subjectId": "RSK-QTL-001",
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scope": "study_qtl",
+          "metric": "important_pd_proportion",
+          "reasonCode": "REVIEW_NOT_OPENABLE",
+          "reasonLabel": "没有记下越界次数和生成时间，不能打开复盘。"
+        }
+      ]
+    },
+    "/api/rbqm/review-summary?studyId=SYN-STUDY-001": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "disclaimer": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "studyFilter": "SYN-STUDY-001",
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openableCount": 2,
+        "completeEvidenceCount": 1,
+        "withEvidenceGapsCount": 1,
+        "untraceableThresholdCount": 1,
+        "unopenableCount": 3
+      },
+      "gapDistribution": [
+        {
+          "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+          "label": "历史阈值无法溯源",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-MISSING"
+          ]
+        },
+        {
+          "code": "ROOT_CAUSE_MISSING",
+          "label": "根因未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-MISSING"
+          ]
+        },
+        {
+          "code": "ACTION_SUMMARY_MISSING",
+          "label": "处置摘要未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-MISSING"
+          ]
+        },
+        {
+          "code": "EFFECTIVENESS_NOTE_MISSING",
+          "label": "有效性验证说明未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-MISSING"
+          ]
+        },
+        {
+          "code": "AUDIT_TRAIL_MISSING",
+          "label": "关联审计留痕未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-MISSING"
+          ]
+        },
+        {
+          "code": "CANDIDATE_OBSERVATIONS_MISSING",
+          "label": "候选观测明细未录入（证据缺口）",
+          "subjectCount": 0,
+          "subjectIds": []
+        }
+      ],
+      "siteBreakdown": [
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scopeLabel": "研究级 · 全研究",
+          "openableCount": 0,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 1
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scopeLabel": "中心级 · SYN-SITE-101",
+          "openableCount": 0,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 1
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scopeLabel": "中心级 · SYN-SITE-105",
+          "openableCount": 0,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 1
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-201",
+          "scopeLabel": "中心级 · SYN-SITE-201",
+          "openableCount": 1,
+          "completeEvidenceCount": 1,
+          "withEvidenceGapsCount": 0,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 0
+        },
+        {
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scopeLabel": "中心级 · SYN-SITE-401",
+          "openableCount": 1,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 1,
+          "untraceableThresholdCount": 1,
+          "unopenableCount": 0
+        }
+      ],
+      "openGapChecklist": [
+        {
+          "subjectId": "RSK-KRI-MISSING",
+          "candidateId": null,
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-03T00:00:00Z",
+          "traceable": false,
+          "candidateStatus": "未确认",
+          "humanDecision": "未确认",
+          "gapCount": 5,
+          "evidenceGapCodes": [
+            "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "ROOT_CAUSE_MISSING",
+            "ACTION_SUMMARY_MISSING",
+            "EFFECTIVENESS_NOTE_MISSING",
+            "AUDIT_TRAIL_MISSING"
+          ],
+          "evidenceGaps": [
+            {
+              "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+              "label": "历史阈值无法溯源",
+              "detail": "绑定版本或研究号无法溯源。"
+            },
+            {
+              "code": "ROOT_CAUSE_MISSING",
+              "label": "根因未录入（证据缺口）",
+              "detail": "根因未录入（证据缺口）。"
+            },
+            {
+              "code": "ACTION_SUMMARY_MISSING",
+              "label": "处置摘要未录入（证据缺口）",
+              "detail": "处置摘要未录入（证据缺口）。"
+            },
+            {
+              "code": "EFFECTIVENESS_NOTE_MISSING",
+              "label": "有效性验证说明未录入（证据缺口）",
+              "detail": "有效性验证说明未录入（证据缺口）。"
+            },
+            {
+              "code": "AUDIT_TRAIL_MISSING",
+              "label": "关联审计留痕未录入（证据缺口）",
+              "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+            }
+          ],
+          "label": "无法溯源"
+        }
+      ],
+      "unopenableItems": [
+        {
+          "subjectId": "RSK-KRI-101",
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "reasonCode": "REVIEW_NOT_OPENABLE",
+          "reasonLabel": "没有记下越界次数和生成时间，不能打开复盘。"
+        },
+        {
+          "subjectId": "RSK-KRI-105",
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "reasonCode": "REVIEW_NOT_OPENABLE",
+          "reasonLabel": "没有记下越界次数和生成时间，不能打开复盘。"
+        },
+        {
+          "subjectId": "RSK-QTL-001",
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scope": "study_qtl",
+          "metric": "important_pd_proportion",
+          "reasonCode": "REVIEW_NOT_OPENABLE",
+          "reasonLabel": "没有记下越界次数和生成时间，不能打开复盘。"
+        }
+      ]
+    },
+    "/api/rbqm/review-summary?studyId=SYN-FICTION-MIST-001": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "disclaimer": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "studyFilter": "SYN-FICTION-MIST-001",
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openableCount": 1,
+        "completeEvidenceCount": 0,
+        "withEvidenceGapsCount": 1,
+        "untraceableThresholdCount": 0,
+        "unopenableCount": 0
+      },
+      "gapDistribution": [
+        {
+          "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+          "label": "历史阈值无法溯源",
+          "subjectCount": 0,
+          "subjectIds": []
+        },
+        {
+          "code": "ROOT_CAUSE_MISSING",
+          "label": "根因未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-01"
+          ]
+        },
+        {
+          "code": "ACTION_SUMMARY_MISSING",
+          "label": "处置摘要未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-01"
+          ]
+        },
+        {
+          "code": "EFFECTIVENESS_NOTE_MISSING",
+          "label": "有效性验证说明未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-01"
+          ]
+        },
+        {
+          "code": "AUDIT_TRAIL_MISSING",
+          "label": "关联审计留痕未录入（证据缺口）",
+          "subjectCount": 0,
+          "subjectIds": []
+        },
+        {
+          "code": "CANDIDATE_OBSERVATIONS_MISSING",
+          "label": "候选观测明细未录入（证据缺口）",
+          "subjectCount": 0,
+          "subjectIds": []
+        }
+      ],
+      "siteBreakdown": [
+        {
+          "studyId": "SYN-FICTION-MIST-001",
+          "siteId": "SYN-SITE-101",
+          "scopeLabel": "中心级 · SYN-SITE-101",
+          "openableCount": 1,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 1,
+          "untraceableThresholdCount": 0,
+          "unopenableCount": 0
+        }
+      ],
+      "openGapChecklist": [
+        {
+          "subjectId": "RSK-KRI-01",
+          "candidateId": "KRI-01",
+          "subjectKind": "risk",
+          "studyId": "SYN-FICTION-MIST-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "metric": "overdue_consent_rate",
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-18T03:00:00Z",
+          "traceable": true,
+          "candidateStatus": "未确认",
+          "humanDecision": "未确认",
+          "gapCount": 3,
+          "evidenceGapCodes": [
+            "ROOT_CAUSE_MISSING",
+            "ACTION_SUMMARY_MISSING",
+            "EFFECTIVENESS_NOTE_MISSING"
+          ],
+          "evidenceGaps": [
+            {
+              "code": "ROOT_CAUSE_MISSING",
+              "label": "根因未录入（证据缺口）",
+              "detail": "根因未录入（证据缺口）。"
+            },
+            {
+              "code": "ACTION_SUMMARY_MISSING",
+              "label": "处置摘要未录入（证据缺口）",
+              "detail": "处置摘要未录入（证据缺口）。"
+            },
+            {
+              "code": "EFFECTIVENESS_NOTE_MISSING",
+              "label": "有效性验证说明未录入（证据缺口）",
+              "detail": "有效性验证说明未录入（证据缺口）。"
+            }
+          ],
+          "configVersion": "v-mist-1",
+          "unit": "百分比",
+          "warningThreshold": 4.0,
+          "actionThreshold": 9.0,
+          "thresholdId": "THR-KRI-01-VMIST1"
+        }
+      ],
+      "unopenableItems": []
+    },
+    "/api/rbqm/review-summary?studyId=SYN-STUDY-002": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "disclaimer": "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态",
+      "studyFilter": "SYN-STUDY-002",
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openableCount": 1,
+        "completeEvidenceCount": 0,
+        "withEvidenceGapsCount": 1,
+        "untraceableThresholdCount": 1,
+        "unopenableCount": 0
+      },
+      "gapDistribution": [
+        {
+          "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+          "label": "历史阈值无法溯源",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "ROOT_CAUSE_MISSING",
+          "label": "根因未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "ACTION_SUMMARY_MISSING",
+          "label": "处置摘要未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "EFFECTIVENESS_NOTE_MISSING",
+          "label": "有效性验证说明未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "AUDIT_TRAIL_MISSING",
+          "label": "关联审计留痕未录入（证据缺口）",
+          "subjectCount": 1,
+          "subjectIds": [
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "CANDIDATE_OBSERVATIONS_MISSING",
+          "label": "候选观测明细未录入（证据缺口）",
+          "subjectCount": 0,
+          "subjectIds": []
+        }
+      ],
+      "siteBreakdown": [
+        {
+          "studyId": "SYN-STUDY-002",
+          "siteId": "SYN-SITE-402",
+          "scopeLabel": "中心级 · SYN-SITE-402",
+          "openableCount": 1,
+          "completeEvidenceCount": 0,
+          "withEvidenceGapsCount": 1,
+          "untraceableThresholdCount": 1,
+          "unopenableCount": 0
+        }
+      ],
+      "openGapChecklist": [
+        {
+          "subjectId": "RSK-KRI-WRONG-STUDY",
+          "candidateId": null,
+          "subjectKind": "risk",
+          "studyId": "SYN-STUDY-002",
+          "siteId": "SYN-SITE-402",
+          "scope": "site_kri",
+          "metric": "informed_consent_sd",
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-04T00:00:00Z",
+          "traceable": false,
+          "candidateStatus": "未确认",
+          "humanDecision": "未确认",
+          "gapCount": 5,
+          "evidenceGapCodes": [
+            "HISTORICAL_THRESHOLD_UNTRACEABLE",
+            "ROOT_CAUSE_MISSING",
+            "ACTION_SUMMARY_MISSING",
+            "EFFECTIVENESS_NOTE_MISSING",
+            "AUDIT_TRAIL_MISSING"
+          ],
+          "evidenceGaps": [
+            {
+              "code": "HISTORICAL_THRESHOLD_UNTRACEABLE",
+              "label": "历史阈值无法溯源",
+              "detail": "绑定版本或研究号无法溯源。"
+            },
+            {
+              "code": "ROOT_CAUSE_MISSING",
+              "label": "根因未录入（证据缺口）",
+              "detail": "根因未录入（证据缺口）。"
+            },
+            {
+              "code": "ACTION_SUMMARY_MISSING",
+              "label": "处置摘要未录入（证据缺口）",
+              "detail": "处置摘要未录入（证据缺口）。"
+            },
+            {
+              "code": "EFFECTIVENESS_NOTE_MISSING",
+              "label": "有效性验证说明未录入（证据缺口）",
+              "detail": "有效性验证说明未录入（证据缺口）。"
+            },
+            {
+              "code": "AUDIT_TRAIL_MISSING",
+              "label": "关联审计留痕未录入（证据缺口）",
+              "detail": "当前主体的关联审计留痕未录入（证据缺口）。"
+            }
+          ],
+          "label": "无法溯源"
+        }
+      ],
+      "unopenableItems": []
+    }
   }
 }

@@ -15,6 +15,22 @@ import {
   type OptimizerUncoveredRisk,
   type ResourceOptimizerResult,
 } from '../rbqm/resourceOptimizerStatic'
+import {
+  EVIDENCE_GAP_CATALOG,
+  REVIEW_SUMMARY_BANNER_TEXT,
+  REVIEW_SUMMARY_WATERMARK,
+  evaluateReviewSummaryStatic,
+  isReviewGapChecklistExportPackage,
+  isReviewSummaryData,
+  type ReviewEvidenceGap,
+  type ReviewGapChecklistExportPackage,
+  type ReviewGapDistributionItem,
+  type ReviewOpenGapChecklistItem,
+  type ReviewSiteBreakdownItem,
+  type ReviewSummaryData,
+  type ReviewSummaryTotals,
+  type ReviewUnopenableItem,
+} from '../rbqm/reviewSummaryStatic'
 
 export interface Site {
   id: string
@@ -981,6 +997,101 @@ export async function fetchReviewExport(subjectId: string): Promise<ReviewExport
     throw new Error('review export contract mismatch')
   }
   return raw
+}
+
+export {
+  EVIDENCE_GAP_CATALOG,
+  REVIEW_SUMMARY_BANNER_TEXT,
+  REVIEW_SUMMARY_WATERMARK,
+  evaluateReviewSummaryStatic,
+  isReviewGapChecklistExportPackage,
+  isReviewSummaryData,
+}
+
+export type {
+  ReviewEvidenceGap,
+  ReviewGapChecklistExportPackage,
+  ReviewGapDistributionItem,
+  ReviewOpenGapChecklistItem,
+  ReviewSiteBreakdownItem,
+  ReviewSummaryData,
+  ReviewSummaryTotals,
+  ReviewUnopenableItem,
+}
+
+export interface ReviewSummaryEnvelope {
+  data: ReviewSummaryData
+  fallbackActive: boolean
+}
+
+export function buildReviewSummaryPath(studyId?: string | null): string {
+  if (studyId === undefined || studyId === null) {
+    return '/api/rbqm/review-summary'
+  }
+  const params = new URLSearchParams()
+  params.set('studyId', studyId)
+  return `/api/rbqm/review-summary?${params.toString()}`
+}
+
+export async function fetchReviewSummary(
+  studyId?: string | null,
+): Promise<ReviewSummaryEnvelope> {
+  const normalized = studyId === undefined ? null : studyId
+  const path = buildReviewSummaryPath(normalized)
+  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+
+  if (!explicitStaticFallback) {
+    const raw = await apiGetStrict<unknown>(path)
+    if (!isObject(raw) || raw.isSynthetic !== true || !('data' in raw)) {
+      throw new Error('review summary envelope mismatch')
+    }
+    const body = unwrapContract<unknown>(raw)
+    if (!isReviewSummaryData(body)) {
+      throw new Error('review summary contract mismatch')
+    }
+    return {
+      data: body,
+      fallbackActive: raw.fallbackActive === true,
+    }
+  }
+
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  try {
+    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+    const text = await res.text()
+    if (res.ok && text) {
+      const parsed = JSON.parse(text) as unknown
+      if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
+        const body = unwrapContract<unknown>(parsed)
+        if (isReviewSummaryData(body)) {
+          return {
+            data: body,
+            fallbackActive: parsed.fallbackActive === true,
+          }
+        }
+      }
+    }
+    if (res.status === 422 && text) {
+      throw new ApiError(422, text)
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) {
+      throw error
+    }
+  }
+
+  return {
+    data: evaluateReviewSummaryStatic(normalized),
+    fallbackActive: true,
+  }
+}
+
+export function useReviewSummary(studyId?: string | null) {
+  const normalized = studyId === undefined ? null : studyId
+  return useQuery({
+    queryKey: ['rbqm-review-summary', normalized ?? 'ALL'],
+    queryFn: () => fetchReviewSummary(normalized),
+  })
 }
 
 export type {

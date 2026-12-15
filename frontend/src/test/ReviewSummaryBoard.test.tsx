@@ -1,0 +1,411 @@
+import { useState, type ReactNode } from 'react'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import offlineSnapshot from '../../public/api/rbqm-offline.json'
+import ReviewSummaryBoard from '../components/ReviewSummaryBoard'
+import ReviewPack from '../components/ReviewPack'
+import {
+  REVIEW_SUMMARY_BANNER_TEXT,
+  REVIEW_SUMMARY_WATERMARK,
+  evaluateReviewSummaryStatic,
+  isReviewGapChecklistExportPackage,
+  isReviewSummaryData,
+  type ReviewGapChecklistExportPackage,
+  type ReviewSummaryData,
+} from '../api/hooks'
+
+const OFFLINE_DATASETS = offlineSnapshot.datasets as unknown as Record<string, unknown>
+
+function Harness({ children }: { children: ReactNode }) {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  )
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
+}
+
+function makeEnvelope(data: unknown) {
+  return {
+    ok: true,
+    isSynthetic: true,
+    dataSourceMode: 'synthetic',
+    disclaimer: '合成研究验证数据，非真实临床试验监查证据',
+    configVersion: 'v1',
+    inputBatchHash: 'syn-seed-42',
+    fallbackActive: false,
+    data,
+  }
+}
+
+function summaryHttpResponse(studyId: string | null): Response {
+  try {
+    const data = evaluateReviewSummaryStatic(studyId)
+    return new Response(JSON.stringify(makeEnvelope(data)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  } catch (err) {
+    const bodyText =
+      err instanceof Error && 'body' in err
+        ? String((err as { body: string }).body)
+        : JSON.stringify({ ok: false, code: 'INVALID_STUDY' })
+    return new Response(bodyText, {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+}
+
+describe('ReviewSummaryBoard', () => {
+  beforeEach(() => {
+    delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        if (parsed.pathname === '/api/rbqm/review-summary') {
+          const studies = parsed.searchParams.getAll('studyId')
+          if (studies.length > 1) {
+            return new Response(
+              JSON.stringify({ ok: false, code: 'MULTIPLE_STUDY_FILTERS' }),
+              { status: 422 },
+            )
+          }
+          return summaryHttpResponse(
+            parsed.searchParams.has('studyId') ? parsed.searchParams.get('studyId') : null,
+          )
+        }
+        return new Response(JSON.stringify(makeEnvelope(null)), { status: 200 })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps static offline evaluator 100% deep-equal to Python Store review-summary snapshot', () => {
+    expect(evaluateReviewSummaryStatic(null)).toEqual(
+      OFFLINE_DATASETS['/api/rbqm/review-summary'] as ReviewSummaryData,
+    )
+    for (const studyId of ['SYN-STUDY-001', 'SYN-FICTION-MIST-001', 'SYN-STUDY-002']) {
+      expect(evaluateReviewSummaryStatic(studyId)).toEqual(
+        OFFLINE_DATASETS[`/api/rbqm/review-summary?studyId=${studyId}`] as ReviewSummaryData,
+      )
+    }
+  })
+
+  it('renders banner, KPI counts, fixed 6-category gap distribution, objective site table, untraceable isolation, and study switching', async () => {
+    const { container } = render(
+      <Harness>
+        <ReviewSummaryBoard />
+      </Harness>,
+    )
+
+    const banner = screen.getByTestId('review-summary-synthetic-banner')
+    expect(banner).toHaveTextContent(REVIEW_SUMMARY_BANNER_TEXT)
+    expect(banner).toHaveTextContent(REVIEW_SUMMARY_WATERMARK)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute(
+        'data-metric-value',
+        '4',
+      )
+    })
+    expect(screen.getByTestId('summary-card-completeEvidenceCount')).toHaveAttribute(
+      'data-metric-value',
+      '1',
+    )
+    expect(screen.getByTestId('summary-card-withEvidenceGapsCount')).toHaveAttribute(
+      'data-metric-value',
+      '3',
+    )
+    expect(screen.getByTestId('summary-card-untraceableThresholdCount')).toHaveAttribute(
+      'data-metric-value',
+      '2',
+    )
+    expect(screen.getByTestId('summary-card-unopenableCount')).toHaveAttribute(
+      'data-metric-value',
+      '3',
+    )
+
+    // Complete historical RSK-KRI-HIST is NOT in openGapChecklist; RSK-KRI-101 is ONLY in unopenableItems
+    expect(container.querySelector('[data-gap-checklist-row="RSK-KRI-HIST"]')).toBeNull()
+    expect(container.querySelector('[data-gap-checklist-row="RSK-KRI-101"]')).toBeNull()
+    expect(container.querySelector('[data-gap-checklist-row="RSK-KRI-01"]')).toBeTruthy()
+    expect(container.querySelector('[data-unopenable-item="RSK-KRI-101"]')).toHaveAttribute(
+      'data-openable',
+      'false',
+    )
+
+    // Untraceable entries must show 无法溯源 and never leak threshold numbers or units
+    for (const untraceableId of ['RSK-KRI-MISSING', 'RSK-KRI-WRONG-STUDY']) {
+      const row = container.querySelector(
+        `[data-gap-checklist-row="${untraceableId}"]`,
+      ) as HTMLElement
+      expect(row).toHaveAttribute('data-traceable', 'false')
+      expect(row).toHaveTextContent('无法溯源')
+      expect(row.textContent).not.toContain('预警')
+      expect(row.textContent).not.toContain('SD')
+      expect(row.textContent).not.toContain('百分比')
+    }
+
+    // Forbidden tokens check across entire rendered summary board
+    expect(container.textContent).not.toContain('未记录')
+    expect(container.textContent).not.toContain('已确认')
+    expect(container.textContent).not.toContain('已升级')
+    expect(container.textContent?.toLowerCase()).not.toContain('markdown')
+
+    // Switch to SYN-STUDY-001 and verify recomputation
+    fireEvent.change(screen.getByLabelText('汇总研究范围'), {
+      target: { value: 'SYN-STUDY-001' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute(
+        'data-metric-value',
+        '2',
+      )
+    })
+    expect(screen.getByTestId('summary-card-completeEvidenceCount')).toHaveAttribute(
+      'data-metric-value',
+      '1',
+    )
+    expect(screen.getByTestId('summary-card-withEvidenceGapsCount')).toHaveAttribute(
+      'data-metric-value',
+      '1',
+    )
+    expect(screen.getByTestId('summary-card-unopenableCount')).toHaveAttribute(
+      'data-metric-value',
+      '3',
+    )
+    expect(container.querySelector('[data-gap-checklist-row="RSK-KRI-01"]')).toBeNull()
+    expect(container.querySelector('[data-gap-checklist-row="RSK-KRI-MISSING"]')).toBeTruthy()
+
+    // Switch to SYN-FICTION-MIST-001
+    fireEvent.change(screen.getByLabelText('汇总研究范围'), {
+      target: { value: 'SYN-FICTION-MIST-001' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute(
+        'data-metric-value',
+        '1',
+      )
+    })
+    expect(screen.getByTestId('summary-card-unopenableCount')).toHaveAttribute(
+      'data-metric-value',
+      '0',
+    )
+    const mistRow = container.querySelector(
+      '[data-gap-checklist-row="RSK-KRI-01"]',
+    ) as HTMLElement
+    expect(mistRow).toHaveTextContent('版本 v-mist-1（预警 4 / 行动 9 百分比）')
+  })
+
+  it('penetrates from open gap checklist directly into 4-column single review pack and exports checklist JSON', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        const key = `${parsed.pathname}${parsed.search}`
+        if (key in OFFLINE_DATASETS) {
+          return new Response(JSON.stringify(makeEnvelope(OFFLINE_DATASETS[key])), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (parsed.pathname === '/api/rbqm/reviews') {
+          const rows = OFFLINE_DATASETS['/api/rbqm/reviews'] as Array<{
+            studyId: string
+            siteId: string | null
+            hasEvidenceGap: boolean
+          }>
+          const studies = parsed.searchParams.getAll('studyId')
+          const site = parsed.searchParams.get('siteId')
+          const gap = parsed.searchParams.get('hasEvidenceGap')
+          const filtered = rows.filter((item) => {
+            if (studies.length > 0 && !studies.includes(item.studyId)) return false
+            if (site && item.siteId !== site) return false
+            if (gap === 'true' && !item.hasEvidenceGap) return false
+            if (gap === 'false' && item.hasEvidenceGap) return false
+            return true
+          })
+          return new Response(JSON.stringify(makeEnvelope(filtered)), { status: 200 })
+        }
+        return new Response(JSON.stringify({ ok: false }), { status: 404 })
+      }),
+    )
+
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:gap-checklist')
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const exported: Array<{ filename: string; payload: ReviewGapChecklistExportPackage }> = []
+
+    render(
+      <Harness>
+        <ReviewPack onSummaryExported={(item) => exported.push(item)} />
+      </Harness>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute(
+        'data-metric-value',
+        '4',
+      )
+    })
+
+    // Click-through penetration on RSK-KRI-01 opens 4-column single review pack detail
+    fireEvent.click(screen.getByRole('button', { name: '穿透核查 RSK-KRI-01' }))
+    const detailPack = await waitFor(() => {
+      const node = document.querySelector('[data-review-pack="RSK-KRI-01"]')
+      expect(node).toBeTruthy()
+      return node as HTMLElement
+    })
+    expect(detailPack).toHaveTextContent('阈值版本 v-mist-1 · 单位 百分比 · 预警界限 4 · 行动界限 9')
+    expect(within(detailPack).getByLabelText('系统规则触发事实')).toBeInTheDocument()
+    expect(within(detailPack).getByLabelText('关联审计流转留痕')).toBeInTheDocument()
+    expect(within(detailPack).getByLabelText('人工录入研判')).toBeInTheDocument()
+    expect(within(detailPack).getByLabelText('证据缺口')).toBeInTheDocument()
+
+    // Export ALL studies gap checklist JSON
+    fireEvent.click(screen.getByRole('button', { name: '导出研究级证据缺口清单 JSON' }))
+    await waitFor(() => expect(exported).toHaveLength(1))
+    expect(exported[0].filename).toBe('rbm-synthetic-review-gap-checklist-ALL.json')
+    expect(exported[0].payload.isSynthetic).toBe(true)
+    expect(exported[0].payload.readOnly).toBe(true)
+    expect(exported[0].payload.autoInferenceDisabled).toBe(true)
+    expect(exported[0].payload.siteScoringDisabled).toBe(true)
+    expect(exported[0].payload.watermark).toBe(REVIEW_SUMMARY_WATERMARK)
+    expect(exported[0].payload.studyFilter).toBeNull()
+    expect(exported[0].payload.totals.openableCount).toBe(4)
+    expect(exported[0].payload.openGapChecklist.map((i) => i.subjectId)).toEqual([
+      'RSK-KRI-MISSING',
+      'RSK-KRI-WRONG-STUDY',
+      'RSK-KRI-01',
+    ])
+    expect(createUrlSpy).toHaveBeenCalledTimes(1)
+    expect(revokeUrlSpy).toHaveBeenCalledTimes(1)
+
+    // Switch study to SYN-STUDY-001 and export scoped checklist JSON
+    fireEvent.change(screen.getByLabelText('汇总研究范围'), {
+      target: { value: 'SYN-STUDY-001' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute(
+        'data-metric-value',
+        '2',
+      )
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导出研究级证据缺口清单 JSON' }))
+    await waitFor(() => expect(exported).toHaveLength(2))
+    expect(exported[1].filename).toBe('rbm-synthetic-review-gap-checklist-SYN-STUDY-001.json')
+    expect(exported[1].payload.studyFilter).toBe('SYN-STUDY-001')
+    expect(exported[1].payload.totals.withEvidenceGapsCount).toBe(1)
+
+    createUrlSpy.mockRestore()
+    revokeUrlSpy.mockRestore()
+  })
+
+  it('fails closed in default mode on network error, HTTP 500, HTTP 422, or tampered contract without silent static fallback', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
+    const first = render(
+      <Harness>
+        <ReviewSummaryBoard />
+      </Harness>,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('review-summary-error')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('review-summary-error')).toHaveTextContent(
+      '未静默回退至本地静态数据',
+    )
+    expect(screen.queryByTestId('summary-card-openableCount')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('review-summary-offline-badge')).not.toBeInTheDocument()
+    first.unmount()
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('Internal Error', { status: 500 })),
+    )
+    const second = render(
+      <Harness>
+        <ReviewSummaryBoard />
+      </Harness>,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('review-summary-error')).toHaveTextContent('HTTP_500')
+    })
+    expect(screen.queryByTestId('summary-card-openableCount')).not.toBeInTheDocument()
+    second.unmount()
+
+    // Contract guard tests against tampered payloads
+    const valid = evaluateReviewSummaryStatic(null)
+    expect(isReviewSummaryData(valid)).toBe(true)
+    expect(
+      isReviewGapChecklistExportPackage({ ...valid, exportedAt: '2026-12-15T04:00:00Z' }),
+    ).toBe(true)
+    expect(isReviewSummaryData({ ...valid, siteScoringDisabled: false })).toBe(false)
+    expect(isReviewSummaryData({ ...valid, autoInferenceDisabled: false })).toBe(false)
+    expect(isReviewSummaryData({ ...valid, watermark: '篡改水印' })).toBe(false)
+    expect(
+      isReviewSummaryData({
+        ...valid,
+        openGapChecklist: valid.openGapChecklist.map((item) =>
+          item.subjectId === 'RSK-KRI-MISSING' ? { ...item, unit: 'SD' } : item,
+        ),
+      }),
+    ).toBe(false)
+    expect(
+      isReviewSummaryData({
+        ...valid,
+        siteBreakdown: valid.siteBreakdown.map((row, idx) =>
+          idx === 0 ? ({ ...row, rank: 1 } as unknown as typeof row) : row,
+        ),
+      }),
+    ).toBe(false)
+  })
+
+  it('activates explicit offline static mode only when VITE_RBQM_STATIC_FALLBACK=1 and keeps 422 fail-closed on bad studyId', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('github pages offline')))
+
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:offline')
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const exported: Array<{ filename: string; payload: ReviewGapChecklistExportPackage }> = []
+
+    render(
+      <Harness>
+        <ReviewSummaryBoard onSummaryExported={(item) => exported.push(item)} />
+      </Harness>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-summary-offline-badge')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute(
+      'data-metric-value',
+      '4',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '导出研究级证据缺口清单 JSON' }))
+    await waitFor(() => expect(exported).toHaveLength(1))
+    expect(exported[0].filename).toBe('rbm-synthetic-review-gap-checklist-ALL.json')
+
+    expect(() => evaluateReviewSummaryStatic('REAL-STUDY-01')).toThrow()
+    expect(() => evaluateReviewSummaryStatic('SYN-UNKNOWN-999')).toThrow()
+
+    createUrlSpy.mockRestore()
+    revokeUrlSpy.mockRestore()
+  })
+})

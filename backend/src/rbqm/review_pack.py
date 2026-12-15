@@ -16,13 +16,39 @@ from src.rbqm.bound_threshold import UNTRACEABLE, resolve_bound_threshold
 UNCONFIRMED = "未确认"
 PENDING = "待确认"
 CONFIRMED = "已确认"
+REVIEW_CANDIDATE_STATUSES: tuple[str, str] = ("pending_confirmation", "confirmed")
 SYNTHETIC_REVIEW_WATERMARK = (
     "完全合成数据只读复盘包（SYN-*）· 仅供 RBQM 方法学演示与复盘归档，非临床或监管系统记录"
 )
+REVIEW_SUMMARY_WATERMARK = (
+    "完全合成复盘汇总演示 · 不含自动根因推断或中心质量评分排名 · 只读不写回任何阈值或状态"
+)
+UNOPENABLE_REASON_CODE = "REVIEW_NOT_OPENABLE"
+UNOPENABLE_REASON_LABEL = "没有记下越界次数和生成时间，不能打开复盘。"
+
+EVIDENCE_GAP_CATALOG: tuple[tuple[str, str, str], ...] = (
+    ("HISTORICAL_THRESHOLD_UNTRACEABLE", "历史阈值无法溯源", "绑定版本或研究号无法溯源。"),
+    ("ROOT_CAUSE_MISSING", "根因未录入（证据缺口）", "根因未录入（证据缺口）。"),
+    ("ACTION_SUMMARY_MISSING", "处置摘要未录入（证据缺口）", "处置摘要未录入（证据缺口）。"),
+    ("EFFECTIVENESS_NOTE_MISSING", "有效性验证说明未录入（证据缺口）", "有效性验证说明未录入（证据缺口）。"),
+    ("AUDIT_TRAIL_MISSING", "关联审计留痕未录入（证据缺口）", "当前主体的关联审计留痕未录入（证据缺口）。"),
+    ("CANDIDATE_OBSERVATIONS_MISSING", "候选观测明细未录入（证据缺口）", "候选越界观测明细未录入（证据缺口）。"),
+)
+_GAP_BY_CODE: dict[str, dict[str, str]] = {
+    code: {"code": code, "label": label, "detail": detail}
+    for code, label, detail in EVIDENCE_GAP_CATALOG
+}
 
 
 def is_synthetic_id(value: object) -> bool:
-    return isinstance(value, str) and value.startswith("SYN-") and bool(value[4:].strip())
+    return (
+        isinstance(value, str)
+        and value == value.strip()
+        and not any(ch.isspace() for ch in value)
+        and "," not in value
+        and value.startswith("SYN-")
+        and bool(value[4:])
+    )
 
 
 def is_synthetic_record(record: dict[str, Any]) -> bool:
@@ -173,11 +199,11 @@ def build_review(
     assessment = {}
     gaps = []
     if not payload["traceable"]:
-        gaps.append({"code": "HISTORICAL_THRESHOLD_UNTRACEABLE", "label": "历史阈值无法溯源", "detail": "绑定版本或研究号无法溯源。"})
-    for key, label, code in (
-        ("rootCause", "根因", "ROOT_CAUSE_MISSING"),
-        ("actionSummary", "处置摘要", "ACTION_SUMMARY_MISSING"),
-        ("effectivenessNote", "有效性验证说明", "EFFECTIVENESS_NOTE_MISSING"),
+        gaps.append(dict(_GAP_BY_CODE["HISTORICAL_THRESHOLD_UNTRACEABLE"]))
+    for key, code in (
+        ("rootCause", "ROOT_CAUSE_MISSING"),
+        ("actionSummary", "ACTION_SUMMARY_MISSING"),
+        ("effectivenessNote", "EFFECTIVENESS_NOTE_MISSING"),
     ):
         value = record.get(key) if subject_kind == "risk" else None
         entered = isinstance(value, str) and bool(value.strip())
@@ -187,11 +213,11 @@ def build_review(
             "displayText": f"人工录入研判：{value}" if entered else "未录入（证据缺口）",
         }
         if not entered:
-            gaps.append({"code": code, "label": f"{label}未录入（证据缺口）", "detail": f"{label}未录入（证据缺口）。"})
+            gaps.append(dict(_GAP_BY_CODE[code]))
     if not audit_trail:
-        gaps.append({"code": "AUDIT_TRAIL_MISSING", "label": "关联审计留痕未录入（证据缺口）", "detail": "当前主体的关联审计留痕未录入（证据缺口）。"})
+        gaps.append(dict(_GAP_BY_CODE["AUDIT_TRAIL_MISSING"]))
     if subject_kind == "candidate" and not observations:
-        gaps.append({"code": "CANDIDATE_OBSERVATIONS_MISSING", "label": "候选观测明细未录入（证据缺口）", "detail": "候选越界观测明细未录入（证据缺口）。"})
+        gaps.append(dict(_GAP_BY_CODE["CANDIDATE_OBSERVATIONS_MISSING"]))
 
     trigger_fact: dict[str, Any] = {
         "metric": record.get("metric"),
@@ -264,3 +290,78 @@ def build_review_export(review: dict[str, Any], *, exported_at: str | None = Non
         "autoInferenceDisabled": True,
         **deepcopy(review),
     }
+
+
+def collect_known_synthetic_studies(
+    study: dict[str, Any] | None,
+    risks: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+) -> list[str]:
+    """Return deterministically sorted SYN-* study IDs present in study, risks, or candidates."""
+    known: set[str] = set()
+    if isinstance(study, dict) and is_synthetic_id(study.get("studyId")):
+        known.add(str(study["studyId"]))
+    for risk in risks:
+        if isinstance(risk, dict) and is_synthetic_record(risk):
+            known.add(str(risk["studyId"]))
+    for candidate in candidates:
+        if (
+            isinstance(candidate, dict)
+            and candidate.get("status") in REVIEW_CANDIDATE_STATUSES
+            and is_synthetic_record(candidate)
+        ):
+            known.add(str(candidate["studyId"]))
+    return sorted(known)
+
+
+def collect_synthetic_review_entries(
+    risks: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    versions: list[dict[str, Any]],
+    events: list[dict[str, Any]] | None,
+    *,
+    allowed_studies: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Single read-only source of truth partitioning SYN-* subjects into openable reviews and unopenable items."""
+    openable_reviews: list[dict[str, Any]] = []
+    unopenable_items: list[dict[str, Any]] = []
+
+    def _collect_one(record: dict[str, Any], candidate: dict[str, Any] | None, subject_kind: str) -> None:
+        if not isinstance(record, dict) or not is_synthetic_record(record):
+            return
+        study_id = str(record["studyId"])
+        if allowed_studies is not None and study_id not in allowed_studies:
+            return
+        if not has_reading(record, candidate, subject_kind):
+            unopenable_items.append({
+                "subjectId": str(record.get("id") or ""),
+                "subjectKind": subject_kind,
+                "studyId": study_id,
+                "siteId": record.get("siteId") if isinstance(record.get("siteId"), str) else None,
+                "scope": record.get("scope") if isinstance(record.get("scope"), str) else None,
+                "metric": record.get("metric") if isinstance(record.get("metric"), str) else None,
+                "reasonCode": UNOPENABLE_REASON_CODE,
+                "reasonLabel": UNOPENABLE_REASON_LABEL,
+            })
+            return
+        openable_reviews.append(
+            build_review(
+                record,
+                versions,
+                candidate=candidate,
+                risks=risks,
+                subject_kind=subject_kind,
+                events=events,
+            )
+        )
+
+    for risk in risks:
+        _collect_one(risk, None, "risk")
+
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or candidate.get("status") not in REVIEW_CANDIDATE_STATUSES:
+            continue
+        _collect_one(candidate, candidate, "candidate")
+
+    return openable_reviews, unopenable_items
+

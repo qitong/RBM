@@ -145,6 +145,40 @@ def comparison():
     return envelope(get_store().comparison())
 
 
+@router.get("/api/rbqm/review-summary")
+def review_summary(request: Request, studyId: str | None = None):
+    _ = studyId
+    raw_query = request.url.query
+    items = list(request.query_params.multi_items())
+    try:
+        if raw_query:
+            segments = raw_query.split("&")
+            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
+                raise RbqmError(
+                    422,
+                    "INVALID_REVIEW_SUMMARY_QUERY",
+                    "复盘汇总查询参数格式非法，已拒绝请求。",
+                )
+        for key, _val in items:
+            if key != "studyId":
+                raise RbqmError(
+                    422,
+                    "UNKNOWN_QUERY_PARAM",
+                    "复盘汇总仅支持可选单值 studyId 参数，未知查询参数已拒绝。",
+                )
+        study_values = request.query_params.getlist("studyId")
+        if len(study_values) > 1:
+            raise RbqmError(
+                422,
+                "MULTIPLE_STUDY_FILTERS",
+                "复盘汇总不支持重复传入多个 studyId 参数，请求已拒绝。",
+            )
+        selected_study = study_values[0] if len(study_values) == 1 else None
+        return envelope(get_store().review_summary(study_id=selected_study))
+    except RbqmError as error:
+        return _fail(error)
+
+
 @router.get("/api/rbqm/reviews")
 def list_reviews(
     studyId: Annotated[list[str] | None, Query()] = None,
