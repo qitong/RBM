@@ -279,6 +279,38 @@ def test_summary_markdown_checklist_isolates_untraceable_and_unopenable_rows():
     assert "RSK-KRI-MISSING" not in scoped_body["markdown"]
 
 
+def test_percent_encoded_query_keys_and_values_fail_closed_before_decoding():
+    encoded = [
+        "/api/rbqm/reviews/RSK-KRI-HIST/export?format=%6darkdown",
+        "/api/rbqm/reviews/RSK-KRI-HIST/export?format=%6ason",
+        "/api/rbqm/reviews/RSK-KRI-HIST/export?fo%72mat=markdown",
+        "/api/rbqm/reviews/RSK-KRI-HIST/export?format=markdown+",
+        "/api/rbqm/reviews/RSK-KRI-HIST/export?%73tudyId=SYN-STUDY-001&format=markdown",
+        "/api/rbqm/reviews/RSK-KRI-HIST/export?studyId=%53YN-STUDY-001&format=markdown",
+        "/api/rbqm/reviews/%52SK-KRI-HIST/export?format=markdown",
+        "/api/rbqm/review-summary?format=%6darkdown",
+        "/api/rbqm/review-summary?format=%6ason",
+        "/api/rbqm/review-summary?fo%72mat=markdown",
+        "/api/rbqm/review-summary?%73tudyId=SYN-STUDY-001&format=markdown",
+        "/api/rbqm/review-summary?studyId=%53YN-STUDY-001&format=markdown",
+        "/api/rbqm/review-summary?format=markdown+",
+    ]
+    for path in encoded:
+        resp = client.get(path)
+        assert resp.status_code == 422, f"{path} -> {resp.status_code} {resp.text}"
+        assert resp.json()["ok"] is False
+        assert resp.json()["isSynthetic"] is True
+
+    plain = client.get("/api/rbqm/reviews/RSK-KRI-HIST/export?format=markdown")
+    assert plain.status_code == 200, plain.text
+    missing = client.get("/api/rbqm/reviews/RSK-DOES-NOT-EXIST/export?format=markdown")
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "REVIEW_NOT_FOUND"
+    spaced = client.get("/api/rbqm/reviews/%20RSK-KRI-HIST/export?format=markdown")
+    assert spaced.status_code == 422
+    assert spaced.json()["code"] == "INVALID_SUBJECT_ID"
+
+
 def test_malformed_format_and_study_query_fail_closed_without_store_or_ctq_writes():
     plan_path = _approve_other_store(12)
     store = get_store()

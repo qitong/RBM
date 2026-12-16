@@ -66,36 +66,78 @@ class ConfirmCandidateIn(BaseModel):
     operator: str
 
 
-def _raw_query_items(request: Request, *, code: str, message: str) -> list[tuple[str, str]]:
-    raw_query = request.url.query
-    items = list(request.query_params.multi_items())
-    if raw_query:
-        segments = raw_query.split("&")
-        if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
-            raise RbqmError(422, code, message)
-    return items
+def _scope_query_string(request: Request) -> str:
+    raw = request.scope.get("query_string", b"")
+    if isinstance(raw, bytes):
+        return raw.decode("latin-1")
+    return ""
 
 
-def _reject_unknown_query_keys(items: list[tuple[str, str]], allowed: frozenset[str], message: str) -> None:
-    for key, _val in items:
-        if key not in allowed:
-            raise RbqmError(422, "UNKNOWN_QUERY_PARAM", message)
+def _parse_literal_export_query(
+    request: Request,
+    *,
+    allowed: frozenset[str],
+    malformed_code: str,
+    malformed_message: str,
+    unknown_message: str,
+) -> tuple[str, str | None]:
+    """Accept only unencoded literal keys and literal format values.
+
+    Starlette decodes ``request.query_params`` before the handler runs, so a
+    check on the decoded map treats ``%6darkdown`` as ``markdown``. This reads
+    ``scope["query_string"]`` before that decoding.
+    """
+    raw_query = _scope_query_string(request)
+    if raw_query == "":
+        return "json", None
+    segments = raw_query.split("&")
+    if any(not seg or "=" not in seg for seg in segments):
+        raise RbqmError(422, malformed_code, malformed_message)
+    seen: dict[str, str] = {}
+    for segment in segments:
+        key, value = segment.split("=", 1)
+        if "%" in key or "+" in key or key not in allowed:
+            raise RbqmError(422, "UNKNOWN_QUERY_PARAM", unknown_message)
+        if key in seen:
+            if key == "format":
+                raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
+            raise RbqmError(
+                422,
+                "MULTIPLE_STUDY_FILTERS",
+                "复盘汇总不支持重复传入多个 studyId 参数，请求已拒绝。",
+            )
+        if key == "format" and value not in _EXPORT_FORMATS:
+            raise RbqmError(
+                422,
+                "INVALID_EXPORT_FORMAT",
+                "format 仅支持字面量 json 或 markdown，非法参数已拒绝。",
+            )
+        if key == "studyId" and ("%" in value or "+" in value):
+            raise RbqmError(
+                422,
+                "NON_SYNTHETIC_STUDY",
+                "仅允许汇总 SYN-* 完全合成研究复盘，非合成或格式非法研究号已拒绝。",
+            )
+        seen[key] = value
+    return seen.get("format", "json"), seen.get("studyId")
 
 
-def _selected_export_format(request: Request) -> str:
-    formats = request.query_params.getlist("format")
-    if len(formats) > 1:
-        raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
-    if len(formats) == 0:
-        return "json"
-    selected = formats[0]
-    if selected not in _EXPORT_FORMATS:
-        raise RbqmError(
-            422,
-            "INVALID_EXPORT_FORMAT",
-            "format 仅支持字面量 json 或 markdown，非法参数已拒绝。",
-        )
-    return selected
+def _reject_encoded_export_subject(request: Request, subject_id: str) -> None:
+    raw = request.scope.get("raw_path", b"")
+    text = raw.decode("latin-1") if isinstance(raw, bytes) else ""
+    marker = "/api/rbqm/reviews/"
+    tail = "/export"
+    if not text.startswith(marker) or not text.endswith(tail):
+        raise RbqmError(422, "INVALID_SUBJECT_ID", "复盘导出主体编号含空白或为空，请求已拒绝。")
+    segment = text[len(marker):-len(tail)]
+    if (
+        segment != subject_id
+        or "%" in segment
+        or "+" in segment
+        or segment == ""
+        or any(ch.isspace() for ch in segment)
+    ):
+        raise RbqmError(422, "INVALID_SUBJECT_ID", "复盘导出主体编号含空白或为空，请求已拒绝。")
 
 
 def _reject_dirty_subject_id(subject_id: str) -> None:
@@ -206,25 +248,13 @@ def comparison():
 def review_summary(request: Request, studyId: str | None = None):
     _ = studyId
     try:
-        items = _raw_query_items(
+        selected_format, selected_study = _parse_literal_export_query(
             request,
-            code="INVALID_REVIEW_SUMMARY_QUERY",
-            message="复盘汇总查询参数格式非法，已拒绝请求。",
+            allowed=_SUMMARY_QUERY_KEYS,
+            malformed_code="INVALID_REVIEW_SUMMARY_QUERY",
+            malformed_message="复盘汇总查询参数格式非法，已拒绝请求。",
+            unknown_message="复盘汇总仅支持可选单值 studyId 与可选单值 format 参数，未知查询参数已拒绝。",
         )
-        _reject_unknown_query_keys(
-            items,
-            _SUMMARY_QUERY_KEYS,
-            "复盘汇总仅支持可选单值 studyId 与可选单值 format 参数，未知查询参数已拒绝。",
-        )
-        selected_format = _selected_export_format(request)
-        study_values = request.query_params.getlist("studyId")
-        if len(study_values) > 1:
-            raise RbqmError(
-                422,
-                "MULTIPLE_STUDY_FILTERS",
-                "复盘汇总不支持重复传入多个 studyId 参数，请求已拒绝。",
-            )
-        selected_study = study_values[0] if len(study_values) == 1 else None
         summary = get_store().review_summary(study_id=selected_study)
         if selected_format == "json":
             return envelope(summary)
@@ -334,17 +364,14 @@ def list_reviews(
 @router.get("/api/rbqm/reviews/{subject_id}/export")
 def export_review_pack(subject_id: str, request: Request):
     try:
-        items = _raw_query_items(
+        selected_format, _study = _parse_literal_export_query(
             request,
-            code="INVALID_REVIEW_EXPORT_QUERY",
-            message="复盘导出查询参数格式非法，已拒绝请求。",
+            allowed=_EXPORT_QUERY_KEYS,
+            malformed_code="INVALID_REVIEW_EXPORT_QUERY",
+            malformed_message="复盘导出查询参数格式非法，已拒绝请求。",
+            unknown_message="复盘导出仅支持可选单值 format 参数，未知查询参数已拒绝。",
         )
-        _reject_unknown_query_keys(
-            items,
-            _EXPORT_QUERY_KEYS,
-            "复盘导出仅支持可选单值 format 参数，未知查询参数已拒绝。",
-        )
-        selected_format = _selected_export_format(request)
+        _reject_encoded_export_subject(request, subject_id)
         _reject_dirty_subject_id(subject_id)
         exported = get_store().export_review_pack(subject_id)
     except RbqmError as error:
