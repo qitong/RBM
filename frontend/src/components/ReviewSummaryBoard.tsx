@@ -3,10 +3,12 @@ import { ApiError } from '../api/client'
 import {
   REVIEW_SUMMARY_BANNER_TEXT,
   fetchReviewSummary,
+  fetchReviewSummaryMarkdown,
   isReviewGapChecklistExportPackage,
   useReviewSummary,
   type ReviewGapChecklistExportPackage,
   type ReviewOpenGapChecklistItem,
+  type ReviewSummaryMarkdownExport,
 } from '../api/hooks'
 
 export interface ReviewSummaryFilterSync {
@@ -25,6 +27,10 @@ export interface ReviewSummaryBoardProps {
   onSummaryExported?: (result: {
     filename: string
     payload: ReviewGapChecklistExportPackage
+  }) => void
+  onSummaryMarkdownExported?: (result: {
+    filename: string
+    payload: ReviewSummaryMarkdownExport
   }) => void
 }
 
@@ -54,9 +60,7 @@ function formatSummaryError(error: unknown, fallback: string): string {
   return fallback
 }
 
-function downloadChecklistJson(filename: string, payload: ReviewGapChecklistExportPackage): void {
-  const jsonText = JSON.stringify(payload, null, 2)
-  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' })
+function downloadBlob(filename: string, blob: Blob): void {
   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
@@ -70,6 +74,15 @@ function downloadChecklistJson(filename: string, payload: ReviewGapChecklistExpo
       URL.revokeObjectURL(url)
     }
   }
+}
+
+function downloadChecklistJson(filename: string, payload: ReviewGapChecklistExportPackage): void {
+  const jsonText = JSON.stringify(payload, null, 2)
+  downloadBlob(filename, new Blob([jsonText], { type: 'application/json;charset=utf-8' }))
+}
+
+function downloadChecklistMarkdown(filename: string, markdown: string): void {
+  downloadBlob(filename, new Blob([markdown], { type: 'text/markdown; charset=utf-8' }))
 }
 
 function isTraceableChecklistItem(item: ReviewOpenGapChecklistItem): boolean {
@@ -91,6 +104,7 @@ export default function ReviewSummaryBoard({
   onSelectSubject,
   onSyncFilter,
   onSummaryExported,
+  onSummaryMarkdownExported,
 }: ReviewSummaryBoardProps = {}) {
   const [selectedStudy, setSelectedStudy] = useState<string>(initialStudyId)
   const [knownStudies, setKnownStudies] = useState<string[]>([])
@@ -101,6 +115,7 @@ export default function ReviewSummaryBoard({
     filename: string
     exportedAt: string
     studyScope: string
+    kind: 'json' | 'markdown'
   } | null>(null)
 
   const summaryQuery = useReviewSummary(selectedStudy ? selectedStudy : null)
@@ -159,12 +174,36 @@ export default function ReviewSummaryBoard({
         filename,
         exportedAt,
         studyScope: rawScope,
+        kind: 'json',
       })
       onSummaryExported?.({ filename, payload: exportPayload })
     } catch (err) {
       setLastExport(null)
       setExportError(
         formatSummaryError(err, '无法导出研究级证据缺口清单 JSON，未生成本地文件且未静默回退。'),
+      )
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  async function handleExportMarkdown() {
+    setExporting(true)
+    setExportError(null)
+    try {
+      const exported = await fetchReviewSummaryMarkdown(selectedStudy ? selectedStudy : null)
+      downloadChecklistMarkdown(exported.filename, exported.markdown)
+      setLastExport({
+        filename: exported.filename,
+        exportedAt: exported.exportedAt,
+        studyScope: exported.studyFilter,
+        kind: 'markdown',
+      })
+      onSummaryMarkdownExported?.({ filename: exported.filename, payload: exported })
+    } catch (err) {
+      setLastExport(null)
+      setExportError(
+        formatSummaryError(err, '无法导出研究级证据缺口清单 Markdown，未生成本地文件且未静默回退。'),
       )
     } finally {
       setExporting(false)
@@ -281,6 +320,15 @@ export default function ReviewSummaryBoard({
           >
             导出研究级证据缺口清单 JSON
           </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={exporting || summaryQuery.isLoading || summaryQuery.isError || !summary}
+            onClick={() => void handleExportMarkdown()}
+          >
+            导出缺口清单 Markdown
+          </button>
         </div>
       </div>
 
@@ -302,7 +350,9 @@ export default function ReviewSummaryBoard({
           data-summary-export-filename={lastExport.filename}
           className="text-small mb-4"
         >
-          已导出研究级证据缺口清单：{lastExport.filename}（范围：{lastExport.studyScope}）
+          {lastExport.kind === 'markdown'
+            ? `已导出缺口清单 Markdown：${lastExport.filename}（范围：${lastExport.studyScope}）`
+            : `已导出研究级证据缺口清单：${lastExport.filename}（范围：${lastExport.studyScope}）`}
         </p>
       )}
 

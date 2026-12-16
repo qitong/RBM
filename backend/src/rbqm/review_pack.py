@@ -7,6 +7,7 @@ candidate, and does not re-judge the metric.
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -25,6 +26,12 @@ REVIEW_SUMMARY_WATERMARK = (
 )
 UNOPENABLE_REASON_CODE = "REVIEW_NOT_OPENABLE"
 UNOPENABLE_REASON_LABEL = "没有记下越界次数和生成时间，不能打开复盘。"
+SINGLE_REVIEW_ARCHIVE_WATERMARK = (
+    "完全合成监查复盘归档摘要（SYN-* 演示数据，非真实临床或患者记录，不含自动根因推断或中心质量评分排名）"
+)
+SUMMARY_ARCHIVE_WATERMARK = (
+    "完全合成复盘汇总与未闭环 RCA 证据缺口清单（SYN-* 演示数据，非真实临床或患者记录，不含自动根因推断或中心质量评分排名）"
+)
 
 EVIDENCE_GAP_CATALOG: tuple[tuple[str, str, str], ...] = (
     ("HISTORICAL_THRESHOLD_UNTRACEABLE", "历史阈值无法溯源", "绑定版本或研究号无法溯源。"),
@@ -364,3 +371,130 @@ def collect_synthetic_review_entries(
         _collect_one(candidate, candidate, "candidate")
 
     return openable_reviews, unopenable_items
+
+
+def markdown_scalar(value: object) -> str:
+    """Format one metadata value the same way JSON.stringify would for numbers."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, str):
+        return value.replace("\r", " ").replace("\n", " ")
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _md_line(key: str, value: object) -> str:
+    return f"- {key}: {markdown_scalar(value)}"
+
+
+def render_review_markdown(exported: dict[str, Any]) -> str:
+    """Deterministic read-only Markdown archive for one synthetic review export."""
+    fact = exported["rcaEvidence"]["triggerFact"]
+    assessment = exported["rcaEvidence"]["humanAssessment"]
+    gaps = exported["rcaEvidence"]["evidenceGaps"]
+    audits = exported["rcaEvidence"]["auditTrail"]
+    observations = fact.get("observations") or []
+    lines: list[str] = [
+        f"# {SINGLE_REVIEW_ARCHIVE_WATERMARK}",
+        "",
+        "## 归档元数据",
+        _md_line("isSynthetic", exported.get("isSynthetic", True)),
+        _md_line("autoInferenceDisabled", exported.get("autoInferenceDisabled", True)),
+        _md_line("siteScoringDisabled", True),
+        _md_line("exportedAt", exported.get("exportedAt")),
+        _md_line("subjectId", exported.get("subjectId")),
+        _md_line("subjectType", exported.get("subjectKind")),
+        _md_line("studyId", exported.get("studyId")),
+        _md_line("siteId", fact.get("siteId")),
+        _md_line("metricId", fact.get("metric")),
+        _md_line("category", fact.get("scope")),
+        _md_line(
+            "status",
+            f"{exported.get('candidateStatus')} / {exported.get('humanDecision')}",
+        ),
+        "",
+        "## 历史绑定阈值",
+    ]
+    if exported.get("traceable") is True:
+        lines.append(_md_line("traceable", True))
+        if exported.get("thresholdId"):
+            lines.append(_md_line("thresholdId", exported.get("thresholdId")))
+        lines.extend([
+            _md_line("configVersion", exported.get("configVersion")),
+            _md_line("unit", exported.get("unit")),
+            _md_line("warningThreshold", exported.get("warningThreshold")),
+            _md_line("actionThreshold", exported.get("actionThreshold")),
+        ])
+    else:
+        lines.extend([
+            _md_line("traceable", False),
+            "- 无法溯源",
+        ])
+    lines.extend([
+        "",
+        "## 四栏 RCA 证据链",
+        "### 触发与历史阈值溯源",
+        _md_line("metricId", fact.get("metric")),
+        _md_line("category", fact.get("scope")),
+        _md_line("level", fact.get("level")),
+        _md_line("siteId", fact.get("siteId")),
+        _md_line("metricValue", fact.get("metricValue")),
+        _md_line("traceable", exported.get("traceable") is True),
+    ])
+    if exported.get("traceable") is True:
+        if exported.get("thresholdId"):
+            lines.append(_md_line("thresholdId", exported.get("thresholdId")))
+        lines.extend([
+            _md_line("configVersion", exported.get("configVersion")),
+            _md_line("unit", exported.get("unit")),
+            _md_line("warningThreshold", exported.get("warningThreshold")),
+            _md_line("actionThreshold", exported.get("actionThreshold")),
+        ])
+    else:
+        lines.append("- 无法溯源")
+    if observations:
+        for item in observations:
+            lines.append(
+                f"- observation: {markdown_scalar(item.get('value'))} · {markdown_scalar(item.get('observedAt'))}"
+            )
+    else:
+        lines.append("- observationCount: 0")
+    lines.extend([
+        "",
+        "### 人工根因记录",
+        _md_line("rootCause", assessment["rootCause"]["displayText"]),
+        "",
+        "### CAPA / 处置与任务",
+        _md_line("actionSummary", assessment["actionSummary"]["displayText"]),
+        "",
+        "### 有效性验证与审计留痕",
+        _md_line("effectivenessNote", assessment["effectivenessNote"]["displayText"]),
+    ])
+    if audits:
+        for event in audits:
+            lines.append(
+                "- audit: "
+                f"{markdown_scalar(event.get('id'))} · "
+                f"{markdown_scalar(event.get('eventType'))} · "
+                f"{markdown_scalar(event.get('timestamp'))} · "
+                f"{markdown_scalar(event.get('fromStatus'))} → {markdown_scalar(event.get('toStatus'))} · "
+                f"{markdown_scalar(event.get('actor'))} · "
+                f"{markdown_scalar(event.get('note'))}"
+            )
+    else:
+        lines.append("- auditTrailCount: 0")
+    lines.extend(["", "## 未闭环证据缺口"])
+    if gaps:
+        lines.append(_md_line("evidenceGapCount", len(gaps)))
+        for gap in gaps:
+            lines.append(f"- gap: {gap['code']} · {gap['label']}")
+    else:
+        lines.append("- evidenceGapCount: 0")
+    return "\n".join(lines) + "\n"

@@ -32,6 +32,15 @@ import {
   type ReviewSummaryTotals,
   type ReviewUnopenableItem,
 } from '../rbqm/reviewSummaryStatic'
+import {
+  MARKDOWN_CONTENT_TYPE,
+  SINGLE_REVIEW_ARCHIVE_WATERMARK,
+  SUMMARY_ARCHIVE_WATERMARK,
+  renderReviewMarkdown,
+  renderReviewSummaryMarkdown,
+  reviewMarkdownFilename,
+  reviewSummaryMarkdownFilename,
+} from '../rbqm/reviewMarkdown'
 
 export interface Site {
   id: string
@@ -1117,14 +1126,274 @@ export async function fetchReviewExport(subjectId: string): Promise<ReviewExport
   return raw
 }
 
+const LITERAL_EXPORT_FORMATS = new Set(['json', 'markdown'])
+
+export function assertLiteralExportFormat(format: string | null | undefined): 'json' | 'markdown' {
+  if (format === undefined || format === null) return 'json'
+  if (!LITERAL_EXPORT_FORMATS.has(format)) {
+    throw new ApiError(
+      422,
+      JSON.stringify({
+        ok: false,
+        code: 'INVALID_EXPORT_FORMAT',
+        message: 'format 仅支持字面量 json 或 markdown，非法参数已拒绝。',
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+      }),
+    )
+  }
+  return format as 'json' | 'markdown'
+}
+
+export function assertExportSubjectId(subjectId: string): string {
+  if (
+    typeof subjectId !== 'string'
+    || subjectId.length === 0
+    || subjectId !== subjectId.trim()
+    || /\s/.test(subjectId)
+  ) {
+    throw new ApiError(
+      422,
+      JSON.stringify({
+        ok: false,
+        code: 'INVALID_SUBJECT_ID',
+        message: '复盘导出主体编号含空白或为空，请求已拒绝。',
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+      }),
+    )
+  }
+  return subjectId
+}
+
+export function assertSummaryStudyFilter(studyId: string | null | undefined): string | null {
+  if (studyId === undefined || studyId === null) return null
+  if (!isCleanSyntheticId(studyId)) {
+    throw new ApiError(
+      422,
+      JSON.stringify({
+        ok: false,
+        code: 'NON_SYNTHETIC_STUDY',
+        message: '仅允许汇总 SYN-* 完全合成研究复盘，非合成或格式非法研究号已拒绝。',
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+      }),
+    )
+  }
+  return studyId
+}
+
+export interface ReviewMarkdownExport {
+  ok: true
+  isSynthetic: true
+  dataSourceMode: 'synthetic'
+  readOnly: true
+  autoInferenceDisabled: true
+  siteScoringDisabled: true
+  format: 'markdown'
+  filename: string
+  contentType: typeof MARKDOWN_CONTENT_TYPE
+  exportedAt: string
+  subjectId: string
+  markdown: string
+}
+
+export interface ReviewSummaryMarkdownExport {
+  ok: true
+  isSynthetic: true
+  dataSourceMode: 'synthetic'
+  readOnly: true
+  autoInferenceDisabled: true
+  siteScoringDisabled: true
+  format: 'markdown'
+  filename: string
+  contentType: typeof MARKDOWN_CONTENT_TYPE
+  exportedAt: string
+  studyFilter: string
+  markdown: string
+}
+
+export function isReviewMarkdownExport(value: unknown, subjectId: string): value is ReviewMarkdownExport {
+  if (!isObject(value)) return false
+  return (
+    value.ok === true
+    && value.isSynthetic === true
+    && value.dataSourceMode === 'synthetic'
+    && value.readOnly === true
+    && value.autoInferenceDisabled === true
+    && value.siteScoringDisabled === true
+    && value.format === 'markdown'
+    && value.filename === reviewMarkdownFilename(subjectId)
+    && value.contentType === MARKDOWN_CONTENT_TYPE
+    && value.subjectId === subjectId
+    && isValidUtcIsoTimestamp(value.exportedAt)
+    && typeof value.markdown === 'string'
+    && value.markdown.startsWith(`# ${SINGLE_REVIEW_ARCHIVE_WATERMARK}\n`)
+    && value.markdown.includes(`exportedAt: ${value.exportedAt}`)
+    && value.markdown.includes('siteScoringDisabled: true')
+  )
+}
+
+export function isReviewSummaryMarkdownExport(
+  value: unknown,
+  studyFilter: string | null,
+): value is ReviewSummaryMarkdownExport {
+  if (!isObject(value)) return false
+  const scope = studyFilter ?? 'ALL'
+  return (
+    value.ok === true
+    && value.isSynthetic === true
+    && value.dataSourceMode === 'synthetic'
+    && value.readOnly === true
+    && value.autoInferenceDisabled === true
+    && value.siteScoringDisabled === true
+    && value.format === 'markdown'
+    && value.filename === reviewSummaryMarkdownFilename(studyFilter)
+    && value.contentType === MARKDOWN_CONTENT_TYPE
+    && value.studyFilter === scope
+    && isValidUtcIsoTimestamp(value.exportedAt)
+    && typeof value.markdown === 'string'
+    && value.markdown.startsWith(`# ${SUMMARY_ARCHIVE_WATERMARK}\n`)
+    && value.markdown.includes(`exportedAt: ${value.exportedAt}`)
+    && value.markdown.includes(`studyFilter: ${scope}`)
+  )
+}
+
+function rejectMarkdownHttp(status: number, text: string): never {
+  throw new ApiError(status, text)
+}
+
+export async function fetchReviewMarkdownExport(subjectId: string): Promise<ReviewMarkdownExport> {
+  const cleanId = assertExportSubjectId(subjectId)
+  assertLiteralExportFormat('markdown')
+  const path = `/api/rbqm/reviews/${encodeURIComponent(cleanId)}/export?format=markdown`
+  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+  if (!explicitStaticFallback) {
+    const raw = await apiGetStrict<unknown>(path)
+    if (!isReviewMarkdownExport(raw, cleanId)) {
+      throw new Error('review markdown export contract mismatch')
+    }
+    return raw
+  }
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  try {
+    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+    const text = await res.text()
+    if (res.ok && text) {
+      const parsed = JSON.parse(text) as unknown
+      if (!isReviewMarkdownExport(parsed, cleanId)) {
+        throw new Error('review markdown export contract mismatch')
+      }
+      return parsed
+    }
+    if (res.status === 422 || res.status === 404) rejectMarkdownHttp(res.status, text)
+    throw new ApiError(res.status, text || res.statusText)
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 422 || error.status === 404)) throw error
+    if (error instanceof Error && error.message === 'review markdown export contract mismatch') throw error
+  }
+  return buildOfflineReviewMarkdown(cleanId)
+}
+
+async function buildOfflineReviewMarkdown(subjectId: string): Promise<ReviewMarkdownExport> {
+  const detailPath = `/api/rbqm/reviews/${encodeURIComponent(subjectId)}`
+  const raw = await apiGetStrict<unknown>(detailPath)
+  const data = isObject(raw) && 'data' in raw ? raw.data : raw
+  if (!isReviewRecord(data)) {
+    throw new ApiError(
+      422,
+      JSON.stringify({
+        ok: false,
+        code: 'REVIEW_NOT_OPENABLE',
+        message: '这条记录没有记下越界次数和生成时间，未导出复盘包。',
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+      }),
+    )
+  }
+  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const markdown = renderReviewMarkdown({ ...data, isSynthetic: true, autoInferenceDisabled: true, exportedAt })
+  return {
+    ok: true,
+    isSynthetic: true,
+    dataSourceMode: 'synthetic',
+    readOnly: true,
+    autoInferenceDisabled: true,
+    siteScoringDisabled: true,
+    format: 'markdown',
+    filename: reviewMarkdownFilename(subjectId),
+    contentType: MARKDOWN_CONTENT_TYPE,
+    exportedAt,
+    subjectId,
+    markdown,
+  }
+}
+
+export async function fetchReviewSummaryMarkdown(
+  studyId?: string | null,
+): Promise<ReviewSummaryMarkdownExport> {
+  assertLiteralExportFormat('markdown')
+  const normalized = assertSummaryStudyFilter(studyId === undefined ? null : studyId)
+  const params = new URLSearchParams()
+  params.set('format', 'markdown')
+  if (normalized !== null) params.set('studyId', normalized)
+  const path = `/api/rbqm/review-summary?${params.toString()}`
+  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+  if (!explicitStaticFallback) {
+    const raw = await apiGetStrict<unknown>(path)
+    if (!isReviewSummaryMarkdownExport(raw, normalized)) {
+      throw new Error('review summary markdown export contract mismatch')
+    }
+    return raw
+  }
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  try {
+    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+    const text = await res.text()
+    if (res.ok && text) {
+      const parsed = JSON.parse(text) as unknown
+      if (!isReviewSummaryMarkdownExport(parsed, normalized)) {
+        throw new Error('review summary markdown export contract mismatch')
+      }
+      return parsed
+    }
+    if (res.status === 422) rejectMarkdownHttp(422, text)
+    throw new ApiError(res.status, text || res.statusText)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) throw error
+    if (error instanceof Error && error.message === 'review summary markdown export contract mismatch') throw error
+  }
+  const summary = evaluateReviewSummaryStatic(normalized)
+  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return {
+    ok: true,
+    isSynthetic: true,
+    dataSourceMode: 'synthetic',
+    readOnly: true,
+    autoInferenceDisabled: true,
+    siteScoringDisabled: true,
+    format: 'markdown',
+    filename: reviewSummaryMarkdownFilename(normalized),
+    contentType: MARKDOWN_CONTENT_TYPE,
+    exportedAt,
+    studyFilter: normalized ?? 'ALL',
+    markdown: renderReviewSummaryMarkdown(summary, exportedAt),
+  }
+}
+
 export {
   EVIDENCE_GAP_CATALOG,
+  MARKDOWN_CONTENT_TYPE,
   REVIEW_SUMMARY_BANNER_TEXT,
   REVIEW_SUMMARY_WATERMARK,
+  SINGLE_REVIEW_ARCHIVE_WATERMARK,
+  SUMMARY_ARCHIVE_WATERMARK,
   evaluateReviewSummaryStatic,
   isCleanSyntheticId,
   isReviewGapChecklistExportPackage,
   isReviewSummaryData,
+  renderReviewMarkdown,
+  renderReviewSummaryMarkdown,
 }
 
 export type {

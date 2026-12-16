@@ -20,8 +20,11 @@ import {
   useReviewList,
   type ReviewGapChecklistExportPackage,
   type ReviewListFilters,
+  type ReviewSummaryData,
   type ReviewSummaryItem,
+  type ReviewSummaryMarkdownExport,
 } from '../src/api/hooks'
+import { renderReviewSummaryMarkdown } from '../src/rbqm/reviewMarkdown'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
 const BACKEND = path.join(REPO, 'backend')
@@ -171,6 +174,15 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       expect(subLive.status).toBe(200)
       expect(evaluateReviewSummaryStatic(sid)).toEqual(subLive.json.data)
     }
+    for (const sid of [null, 'SYN-STUDY-001', 'SYN-FICTION-MIST-001', 'SYN-STUDY-002'] as const) {
+      const query = sid === null ? '?format=markdown' : `?format=markdown&studyId=${sid}`
+      const markdownExport = await send(port, 'GET', `/api/rbqm/review-summary${query}`)
+      expect(markdownExport.status).toBe(200)
+      const summaryData = sid === null ? initialLiveAll.json.data : (await send(port, 'GET', `/api/rbqm/review-summary?studyId=${sid}`)).json.data
+      const exportedAt = String(markdownExport.json.exportedAt)
+      expect(renderReviewSummaryMarkdown(summaryData as ReviewSummaryData, exportedAt)).toBe(markdownExport.json.markdown)
+      expect(renderReviewSummaryMarkdown(evaluateReviewSummaryStatic(sid), exportedAt)).toBe(markdownExport.json.markdown)
+    }
 
     // Seed CtQ store with different thresholds (1.5 / 12) to verify zero store borrowing and zero CtQ disk writeback
     const protocolText = readFileSync(PROTOCOL_FIXTURE, 'utf8')
@@ -227,12 +239,16 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       filename: string
       payload: ReviewGapChecklistExportPackage
     }> = []
+    const markdownExports: Array<{ filename: string; payload: ReviewSummaryMarkdownExport }> = []
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:rbqm-summary-bb')
     const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
 
     render(
       <Harness>
-        <ReviewPack onSummaryExported={(item) => summaryExports.push(item)} />
+        <ReviewPack
+          onSummaryExported={(item) => summaryExports.push(item)}
+          onSummaryMarkdownExported={(item) => markdownExports.push(item)}
+        />
       </Harness>,
     )
 
@@ -299,6 +315,13 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
     expect(JSON.stringify(summaryExports[0].payload)).not.toContain('已确认')
     expect(JSON.stringify(summaryExports[0].payload)).not.toContain('已升级')
     expect(JSON.stringify(summaryExports[0].payload)).not.toContain('未记录')
+
+    fireEvent.click(screen.getByRole('button', { name: '导出缺口清单 Markdown' }))
+    await waitFor(() => expect(markdownExports).toHaveLength(1))
+    expect(markdownExports[0].filename).toBe('rbm-synthetic-review-gap-checklist-ALL.md')
+    expect(markdownExports[0].payload.markdown).toContain('待确认 / 未确认')
+    expect(markdownExports[0].payload.markdown).toContain('siteScoringDisabled: true')
+    expect(markdownExports[0].payload.studyFilter).toBe('ALL')
 
     // Switch to SYN-STUDY-001 -> 3 openable (RSK-KRI-HIST + RSK-KRI-MISSING + pending candidate), 3 unopenable
     fireEvent.change(screen.getByLabelText('汇总研究范围'), {
@@ -448,6 +471,22 @@ describe('study review summary board and RCA evidence-gap checklist blackbox', (
       expect(result.current.error).toMatchObject({ status: 422 })
       unmount()
     }
+
+    for (const bad of [
+      '/api/rbqm/review-summary?format=MARKDOWN',
+      '/api/rbqm/review-summary?format=',
+      '/api/rbqm/review-summary?format=markdown&format=json',
+      '/api/rbqm/review-summary?studyId=%20SYN-STUDY-001&format=markdown',
+      '/api/rbqm/review-summary?format=markdown&foo=1',
+    ]) {
+      const rejected = await send(port, 'GET', bad)
+      expect(rejected.status).toBe(422)
+      expect(rejected.json.ok).toBe(false)
+    }
+    const afterCandidate = await send(port, 'GET', '/api/rbqm/review-summary?format=markdown')
+    expect(afterCandidate.status).toBe(200)
+    expect(String(afterCandidate.json.markdown)).toContain('待确认 / 未确认')
+    expect(String(afterCandidate.json.markdown)).toContain('### RSK-KRI-101')
 
     expect(document.body.textContent).not.toContain('未记录')
 

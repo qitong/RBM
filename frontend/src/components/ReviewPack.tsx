@@ -4,13 +4,16 @@ import {
   EVIDENCE_GAP_CATALOG,
   SYNTHETIC_REVIEW_WATERMARK,
   fetchReviewExport,
+  fetchReviewMarkdownExport,
   useRbqmRisks,
   useReviewList,
   useReviewPack,
   useStudyCandidates,
   type ReviewExportPackage,
   type ReviewGapChecklistExportPackage,
+  type ReviewMarkdownExport,
   type ReviewRecord,
+  type ReviewSummaryMarkdownExport,
 } from '../api/hooks'
 import SyntheticNote from '../rbqm/SyntheticNote'
 import ReviewSummaryBoard, { type ReviewSummaryFilterSync } from './ReviewSummaryBoard'
@@ -58,9 +61,7 @@ function parseErrorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
-function triggerJsonDownload(filename: string, payload: ReviewExportPackage): void {
-  const jsonText = JSON.stringify(payload, null, 2)
-  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' })
+function triggerBlobDownload(filename: string, blob: Blob): void {
   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
@@ -74,6 +75,17 @@ function triggerJsonDownload(filename: string, payload: ReviewExportPackage): vo
       URL.revokeObjectURL(url)
     }
   }
+}
+
+function triggerJsonDownload(filename: string, payload: ReviewExportPackage): void {
+  const jsonText = JSON.stringify(payload, null, 2)
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' })
+  triggerBlobDownload(filename, blob)
+}
+
+function triggerMarkdownDownload(filename: string, markdown: string): void {
+  const blob = new Blob([markdown], { type: 'text/markdown; charset=utf-8' })
+  triggerBlobDownload(filename, blob)
 }
 
 function triggerBrowserPrint(): void {
@@ -219,13 +231,20 @@ function ReviewPrintView({ review, printedAt }: { review: ReviewRecord; printedA
 
 export interface ReviewPackProps {
   onExported?: (result: { filename: string; payload: ReviewExportPackage }) => void
+  onMarkdownExported?: (result: { filename: string; payload: ReviewMarkdownExport }) => void
   onSummaryExported?: (result: {
     filename: string
     payload: ReviewGapChecklistExportPackage
   }) => void
+  onSummaryMarkdownExported?: (result: { filename: string; payload: ReviewSummaryMarkdownExport }) => void
 }
 
-export default function ReviewPack({ onExported, onSummaryExported }: ReviewPackProps = {}) {
+export default function ReviewPack({
+  onExported,
+  onMarkdownExported,
+  onSummaryExported,
+  onSummaryMarkdownExported,
+}: ReviewPackProps = {}) {
   const risks = useRbqmRisks()
   const candidates = useStudyCandidates()
 
@@ -261,7 +280,12 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
 
   const [exportingId, setExportingId] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
-  const [lastExport, setLastExport] = useState<{ subjectId: string; filename: string; exportedAt: string } | null>(null)
+  const [lastExport, setLastExport] = useState<{
+    subjectId: string
+    filename: string
+    exportedAt: string
+    kind: 'json' | 'markdown'
+  } | null>(null)
 
   const [printOpen, setPrintOpen] = useState(false)
   const [printedAt, setPrintedAt] = useState<string>('')
@@ -411,11 +435,33 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
         subjectId: payload.subjectId,
         filename,
         exportedAt: payload.exportedAt,
+        kind: 'json',
       })
       onExported?.({ filename, payload })
     } catch (error) {
       setLastExport(null)
       setExportError(parseErrorMessage(error, '无法导出只读复盘 JSON，未生成本地文件。'))
+    } finally {
+      setExportingId(null)
+    }
+  }
+
+  async function handleExportMarkdown(subjectId: string) {
+    setExportingId(subjectId)
+    setExportError(null)
+    try {
+      const payload = await fetchReviewMarkdownExport(subjectId)
+      triggerMarkdownDownload(payload.filename, payload.markdown)
+      setLastExport({
+        subjectId: payload.subjectId,
+        filename: payload.filename,
+        exportedAt: payload.exportedAt,
+        kind: 'markdown',
+      })
+      onMarkdownExported?.({ filename: payload.filename, payload })
+    } catch (error) {
+      setLastExport(null)
+      setExportError(parseErrorMessage(error, '无法导出只读复盘 Markdown，未生成本地文件。'))
     } finally {
       setExportingId(null)
     }
@@ -474,6 +520,7 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
         onSelectSubject={handleSummarySelectSubject}
         onSyncFilter={handleSummarySyncFilter}
         onSummaryExported={onSummaryExported}
+        onSummaryMarkdownExported={onSummaryMarkdownExported}
       />
 
       {showFilterPanel && (
@@ -730,7 +777,9 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
               data-export-filename={lastExport.filename}
               className="text-small"
             >
-              已导出结构化 JSON：{lastExport.filename}
+              {lastExport.kind === 'markdown'
+                ? `已导出 Markdown 摘要：${lastExport.filename}`
+                : `已导出结构化 JSON：${lastExport.filename}`}
             </p>
           )}
         </div>
@@ -750,6 +799,14 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
                   onClick={() => void handleExport(review.data.subjectId)}
                 >
                   导出结构化 JSON
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={exportingId === review.data.subjectId}
+                  onClick={() => void handleExportMarkdown(review.data.subjectId)}
+                >
+                  导出 Markdown 摘要
                 </button>
                 <button
                   type="button"
@@ -784,7 +841,9 @@ export default function ReviewPack({ onExported, onSummaryExported }: ReviewPack
                   data-export-filename={lastExport.filename}
                   className="text-small mb-3 no-print"
                 >
-                  已导出结构化 JSON：{lastExport.filename}
+                  {lastExport.kind === 'markdown'
+                    ? `已导出 Markdown 摘要：${lastExport.filename}`
+                    : `已导出结构化 JSON：${lastExport.filename}`}
                 </p>
               )}
 
