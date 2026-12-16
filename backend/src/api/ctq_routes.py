@@ -116,29 +116,53 @@ def versions(studyCode: str | None = None):
     return list_versions(studyCode)
 
 
+def _from_preview_blocked(error: PreviewBlockedError) -> JSONResponse:
+    return JSONResponse(status_code=error.status, content={
+        "ok": False,
+        "isSynthetic": True,
+        "dataSourceMode": "synthetic",
+        "readOnly": True,
+        "autoApplied": False,
+        "comparable": False,
+        "code": error.code,
+        "blockingLabel": BLOCKING_LABEL,
+        "message": error.message,
+        "disclaimer": DISCLAIMER,
+    })
+
+
 @router.get("/api/ctq/version-preview/scenarios")
-def preview_scenarios():
-    return list_preview_scenarios()
+def preview_scenarios(request: Request):
+    raw_query = request.url.query
+    items = list(request.query_params.multi_items())
+    try:
+        if raw_query:
+            segments = raw_query.split("&")
+            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
+                raise PreviewBlockedError("INVALID_QUERY_PARAM", "场景查询参数格式无效")
+        seen_keys: set[str] = set()
+        study_filter: str | None = None
+        for key, value in items:
+            if key != "studyId":
+                raise PreviewBlockedError("UNKNOWN_QUERY_PARAM", f"场景查询包含未知参数：{key}")
+            if key in seen_keys:
+                raise PreviewBlockedError("DUPLICATE_QUERY_PARAM", f"场景查询不能重复传入参数：{key}")
+            seen_keys.add(key)
+            study_filter = value
+        return list_preview_scenarios(study_id=study_filter)
+    except PreviewBlockedError as error:
+        return _from_preview_blocked(error)
 
 
 @router.post("/api/ctq/version-preview")
 async def version_preview(request: Request):
     try:
-        payload = await request.json()
-    except Exception:
-        payload = None
-    try:
+        if request.url.query:
+            raise PreviewBlockedError("UNKNOWN_QUERY_PARAM", "版本影响预演请求不支持 URL 查询参数")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
         return preview_version_impact(payload)
     except PreviewBlockedError as error:
-        return JSONResponse(status_code=error.status, content={
-            "ok": False,
-            "isSynthetic": True,
-            "dataSourceMode": "synthetic",
-            "readOnly": True,
-            "autoApplied": False,
-            "comparable": False,
-            "code": error.code,
-            "blockingLabel": BLOCKING_LABEL,
-            "message": error.message,
-            "disclaimer": DISCLAIMER,
-        })
+        return _from_preview_blocked(error)

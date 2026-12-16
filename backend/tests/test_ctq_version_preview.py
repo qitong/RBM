@@ -21,6 +21,28 @@ CtQ｜CP-01｜SAFETY｜虚构安全性上报及时性｜CD-01｜逾期录入记�
 KRI｜KRI-02｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
 """
 
+MULTI_RULE_MIST_PROTOCOL = """研究编号：SYN-FICTION-MIST-001
+研究名称：虚构紫雾叶茶对办公打哈欠次数的影响（非真实临床试验）
+版本：0.0-synth
+
+关键数据｜CD-01｜知情同意｜虚构同意签署日期｜须在任何研究步骤之前签署虚构同意
+关键数据｜CD-02｜入排标准｜虚构办公志愿者年龄｜入选年龄 22 至 40 岁
+关键数据｜CD-03｜试验用药｜紫雾叶茶饮用次数｜每日 1 杯，漏服超过 2 次记为依从偏离
+关键数据｜CD-04｜安全性报告｜虚构不适获知时间｜须在获知后 24 小时内记录
+关键数据｜CD-05｜其他｜虚构数据质疑答复时限｜须在质疑发出后 14 日内完成虚构核实答复
+关键数据｜CD-06｜访视计划｜虚构随访时间窗记录｜须在计划访视窗内完成虚构随访记录
+CtQ｜CP-01｜CONSENT｜虚构同意签署时限｜CD-01｜须在随机前 7 日内完成签署
+CtQ｜CP-02｜IMP｜紫雾叶杯次记录｜CD-03｜漏服超过 2 次记为依从偏离
+CtQ｜CP-03｜OTHER｜虚构质疑闭环及时性｜CD-05｜逾期 14 日未答记为数据质疑偏离
+CtQ｜CP-04｜VISIT｜虚构访视窗依从性｜CD-06｜超出计划时间窗记为访视超窗偏离
+CtQ｜CP-05｜SAFETY｜虚构安全性上报及时性｜CD-04｜逾期录入记为安全性上报偏离
+KRI｜KRI-01｜CP-01｜逾期签署比例｜中心每月逾期签署人数/随机人数｜建议预警 4｜建议行动 9｜百分比｜INFORMED CONSENT
+KRI｜KRI-02｜CP-03｜质疑逾期未答率｜中心每月逾期未答质疑数/总质疑数｜建议预警 10｜建议行动 20｜百分比｜OTHER
+KRI｜KRI-03｜CP-04｜访视超窗率｜中心每月超窗访视例次/应访视例次｜建议预警 5｜建议行动 12｜百分比｜VISIT SCHEDULE
+KRI｜KRI-04｜CP-05｜安全性报告偏离 Z 分数｜中心月度虚构安全性偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
+QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比
+"""
+
 client = TestClient(app)
 
 
@@ -46,57 +68,194 @@ def test_positive_1_mist_percent_rule_grade_migration_and_unit_preservation():
     assert body["studyId"] == "SYN-FICTION-MIST-001"
     assert body["baseVersion"]["versionId"] == "v-mist-1"
     assert body["targetVersion"]["versionId"] == "v-mist-2"
-    assert len(body["ruleComparisons"]) == 1
+    assert len(body["ruleComparisons"]) == 4
 
-    rule = body["ruleComparisons"][0]
-    assert rule["candidateId"] == "KRI-01"
-    assert rule["metric"] == "overdue_consent_rate"
-    assert rule["unit"] == "%"
-    assert rule["baseBounds"] == {
+    rules_by_id = {item["candidateId"]: item for item in body["ruleComparisons"]}
+    assert list(rules_by_id.keys()) == ["KRI-01", "KRI-02", "KRI-03", "KRI-04"]
+
+    # 1. KRI-01 / overdue_consent_rate (%)
+    rule1 = rules_by_id["KRI-01"]
+    assert rule1["metric"] == "overdue_consent_rate"
+    assert rule1["unit"] == "%"
+    assert rule1["baseBounds"] == {
         "warningThreshold": 4.0,
         "actionThreshold": 9.0,
         "unit": "%",
         "formattedWarning": "4%",
         "formattedAction": "9%",
     }
-    assert rule["targetBounds"] == {
+    assert rule1["targetBounds"] == {
         "warningThreshold": 1.0,
         "actionThreshold": 2.0,
         "unit": "%",
         "formattedWarning": "1%",
         "formattedAction": "2%",
     }
+    sites1 = {item["siteId"]: item for item in rule1["siteImpacts"]}
+    assert list(sites1.keys()) == ["SYN-SITE-01", "SYN-SITE-02", "SYN-SITE-03"]
+    assert (sites1["SYN-SITE-01"]["formattedValue"], sites1["SYN-SITE-01"]["transitionLabel"], sites1["SYN-SITE-01"]["direction"]) == (
+        "1.5%",
+        "正常 -> 预警",
+        "escalated",
+    )
+    assert (sites1["SYN-SITE-02"]["formattedValue"], sites1["SYN-SITE-02"]["transitionLabel"], sites1["SYN-SITE-02"]["direction"]) == (
+        "4.0%",
+        "预警 -> 行动",
+        "escalated",
+    )
+    assert (sites1["SYN-SITE-03"]["formattedValue"], sites1["SYN-SITE-03"]["transitionLabel"], sites1["SYN-SITE-03"]["direction"]) == (
+        "9.0%",
+        "行动 -> 行动",
+        "unchanged",
+    )
 
-    sites = {item["siteId"]: item for item in rule["siteImpacts"]}
-    assert list(sites.keys()) == ["SYN-SITE-01", "SYN-SITE-02", "SYN-SITE-03"]
+    # 2. KRI-02 / query_overdue_pct (%)
+    rule2 = rules_by_id["KRI-02"]
+    assert rule2["metric"] == "query_overdue_pct"
+    assert rule2["title"] == "质疑逾期未答率"
+    assert rule2["unit"] == "%"
+    assert (rule2["baseBounds"]["formattedWarning"], rule2["baseBounds"]["formattedAction"]) == ("10%", "20%")
+    assert (rule2["targetBounds"]["formattedWarning"], rule2["targetBounds"]["formattedAction"]) == ("8%", "15%")
+    sites2 = {item["siteId"]: item for item in rule2["siteImpacts"]}
+    assert (sites2["SYN-SITE-01"]["formattedValue"], sites2["SYN-SITE-01"]["transitionLabel"], sites2["SYN-SITE-01"]["direction"]) == (
+        "8.0%",
+        "正常 -> 预警",
+        "escalated",
+    )
+    assert (sites2["SYN-SITE-02"]["formattedValue"], sites2["SYN-SITE-02"]["transitionLabel"], sites2["SYN-SITE-02"]["direction"]) == (
+        "15.0%",
+        "预警 -> 行动",
+        "escalated",
+    )
+    assert (sites2["SYN-SITE-03"]["formattedValue"], sites2["SYN-SITE-03"]["transitionLabel"], sites2["SYN-SITE-03"]["direction"]) == (
+        "5.0%",
+        "正常 -> 正常",
+        "unchanged",
+    )
 
-    assert sites["SYN-SITE-01"]["formattedValue"] == "1.5%"
-    assert sites["SYN-SITE-01"]["unit"] == "%"
-    assert sites["SYN-SITE-01"]["baseLevelLabel"] == "正常"
-    assert sites["SYN-SITE-01"]["targetLevelLabel"] == "预警"
-    assert sites["SYN-SITE-01"]["transitionLabel"] == "正常 -> 预警"
-    assert sites["SYN-SITE-01"]["direction"] == "escalated"
+    # 3. KRI-03 / visit_out_of_window_pct (%) — relaxation / deescalation
+    rule3 = rules_by_id["KRI-03"]
+    assert rule3["metric"] == "visit_out_of_window_pct"
+    assert rule3["title"] == "访视超窗率"
+    assert rule3["unit"] == "%"
+    assert (rule3["baseBounds"]["formattedWarning"], rule3["baseBounds"]["formattedAction"]) == ("5%", "12%")
+    assert (rule3["targetBounds"]["formattedWarning"], rule3["targetBounds"]["formattedAction"]) == ("6%", "15%")
+    sites3 = {item["siteId"]: item for item in rule3["siteImpacts"]}
+    assert (sites3["SYN-SITE-01"]["formattedValue"], sites3["SYN-SITE-01"]["transitionLabel"], sites3["SYN-SITE-01"]["direction"]) == (
+        "5.0%",
+        "预警 -> 正常",
+        "deescalated",
+    )
+    assert (sites3["SYN-SITE-02"]["formattedValue"], sites3["SYN-SITE-02"]["transitionLabel"], sites3["SYN-SITE-02"]["direction"]) == (
+        "12.0%",
+        "行动 -> 预警",
+        "deescalated",
+    )
+    assert (sites3["SYN-SITE-03"]["formattedValue"], sites3["SYN-SITE-03"]["transitionLabel"], sites3["SYN-SITE-03"]["direction"]) == (
+        "15.0%",
+        "行动 -> 行动",
+        "unchanged",
+    )
 
-    assert sites["SYN-SITE-02"]["formattedValue"] == "4.0%"
-    assert sites["SYN-SITE-02"]["unit"] == "%"
-    assert sites["SYN-SITE-02"]["baseLevelLabel"] == "预警"
-    assert sites["SYN-SITE-02"]["targetLevelLabel"] == "行动"
-    assert sites["SYN-SITE-02"]["transitionLabel"] == "预警 -> 行动"
-    assert sites["SYN-SITE-02"]["direction"] == "escalated"
+    # 4. KRI-04 / safety_reporting_zscore (SD) — coexisting on the exact same preview screen
+    rule4 = rules_by_id["KRI-04"]
+    assert rule4["metric"] == "safety_reporting_zscore"
+    assert rule4["unit"] == "SD"
+    assert (rule4["baseBounds"]["formattedWarning"], rule4["baseBounds"]["formattedAction"]) == ("2 SD", "3 SD")
+    assert (rule4["targetBounds"]["formattedWarning"], rule4["targetBounds"]["formattedAction"]) == ("1.5 SD", "2.5 SD")
+    sites4 = {item["siteId"]: item for item in rule4["siteImpacts"]}
+    assert (sites4["SYN-SITE-01"]["formattedValue"], sites4["SYN-SITE-01"]["transitionLabel"], sites4["SYN-SITE-01"]["direction"]) == (
+        "1.6 SD",
+        "正常 -> 预警",
+        "escalated",
+    )
+    assert (sites4["SYN-SITE-02"]["formattedValue"], sites4["SYN-SITE-02"]["transitionLabel"], sites4["SYN-SITE-02"]["direction"]) == (
+        "-2.5 SD",
+        "预警 -> 行动",
+        "escalated",
+    )
+    assert (sites4["SYN-SITE-03"]["formattedValue"], sites4["SYN-SITE-03"]["transitionLabel"], sites4["SYN-SITE-03"]["direction"]) == (
+        "3.0 SD",
+        "行动 -> 行动",
+        "unchanged",
+    )
 
-    assert sites["SYN-SITE-03"]["formattedValue"] == "9.0%"
-    assert sites["SYN-SITE-03"]["unit"] == "%"
-    assert sites["SYN-SITE-03"]["baseLevelLabel"] == "行动"
-    assert sites["SYN-SITE-03"]["targetLevelLabel"] == "行动"
-    assert sites["SYN-SITE-03"]["transitionLabel"] == "行动 -> 行动"
-    assert sites["SYN-SITE-03"]["changed"] is False
-    assert sites["SYN-SITE-03"]["direction"] == "unchanged"
+    assert body["overallSummary"] == {
+        "totalRules": 4,
+        "totalSiteEvaluations": 12,
+        "changedEvaluations": 8,
+        "escalatedEvaluations": 6,
+        "deescalatedEvaluations": 2,
+        "unchangedEvaluations": 4,
+    }
 
-    assert rule["summary"]["totalSites"] == 3
-    assert rule["summary"]["changedSites"] == 2
-    assert rule["summary"]["escalatedSites"] == 2
-    assert rule["summary"]["deescalatedSites"] == 0
-    assert rule["summary"]["unchangedSites"] == 1
+
+def test_positive_1b_live_draft_and_rollback_multi_rule_preview_for_3_percent_and_sd_rules():
+    d1 = client.post("/api/ctq/extract", json={"protocolText": MULTI_RULE_MIST_PROTOCOL}).json()
+    base_decisions = [
+        {"candidateId": "KRI-01", "accept": True, "warningThreshold": 4.0, "actionThreshold": 9.0, "monitoringMethod": "CENTRAL_REVIEW"},
+        {"candidateId": "KRI-02", "accept": True, "warningThreshold": 10.0, "actionThreshold": 20.0, "monitoringMethod": "CENTRAL_REVIEW"},
+        {"candidateId": "KRI-03", "accept": True, "warningThreshold": 5.0, "actionThreshold": 12.0, "monitoringMethod": "CENTRAL_REVIEW"},
+        {"candidateId": "KRI-04", "accept": True, "warningThreshold": 2.0, "actionThreshold": 3.0, "monitoringMethod": "SDV"},
+    ]
+    approved1 = client.post(
+        f"/api/ctq/drafts/{d1['draftId']}/approve",
+        json={"operator": "质量负责人-合成甲", "decisions": base_decisions},
+    )
+    assert approved1.status_code == 200
+
+    d2 = client.post("/api/ctq/extract", json={"protocolText": MULTI_RULE_MIST_PROTOCOL}).json()
+    target_decisions = [
+        {"candidateId": "KRI-01", "accept": True, "warningThreshold": 1.0, "actionThreshold": 2.0},
+        {"candidateId": "KRI-02", "accept": True, "warningThreshold": 8.0, "actionThreshold": 15.0},
+        {"candidateId": "KRI-03", "accept": True, "warningThreshold": 6.0, "actionThreshold": 15.0},
+        {"candidateId": "KRI-04", "accept": True, "warningThreshold": 1.5, "actionThreshold": 2.5},
+    ]
+    pre_approve = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "mode": "draft",
+            "baseVersionId": "MP-0001",
+            "targetDraftId": d2["draftId"],
+            "draftDecisions": target_decisions,
+        },
+    )
+    assert pre_approve.status_code == 200
+    pre_body = pre_approve.json()
+    assert [(r["candidateId"], r["metric"], r["unit"]) for r in pre_body["ruleComparisons"]] == [
+        ("KRI-01", "overdue_consent_rate", "%"),
+        ("KRI-02", "query_overdue_pct", "%"),
+        ("KRI-03", "visit_out_of_window_pct", "%"),
+        ("KRI-04", "sd_safety_reporting", "SD"),
+    ]
+    assert pre_body["overallSummary"]["changedEvaluations"] == 8
+
+    # Approve MP-0002 and preview rollback MP-0002 -> MP-0001
+    approved2 = client.post(
+        f"/api/ctq/drafts/{d2['draftId']}/approve",
+        json={
+            "operator": "质量负责人-合成甲",
+            "decisions": [
+                {**item, "monitoringMethod": "CENTRAL_REVIEW"} for item in target_decisions
+            ],
+        },
+    )
+    assert approved2.status_code == 200
+
+    pre_rollback = client.post(
+        "/api/ctq/version-preview",
+        json={"mode": "rollback", "baseVersionId": "MP-0002", "targetVersionId": "MP-0001"},
+    )
+    assert pre_rollback.status_code == 200
+    rb_body = pre_rollback.json()
+    assert rb_body["overallSummary"] == {
+        "totalRules": 4,
+        "totalSiteEvaluations": 12,
+        "changedEvaluations": 8,
+        "escalatedEvaluations": 2,
+        "deescalatedEvaluations": 6,
+        "unchangedEvaluations": 4,
+    }
 
 
 def test_positive_2_sd_rule_pre_approve_and_pre_rollback_preview_without_extra_percent_rules():
@@ -980,7 +1139,7 @@ def test_round2_blocker_2_ecmascript_isomorphic_number_formatting_and_high_preci
                 {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1e-7, "unit": "%"},
                 {"siteId": "SYN-SITE-02", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1e-5, "unit": "%"},
                 {"siteId": "SYN-SITE-03", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 0.1234567, "unit": "%"},
-                {"siteId": "SYN-SITE-04", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1000000, "unit": "%"},
+                {"siteId": "SYN-SITE-04", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 100, "unit": "%"},
             ],
         },
     )
@@ -993,8 +1152,26 @@ def test_round2_blocker_2_ecmascript_isomorphic_number_formatting_and_high_preci
         "SYN-SITE-01": "1e-7%",
         "SYN-SITE-02": "0.00001%",
         "SYN-SITE-03": "0.1234567%",
-        "SYN-SITE-04": "1000000.0%",
+        "SYN-SITE-04": "100.0%",
     }
+
+    # Out-of-[0, 100] percentage observation (e.g. 1000000) must now fail closed 422
+    out_of_range_pct = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "mode": "draft",
+            "baseVersionId": "MP-0001",
+            "targetDraftId": next_draft["draftId"],
+            "draftDecisions": [
+                {"candidateId": "KRI-01", "accept": True, "warningThreshold": 0.1234567, "actionThreshold": 2.3456789}
+            ],
+            "observations": [
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 1000000, "unit": "%"}
+            ],
+        },
+    )
+    assert out_of_range_pct.status_code == 422
+    assert out_of_range_pct.json()["code"] == "INVALID_OBSERVATION_VALUE"
 
     # High-precision positive/negative SD bounds and observations
     sd_inline = client.post(
@@ -1260,3 +1437,197 @@ def test_round3_nonblocking_oversized_400_digit_integers_fail_closed_422_without
     assert client.get("/api/ctq/active").json() == active_before
     assert client.get("/api/ctq/versions").json() == versions_before
     assert store_path().read_bytes() == disk_before
+
+
+def test_option_a_three_authorized_percent_rules_boundaries_and_fail_closed_adversarial_matrix():
+    """Verify Option A exact boundary grading [0, 100], rejection of 4th % rule, unit mixing, padded IDs, lineage, and scenario query params."""
+    # 1. Scenario query parameter validation on GET /api/ctq/version-preview/scenarios
+    filtered = client.get("/api/ctq/version-preview/scenarios?studyId=SYN-FICTION-MIST-001")
+    assert filtered.status_code == 200
+    assert [s["scenarioId"] for s in filtered.json()["scenarios"]] == ["mist-v1-to-v2"]
+
+    for bad_url in [
+        "/api/ctq/version-preview/scenarios?unknownParam=1",
+        "/api/ctq/version-preview/scenarios?studyId=SYN-FICTION-MIST-001&studyId=SYN-FICTION-SD-001",
+        "/api/ctq/version-preview/scenarios?studyId=REAL-TRIAL-001",
+        "/api/ctq/version-preview/scenarios?studyId=",
+        "/api/ctq/version-preview/scenarios?studyId=%20SYN-FICTION-MIST-001",
+        "/api/ctq/version-preview/scenarios?malformed",
+    ]:
+        bad_q = client.get(bad_url)
+        assert bad_q.status_code == 422, bad_url
+        assert bad_q.json()["ok"] is False
+        assert bad_q.json()["blockingLabel"] == BLOCKING_LABEL
+
+    post_with_query = client.post("/api/ctq/version-preview?extra=1", json={"scenarioId": "mist-v1-to-v2"})
+    assert post_with_query.status_code == 422
+    assert post_with_query.json()["code"] == "UNKNOWN_QUERY_PARAM"
+
+    # 2. Exact boundary inclusive grading [0, 100] across all 3 authorized percentage rules
+    boundary_res = client.post(
+        "/api/ctq/version-preview",
+        json={
+            "mode": "inline",
+            "baseVersion": {
+                "versionId": "v-pct-base",
+                "status": "approved",
+                "studyId": "SYN-FICTION-MIST-001",
+                "previousVersionId": None,
+                "rules": [
+                    {"candidateId": "KRI-01", "metric": "overdue_consent_rate", "rbmCategoryId": "INFORMED CONSENT", "warningThreshold": 0.0, "actionThreshold": 100.0, "unit": "%"},
+                    {"candidateId": "KRI-02", "metric": "query_overdue_pct", "rbmCategoryId": "OTHER", "warningThreshold": 10.0, "actionThreshold": 20.0, "unit": "百分比"},
+                    {"candidateId": "KRI-03", "metric": "visit_out_of_window_pct", "rbmCategoryId": "VISIT SCHEDULE", "warningThreshold": 5.0, "actionThreshold": 12.0, "unit": "%"},
+                ],
+            },
+            "targetVersion": {
+                "versionId": "v-pct-target",
+                "status": "approved",
+                "studyId": "SYN-FICTION-MIST-001",
+                "previousVersionId": "v-pct-base",
+                "rules": [
+                    {"candidateId": "KRI-01", "metric": "overdue_consent_rate", "rbmCategoryId": "INFORMED CONSENT", "warningThreshold": 5.0, "actionThreshold": 50.0, "unit": "百分比"},
+                    {"candidateId": "KRI-02", "metric": "query_overdue_pct", "rbmCategoryId": "OTHER", "warningThreshold": 8.0, "actionThreshold": 15.0, "unit": "%"},
+                    {"candidateId": "KRI-03", "metric": "visit_out_of_window_pct", "rbmCategoryId": "VISIT SCHEDULE", "warningThreshold": 5.0, "actionThreshold": 100.0, "unit": "%"},
+                ],
+            },
+            "observations": [
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 0.0, "unit": "%"},
+                {"siteId": "SYN-SITE-02", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-01", "value": 100.0, "unit": "百分比"},
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-02", "value": 8.0, "unit": "%"},
+                {"siteId": "SYN-SITE-02", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-02", "value": 15.0, "unit": "%"},
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-03", "value": 100.0, "unit": "%"},
+            ],
+        },
+    )
+    assert boundary_res.status_code == 200
+    b_rules = {r["candidateId"]: r for r in boundary_res.json()["ruleComparisons"]}
+    assert b_rules["KRI-01"]["siteImpacts"][0]["transitionLabel"] == "预警 -> 正常"
+    assert b_rules["KRI-01"]["siteImpacts"][1]["transitionLabel"] == "行动 -> 行动"
+    assert b_rules["KRI-02"]["siteImpacts"][0]["transitionLabel"] == "正常 -> 预警"
+    assert b_rules["KRI-02"]["siteImpacts"][1]["transitionLabel"] == "预警 -> 行动"
+    assert b_rules["KRI-03"]["siteImpacts"][0]["transitionLabel"] == "行动 -> 行动"
+
+    # 3. Adversarial 422 fail-closed matrix for Option A boundaries
+    def _single_inline(rule_dict: dict, obs_dict: dict, *, base_extra: dict | None = None, target_extra: dict | None = None) -> dict:
+        return {
+            "mode": "inline",
+            "baseVersion": {
+                "versionId": "v-base",
+                "studyId": "SYN-FICTION-MIST-001",
+                "rules": [copy.deepcopy(rule_dict)],
+                **(base_extra or {}),
+            },
+            "targetVersion": {
+                "versionId": "v-target",
+                "studyId": "SYN-FICTION-MIST-001",
+                "rules": [copy.deepcopy(rule_dict)],
+                **(target_extra or {}),
+            },
+            "observations": [copy.deepcopy(obs_dict)],
+        }
+
+    valid_q_rule = {
+        "candidateId": "KRI-02",
+        "metric": "query_overdue_pct",
+        "title": "质疑逾期未答率",
+        "rbmCategoryId": "OTHER",
+        "warningThreshold": 8.0,
+        "actionThreshold": 15.0,
+        "unit": "%",
+    }
+    valid_q_obs = {
+        "siteId": "SYN-SITE-01",
+        "studyId": "SYN-FICTION-MIST-001",
+        "candidateId": "KRI-02",
+        "value": 10.0,
+        "unit": "%",
+    }
+
+    adversarial_422_payloads: list[tuple[str, dict]] = [
+        # Unauthorized 4th percentage rule
+        (
+            "unauthorized_4th_percent_rule_kri04",
+            _single_inline(
+                {"candidateId": "KRI-04", "metric": "ae_overdue_pct", "rbmCategoryId": "SAFETY REPORTING", "warningThreshold": 5, "actionThreshold": 10, "unit": "%"},
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-04", "value": 6.0, "unit": "%"},
+            ),
+        ),
+        (
+            "swapped_kri02_with_visit_out_of_window_pct",
+            _single_inline({**valid_q_rule, "metric": "visit_out_of_window_pct"}, valid_q_obs),
+        ),
+        (
+            "swapped_kri03_with_query_overdue_pct",
+            _single_inline(
+                {"candidateId": "KRI-03", "metric": "query_overdue_pct", "rbmCategoryId": "VISIT SCHEDULE", "warningThreshold": 5, "actionThreshold": 12, "unit": "%"},
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-03", "value": 6.0, "unit": "%"},
+            ),
+        ),
+        # SD unit fed to query_overdue_pct or visit_out_of_window_pct (by metric or title)
+        ("sd_unit_fed_to_query_overdue_pct", _single_inline({**valid_q_rule, "unit": "SD"}, {**valid_q_obs, "unit": "SD"})),
+        (
+            "sd_unit_fed_to_visit_out_of_window_title",
+            _single_inline(
+                {"candidateId": "KRI-03", "title": "访视超窗率", "rbmCategoryId": "VISIT SCHEDULE", "warningThreshold": 2, "actionThreshold": 3, "unit": "SD"},
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-03", "value": 2.5, "unit": "SD"},
+            ),
+        ),
+        # % unit fed to SD rule
+        (
+            "percent_unit_fed_to_sd_rule",
+            _single_inline(
+                {"candidateId": "KRI-04", "metric": "safety_reporting_zscore", "rbmCategoryId": "SAFETY REPORTING", "warningThreshold": 2, "actionThreshold": 3, "unit": "%"},
+                {"siteId": "SYN-SITE-01", "studyId": "SYN-FICTION-MIST-001", "candidateId": "KRI-04", "value": 2.5, "unit": "%"},
+            ),
+        ),
+        # Out of [0, 100] bounds or values, booleans, strings, None, NaN, Infinity
+        ("pct_value_negative", _single_inline(valid_q_rule, {**valid_q_obs, "value": -0.01})),
+        ("pct_value_gt_100", _single_inline(valid_q_rule, {**valid_q_obs, "value": 100.01})),
+        ("pct_action_gt_100", _single_inline({**valid_q_rule, "actionThreshold": 100.01}, valid_q_obs)),
+        ("pct_warning_eq_action", _single_inline({**valid_q_rule, "warningThreshold": 15.0, "actionThreshold": 15.0}, valid_q_obs)),
+        ("pct_value_bool_true", _single_inline(valid_q_rule, {**valid_q_obs, "value": True})),
+        ("pct_warning_bool_false", _single_inline({**valid_q_rule, "warningThreshold": False}, valid_q_obs)),
+        ("pct_value_string", _single_inline(valid_q_rule, {**valid_q_obs, "value": "10.0"})),
+        ("pct_value_none", _single_inline(valid_q_rule, {**valid_q_obs, "value": None})),
+        # Whitespace-padded IDs & units
+        ("padded_study_id", _single_inline(valid_q_rule, valid_q_obs, base_extra={"studyId": " SYN-FICTION-MIST-001 "}, target_extra={"studyId": " SYN-FICTION-MIST-001 "})),
+        ("padded_site_id", _single_inline(valid_q_rule, {**valid_q_obs, "siteId": " SYN-SITE-01 "})),
+        ("padded_version_id", _single_inline(valid_q_rule, valid_q_obs, base_extra={"versionId": " v-base "})),
+        ("padded_candidate_id", _single_inline({**valid_q_rule, "candidateId": " KRI-02 "}, valid_q_obs)),
+        ("padded_unit", _single_inline({**valid_q_rule, "unit": " % "}, valid_q_obs)),
+        ("padded_scenario_id", {"mode": "scenario", "scenarioId": " mist-v1-to-v2 "}),
+        # Non-direct-predecessor inline rollback lineage
+        (
+            "inline_skip_level_rollback_v3_to_v1",
+            _single_inline(
+                valid_q_rule,
+                valid_q_obs,
+                base_extra={"versionId": "MP-0003", "status": "approved", "previousVersionId": "MP-0002"},
+                target_extra={"versionId": "MP-0001", "status": "superseded", "previousVersionId": None},
+            ),
+        ),
+    ]
+
+    for case_name, bad_payload in adversarial_422_payloads:
+        res = client.post("/api/ctq/version-preview", json=bad_payload)
+        assert res.status_code == 422, case_name
+        body = res.json()
+        assert body["ok"] is False, case_name
+        assert body["comparable"] is False, case_name
+        assert body["blockingLabel"] == BLOCKING_LABEL, case_name
+        assert "ruleComparisons" not in body, case_name
+
+    # Raw JSON payloads with NaN / Infinity / -Infinity literals
+    for raw_non_finite in [
+        '{"mode":"scenario","scenarioId":"mist-v1-to-v2","observations":[{"siteId":"SYN-SITE-01","studyId":"SYN-FICTION-MIST-001","candidateId":"KRI-02","value":NaN,"unit":"%"}]}',
+        '{"mode":"scenario","scenarioId":"mist-v1-to-v2","observations":[{"siteId":"SYN-SITE-01","studyId":"SYN-FICTION-MIST-001","candidateId":"KRI-02","value":Infinity,"unit":"%"}]}',
+        '{"mode":"scenario","scenarioId":"mist-v1-to-v2","observations":[{"siteId":"SYN-SITE-01","studyId":"SYN-FICTION-MIST-001","candidateId":"KRI-02","value":-Infinity,"unit":"%"}]}',
+    ]:
+        nf_res = client.post(
+            "/api/ctq/version-preview",
+            content=raw_non_finite,
+            headers={"Content-Type": "application/json"},
+        )
+        assert nf_res.status_code == 422
+        assert nf_res.json()["ok"] is False
+        assert nf_res.json()["blockingLabel"] == BLOCKING_LABEL

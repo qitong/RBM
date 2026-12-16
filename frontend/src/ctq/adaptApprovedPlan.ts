@@ -20,20 +20,27 @@ export function adaptApprovedPlan(active: ApprovedMonitoringVersion | null | und
   if (!active || active.approvalStatus !== 'approved' || active.status !== 'approved') return []
   return active.legacyThresholdMap
     .filter((item) => item.source === 'approved_kri' && item.rbmCategoryId)
-    .map((item) => ({
-      id: item.rbmCategoryId,
-      labelKey: item.rbmCategoryId,
-      warningThreshold: item.warningThreshold,
-      actionThreshold: item.actionThreshold,
-      unit: item.unit ?? null,
-      appliesToSdPreset: item.unit === 'SD',
-      monitoringMethod: item.monitoringMethod,
-      candidateId: item.candidateId,
-      versionId: active.versionId,
-      approvedBy: active.approvedBy,
-      readEntry: 'ThresholdConfig' as const,
-      effective: true as const,
-    }))
+    .map((item) => {
+      const rawUnit = item.unit ?? null
+      const normalizedUnit =
+        item.candidateId !== 'KRI-01' && (rawUnit === '%' || rawUnit === '百分比')
+          ? '%'
+          : rawUnit
+      return {
+        id: item.rbmCategoryId,
+        labelKey: item.rbmCategoryId,
+        warningThreshold: item.warningThreshold,
+        actionThreshold: item.actionThreshold,
+        unit: normalizedUnit,
+        appliesToSdPreset: normalizedUnit === 'SD',
+        monitoringMethod: item.monitoringMethod,
+        candidateId: item.candidateId,
+        versionId: active.versionId,
+        approvedBy: active.approvedBy,
+        readEntry: 'ThresholdConfig' as const,
+        effective: true as const,
+      }
+    })
 }
 
 export function thresholdsForReadEntry(body: ActivePlanResponse | undefined): EffectiveThreshold[] {

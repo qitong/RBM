@@ -435,4 +435,73 @@ describe('useThresholds', () => {
     await act(async () => { await queryClient.invalidateQueries({ queryKey: ['ctq-active'] }) })
     await waitFor(() => expect(result.current.checkOutlier(3.5, 'INFORMED CONSENT')).toBe('action'))
   })
+
+  it('keeps ThresholdContext.checkApprovedMetric strictly fail-closed (null) for query_overdue_pct and visit_out_of_window_pct and leaves SD presets untouched', async () => {
+    vi.mocked(fetch).mockImplementation(() => jsonResponse({
+      ok: true,
+      active: {
+        versionId: 'MP-0021',
+        status: 'approved',
+        approvalStatus: 'approved',
+        approvedBy: '审阅员-合成甲',
+        studyCode: 'SYN-FICTION-MIST-001',
+        legacyThresholdMap: [
+          {
+            rbmCategoryId: 'INFORMED CONSENT',
+            warningThreshold: 4,
+            actionThreshold: 9,
+            monitoringMethod: 'CENTRAL_REVIEW',
+            candidateId: 'KRI-01',
+            unit: '%',
+            source: 'approved_kri',
+          },
+          {
+            rbmCategoryId: 'OTHER',
+            warningThreshold: 8,
+            actionThreshold: 15,
+            monitoringMethod: 'CENTRAL_REVIEW',
+            candidateId: 'KRI-02',
+            unit: '百分比',
+            source: 'approved_kri',
+          },
+          {
+            rbmCategoryId: 'VISIT SCHEDULE',
+            warningThreshold: 5,
+            actionThreshold: 12,
+            monitoringMethod: 'CENTRAL_REVIEW',
+            candidateId: 'KRI-03',
+            unit: '%',
+            source: 'approved_kri',
+          },
+        ],
+      },
+    }))
+    const { result } = renderHook(() => useThresholds(), { wrapper: Harness })
+    await waitFor(() => {
+      const data = queryClient.getQueryData<{ active: { versionId: string } }>(['ctq-active'])
+      expect(data?.active.versionId).toBe('MP-0021')
+    })
+
+    // Querying by metric keys must always fail closed (null)
+    for (const metricKey of ['overdue_consent_rate', 'query_overdue_pct', 'visit_out_of_window_pct']) {
+      expect(result.current.checkApprovedMetric(1, metricKey)).toBeNull()
+      expect(result.current.checkApprovedMetric(10, metricKey)).toBeNull()
+      expect(result.current.checkApprovedMetric(25, metricKey)).toBeNull()
+    }
+
+    // Querying the 2nd & 3rd percentage rules by candidateId (KRI-02 / KRI-03) and canonical '%' KRI-01 must fail closed (null)
+    for (const candidateId of ['KRI-01', 'KRI-02', 'KRI-03']) {
+      expect(result.current.checkApprovedMetric(1, candidateId)).toBeNull()
+      expect(result.current.checkApprovedMetric(10, candidateId)).toBeNull()
+      expect(result.current.checkApprovedMetric(25, candidateId)).toBeNull()
+    }
+
+    // None of the percentage rules overwrite SD category presets (2.0 SD / 3.0 SD remain intact)
+    for (const catId of ['INFORMED CONSENT', 'OTHER', 'VISIT SCHEDULE']) {
+      const cat = result.current.categories.find((c) => c.id === catId)
+      expect(cat?.warningThreshold).toBe(2.0)
+      expect(cat?.actionThreshold).toBe(3.0)
+      expect(cat?.presetFromPlan).toBe(false)
+    }
+  })
 })

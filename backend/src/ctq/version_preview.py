@@ -1,11 +1,16 @@
 """Read-only version impact preview for synthetic CtQ monitoring plans.
 
-Scope (RBM-1214-F2, strict intersection A ∩ B = B):
-- Supports ONLY the existing single percentage rule (KRI-01 / overdue_consent_rate)
-  under SYN-FICTION-MIST-001 and existing SD KRI rules under SYN-* studies.
-- Never introduces a 2nd or 3rd synthetic percentage rule.
-- Fails closed with "无法对比（单位或研究不匹配）" on missing unit, SD/% mixing,
-  unsupported percentage rules, study mismatch, non-SYN-* IDs, or invalid bounds.
+Scope (RBM-1221-F2, Option A):
+- Supports ONLY the fixed 3 authorized synthetic percentage rules:
+  1. KRI-01 / overdue_consent_rate (逾期签署比例 / 逾期同意率, %, INFORMED CONSENT)
+  2. KRI-02 / query_overdue_pct (质疑逾期未答率, %, OTHER / PROCEDURES TESTS)
+  3. KRI-03 / visit_out_of_window_pct (访视超窗率, %, VISIT SCHEDULE)
+  alongside existing SD KRI rules under SYN-* synthetic studies.
+- Never opens an arbitrary custom percentage rule registry (4th/unknown % rules fail closed 422).
+- Enforces 0 <= value <= 100 and 0 <= warning < action <= 100 for percentage rules (inclusive >= grading).
+- Fails closed with "无法对比（单位或研究不匹配）" (HTTP 422) on missing/padded/mismatched unit,
+  SD/% mixing, unsupported percentage rules, study mismatch, non-SYN-* or whitespace-padded IDs,
+  non-direct-predecessor rollback targets, or invalid/overflowing bounds and values.
 - Never mutates CtQ active pointers, version history, on-disk plan store, or RBQM state.
 """
 
@@ -34,8 +39,67 @@ SUPPORTED_PERCENT_STUDY = "SYN-FICTION-MIST-001"
 SUPPORTED_PERCENT_CANDIDATE = "KRI-01"
 SUPPORTED_PERCENT_METRIC = "overdue_consent_rate"
 SUPPORTED_PERCENT_CATEGORY = "INFORMED CONSENT"
+
+QUERY_OVERDUE_CANDIDATE = "KRI-02"
+QUERY_OVERDUE_METRIC = "query_overdue_pct"
+QUERY_OVERDUE_CATEGORY = "OTHER"
+
+VISIT_OUT_OF_WINDOW_CANDIDATE = "KRI-03"
+VISIT_OUT_OF_WINDOW_METRIC = "visit_out_of_window_pct"
+VISIT_OUT_OF_WINDOW_CATEGORY = "VISIT SCHEDULE"
+
 _PERCENT_UNIT_TOKENS = frozenset({"%", "百分比"})
-_PERCENT_TITLES = frozenset({"逾期签署比例", "逾期同意率"})
+
+AUTHORIZED_PERCENT_RULES: dict[str, dict[str, Any]] = {
+    SUPPORTED_PERCENT_CANDIDATE: {
+        "candidateId": SUPPORTED_PERCENT_CANDIDATE,
+        "metric": SUPPORTED_PERCENT_METRIC,
+        "defaultTitle": "逾期签署比例",
+        "titles": frozenset({"逾期签署比例", "逾期同意率"}),
+        "defaultCategory": SUPPORTED_PERCENT_CATEGORY,
+        "allowedCategories": frozenset({SUPPORTED_PERCENT_CATEGORY}),
+        "defaultSamples": (
+            ("SYN-SITE-01", "合成中心 SYN-SITE-01", 1.5),
+            ("SYN-SITE-02", "合成中心 SYN-SITE-02", 4.0),
+            ("SYN-SITE-03", "合成中心 SYN-SITE-03", 9.0),
+        ),
+    },
+    QUERY_OVERDUE_CANDIDATE: {
+        "candidateId": QUERY_OVERDUE_CANDIDATE,
+        "metric": QUERY_OVERDUE_METRIC,
+        "defaultTitle": "质疑逾期未答率",
+        "titles": frozenset({"质疑逾期未答率", "质疑逾期率"}),
+        "defaultCategory": QUERY_OVERDUE_CATEGORY,
+        "allowedCategories": frozenset({QUERY_OVERDUE_CATEGORY, "PROCEDURES TESTS"}),
+        "defaultSamples": (
+            ("SYN-SITE-01", "合成中心 SYN-SITE-01", 8.0),
+            ("SYN-SITE-02", "合成中心 SYN-SITE-02", 15.0),
+            ("SYN-SITE-03", "合成中心 SYN-SITE-03", 5.0),
+        ),
+    },
+    VISIT_OUT_OF_WINDOW_CANDIDATE: {
+        "candidateId": VISIT_OUT_OF_WINDOW_CANDIDATE,
+        "metric": VISIT_OUT_OF_WINDOW_METRIC,
+        "defaultTitle": "访视超窗率",
+        "titles": frozenset({"访视超窗率", "访视超窗比例"}),
+        "defaultCategory": VISIT_OUT_OF_WINDOW_CATEGORY,
+        "allowedCategories": frozenset({VISIT_OUT_OF_WINDOW_CATEGORY}),
+        "defaultSamples": (
+            ("SYN-SITE-01", "合成中心 SYN-SITE-01", 5.0),
+            ("SYN-SITE-02", "合成中心 SYN-SITE-02", 12.0),
+            ("SYN-SITE-03", "合成中心 SYN-SITE-03", 15.0),
+        ),
+    },
+}
+
+_PERCENT_SPEC_BY_METRIC: dict[str, dict[str, Any]] = {
+    spec["metric"]: spec for spec in AUTHORIZED_PERCENT_RULES.values()
+}
+_PERCENT_SPEC_BY_TITLE: dict[str, dict[str, Any]] = {
+    title: spec
+    for spec in AUTHORIZED_PERCENT_RULES.values()
+    for title in spec["titles"]
+}
 
 _SYN_ID_RE = re.compile(r"^SYN-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
 
@@ -85,7 +149,37 @@ _BUILTIN_VERSIONS: dict[str, dict[str, Any]] = {
                 "warningThreshold": 4.0,
                 "actionThreshold": 9.0,
                 "unit": "%",
-            }
+            },
+            {
+                "candidateId": QUERY_OVERDUE_CANDIDATE,
+                "kind": "kri",
+                "metric": QUERY_OVERDUE_METRIC,
+                "title": "质疑逾期未答率",
+                "rbmCategoryId": QUERY_OVERDUE_CATEGORY,
+                "warningThreshold": 10.0,
+                "actionThreshold": 20.0,
+                "unit": "%",
+            },
+            {
+                "candidateId": VISIT_OUT_OF_WINDOW_CANDIDATE,
+                "kind": "kri",
+                "metric": VISIT_OUT_OF_WINDOW_METRIC,
+                "title": "访视超窗率",
+                "rbmCategoryId": VISIT_OUT_OF_WINDOW_CATEGORY,
+                "warningThreshold": 5.0,
+                "actionThreshold": 12.0,
+                "unit": "%",
+            },
+            {
+                "candidateId": "KRI-04",
+                "kind": "kri",
+                "metric": "safety_reporting_zscore",
+                "title": "安全性报告偏离 Z 分数",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 2.0,
+                "actionThreshold": 3.0,
+                "unit": "SD",
+            },
         ],
     },
     "v-mist-2": {
@@ -103,7 +197,37 @@ _BUILTIN_VERSIONS: dict[str, dict[str, Any]] = {
                 "warningThreshold": 1.0,
                 "actionThreshold": 2.0,
                 "unit": "%",
-            }
+            },
+            {
+                "candidateId": QUERY_OVERDUE_CANDIDATE,
+                "kind": "kri",
+                "metric": QUERY_OVERDUE_METRIC,
+                "title": "质疑逾期未答率",
+                "rbmCategoryId": QUERY_OVERDUE_CATEGORY,
+                "warningThreshold": 8.0,
+                "actionThreshold": 15.0,
+                "unit": "%",
+            },
+            {
+                "candidateId": VISIT_OUT_OF_WINDOW_CANDIDATE,
+                "kind": "kri",
+                "metric": VISIT_OUT_OF_WINDOW_METRIC,
+                "title": "访视超窗率",
+                "rbmCategoryId": VISIT_OUT_OF_WINDOW_CATEGORY,
+                "warningThreshold": 6.0,
+                "actionThreshold": 15.0,
+                "unit": "%",
+            },
+            {
+                "candidateId": "KRI-04",
+                "kind": "kri",
+                "metric": "safety_reporting_zscore",
+                "title": "安全性报告偏离 Z 分数",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 1.5,
+                "actionThreshold": 2.5,
+                "unit": "SD",
+            },
         ],
     },
     "v-sd-1": {
@@ -147,7 +271,7 @@ _BUILTIN_VERSIONS: dict[str, dict[str, Any]] = {
 _BUILTIN_SCENARIOS: dict[str, dict[str, Any]] = {
     "mist-v1-to-v2": {
         "scenarioId": "mist-v1-to-v2",
-        "title": "SYN-FICTION-MIST-001：v-mist-1（4% / 9%）→ 草稿 v-mist-2（1% / 2%）",
+        "title": "SYN-FICTION-MIST-001：v-mist-1 → 草稿 v-mist-2（3 条合成百分比规则 + SD 规则同屏对比）",
         "studyId": SUPPORTED_PERCENT_STUDY,
         "baseVersion": _BUILTIN_VERSIONS["v-mist-1"],
         "targetVersion": _BUILTIN_VERSIONS["v-mist-2"],
@@ -178,6 +302,87 @@ _BUILTIN_SCENARIOS: dict[str, dict[str, Any]] = {
                 "metric": SUPPORTED_PERCENT_METRIC,
                 "value": 9.0,
                 "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-01",
+                "siteName": "合成中心 SYN-SITE-01",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": QUERY_OVERDUE_CANDIDATE,
+                "metric": QUERY_OVERDUE_METRIC,
+                "value": 8.0,
+                "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-02",
+                "siteName": "合成中心 SYN-SITE-02",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": QUERY_OVERDUE_CANDIDATE,
+                "metric": QUERY_OVERDUE_METRIC,
+                "value": 15.0,
+                "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-03",
+                "siteName": "合成中心 SYN-SITE-03",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": QUERY_OVERDUE_CANDIDATE,
+                "metric": QUERY_OVERDUE_METRIC,
+                "value": 5.0,
+                "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-01",
+                "siteName": "合成中心 SYN-SITE-01",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": VISIT_OUT_OF_WINDOW_CANDIDATE,
+                "metric": VISIT_OUT_OF_WINDOW_METRIC,
+                "value": 5.0,
+                "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-02",
+                "siteName": "合成中心 SYN-SITE-02",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": VISIT_OUT_OF_WINDOW_CANDIDATE,
+                "metric": VISIT_OUT_OF_WINDOW_METRIC,
+                "value": 12.0,
+                "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-03",
+                "siteName": "合成中心 SYN-SITE-03",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": VISIT_OUT_OF_WINDOW_CANDIDATE,
+                "metric": VISIT_OUT_OF_WINDOW_METRIC,
+                "value": 15.0,
+                "unit": "%",
+            },
+            {
+                "siteId": "SYN-SITE-01",
+                "siteName": "合成中心 SYN-SITE-01",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": "KRI-04",
+                "metric": "safety_reporting_zscore",
+                "value": 1.6,
+                "unit": "SD",
+            },
+            {
+                "siteId": "SYN-SITE-02",
+                "siteName": "合成中心 SYN-SITE-02",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": "KRI-04",
+                "metric": "safety_reporting_zscore",
+                "value": -2.5,
+                "unit": "SD",
+            },
+            {
+                "siteId": "SYN-SITE-03",
+                "siteName": "合成中心 SYN-SITE-03",
+                "studyId": SUPPORTED_PERCENT_STUDY,
+                "candidateId": "KRI-04",
+                "metric": "safety_reporting_zscore",
+                "value": 3.0,
+                "unit": "SD",
             },
         ],
     },
@@ -220,8 +425,17 @@ _BUILTIN_SCENARIOS: dict[str, dict[str, Any]] = {
 }
 
 
-def list_preview_scenarios() -> dict[str, Any]:
+def list_preview_scenarios(study_id: str | None = None) -> dict[str, Any]:
     """Return built-in synthetic preview scenarios without touching the plan store."""
+    normalized_study: str | None = None
+    if study_id is not None:
+        normalized_study = _require_syn_study(study_id, "场景筛选研究号")
+
+    items = [
+        item
+        for item in _BUILTIN_SCENARIOS.values()
+        if normalized_study is None or item["studyId"] == normalized_study
+    ]
     return {
         "ok": True,
         "isSynthetic": True,
@@ -238,7 +452,7 @@ def list_preview_scenarios() -> dict[str, Any]:
                 "baseVersionId": item["baseVersion"]["versionId"],
                 "targetVersionId": item["targetVersion"]["versionId"],
             }
-            for item in _BUILTIN_SCENARIOS.values()
+            for item in items
         ],
     }
 
@@ -261,6 +475,9 @@ def preview_version_impact(payload: Any) -> dict[str, Any]:
     # must strictly satisfy active + active.previousVersionId + same SYN-* study, regardless of mode.
     if "targetVersionId" in payload or effective_mode == "rollback":
         _assert_stored_target_rollback_reachable(payload, base_spec, target_spec)
+
+    if effective_mode == "inline":
+        _assert_inline_lineage_valid(base_spec, target_spec)
 
     base_study = _require_syn_study(base_spec.get("studyId"), "基线版本研究号")
     target_study = _require_syn_study(target_spec.get("studyId"), "目标版本研究号")
@@ -444,6 +661,14 @@ def preview_version_impact(payload: Any) -> dict[str, Any]:
     }
 
 
+def _require_clean_token(value: Any, code: str, missing_detail: str, padded_detail: str | None = None) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise PreviewBlockedError(code, missing_detail)
+    if value != value.strip():
+        raise PreviewBlockedError(code, padded_detail or f"{missing_detail}（不能包含首尾空白字符）")
+    return value
+
+
 def _validate_and_resolve_mode_specs(
     payload: dict[str, Any],
 ) -> tuple[str, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
@@ -483,9 +708,12 @@ def _validate_and_resolve_mode_specs(
                 "INVALID_MODE_PAYLOAD",
                 "场景预演模式严禁混传版本编号、内联版本或草稿参数",
             )
-        scenario_id = payload.get("scenarioId")
-        if not isinstance(scenario_id, str) or not scenario_id.strip():
-            raise PreviewBlockedError("MISSING_SCENARIO_ID", "场景预演模式必须提供非空 scenarioId")
+        scenario_id = _require_clean_token(
+            payload.get("scenarioId"),
+            "MISSING_SCENARIO_ID",
+            "场景预演模式必须提供非空 scenarioId",
+            "scenarioId 不能包含首尾空白字符",
+        )
         if scenario_id not in _BUILTIN_SCENARIOS:
             raise PreviewBlockedError("UNKNOWN_SCENARIO", "未知的合成预演场景")
         scenario = copy.deepcopy(_BUILTIN_SCENARIOS[scenario_id])
@@ -526,8 +754,12 @@ def _validate_and_resolve_mode_specs(
         if "targetDraftId" in payload and "draftId" in payload:
             raise PreviewBlockedError("AMBIGUOUS_VERSION_SPEC", "草稿预演不能同时指定 targetDraftId 与 draftId")
         raw_draft_id = payload.get("targetDraftId") if "targetDraftId" in payload else payload.get("draftId")
-        if not isinstance(raw_draft_id, str) or not raw_draft_id.strip():
-            raise PreviewBlockedError("MISSING_DRAFT_ID", "草稿预演模式必须指定待审草稿编号")
+        draft_key = _require_clean_token(
+            raw_draft_id,
+            "MISSING_DRAFT_ID",
+            "草稿预演模式必须指定待审草稿编号",
+            "草稿编号不能包含首尾空白字符",
+        )
         if "draftDecisions" not in payload or payload.get("draftDecisions") is None:
             raise PreviewBlockedError(
                 "NO_ACCEPTED_KRI",
@@ -536,17 +768,18 @@ def _validate_and_resolve_mode_specs(
         if not isinstance(payload.get("draftDecisions"), list):
             raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定列表格式无效")
 
-        draft_key = raw_draft_id.strip()
         draft_snap = read_draft_snapshot(draft_key)
         if draft_snap is None:
             raise PreviewBlockedError("DRAFT_NOT_FOUND", f"草稿 {draft_key} 不存在")
         draft_study = _require_syn_study(draft_snap.get("studyCode"), "目标版本研究号")
 
         if "baseVersionId" in payload:
-            raw_base_vid = payload.get("baseVersionId")
-            if not isinstance(raw_base_vid, str) or not raw_base_vid.strip():
-                raise PreviewBlockedError("MISSING_VERSION_ID", "草稿预演基线版本编号无效")
-            base_vid = raw_base_vid.strip()
+            base_vid = _require_clean_token(
+                payload.get("baseVersionId"),
+                "MISSING_VERSION_ID",
+                "草稿预演基线版本编号无效",
+                "草稿预演基线版本编号不能包含首尾空白字符",
+            )
             if base_vid in _BUILTIN_VERSIONS:
                 raise PreviewBlockedError("DRAFT_BASE_NOT_ACTIVE", "内置演示版本不是当前已批准生效版本")
             stored_base = read_version_snapshot(base_vid)
@@ -589,10 +822,12 @@ def _validate_and_resolve_mode_specs(
 
 def _resolve_active_for_rollback(payload: dict[str, Any]) -> dict[str, Any]:
     if "baseVersionId" in payload:
-        raw_base_vid = payload.get("baseVersionId")
-        if not isinstance(raw_base_vid, str) or not raw_base_vid.strip():
-            raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少当前生效基线版本编号")
-        base_vid = raw_base_vid.strip()
+        base_vid = _require_clean_token(
+            payload.get("baseVersionId"),
+            "MISSING_VERSION_ID",
+            "回滚预演缺少当前生效基线版本编号",
+            "回滚预演基线版本编号不能包含首尾空白字符",
+        )
         if base_vid in _BUILTIN_VERSIONS:
             raise PreviewBlockedError("ROLLBACK_BASE_NOT_ACTIVE", "内置演示版本不是当前已批准生效版本")
         stored_base = read_version_snapshot(base_vid)
@@ -630,10 +865,12 @@ def _resolve_active_for_rollback(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _resolve_rollback_specs(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    raw_target_vid = payload.get("targetVersionId")
-    if not isinstance(raw_target_vid, str) or not raw_target_vid.strip():
-        raise PreviewBlockedError("MISSING_VERSION_ID", "回滚预演缺少回滚目标版本编号")
-    target_vid = raw_target_vid.strip()
+    target_vid = _require_clean_token(
+        payload.get("targetVersionId"),
+        "MISSING_VERSION_ID",
+        "回滚预演缺少回滚目标版本编号",
+        "回滚目标版本编号不能包含首尾空白字符",
+    )
     if target_vid in _BUILTIN_VERSIONS:
         raise PreviewBlockedError(
             "UNREACHABLE_ROLLBACK_TARGET",
@@ -686,21 +923,80 @@ def _assert_stored_target_rollback_reachable(
         raise PreviewBlockedError("UNREACHABLE_ROLLBACK_TARGET", "回滚目标版本与当前生效版本直接前驱不一致")
 
 
+def _assert_inline_lineage_valid(base_spec: dict[str, Any], target_spec: dict[str, Any]) -> None:
+    """Enforce direct-predecessor relationship when inline version lineage is explicitly provided."""
+    base_has_prev = bool(base_spec.get("hasPreviousVersionKey"))
+    target_has_prev = bool(target_spec.get("hasPreviousVersionKey"))
+    base_prev = base_spec.get("previousVersionId")
+    target_prev = target_spec.get("previousVersionId")
+
+    if base_has_prev and base_prev is not None:
+        _require_clean_token(
+            base_prev,
+            "INVALID_VERSION_LINEAGE",
+            "基线版本 previousVersionId 无效",
+            "基线版本 previousVersionId 不能包含首尾空白字符",
+        )
+        if base_prev == base_spec["versionId"]:
+            raise PreviewBlockedError("UNREACHABLE_ROLLBACK_TARGET", "基线版本前驱不能指向自身")
+
+    if target_has_prev and target_prev is not None:
+        _require_clean_token(
+            target_prev,
+            "INVALID_VERSION_LINEAGE",
+            "目标版本 previousVersionId 无效",
+            "目标版本 previousVersionId 不能包含首尾空白字符",
+        )
+        if target_prev == target_spec["versionId"]:
+            raise PreviewBlockedError("INVALID_VERSION_LINEAGE", "目标版本前驱不能指向自身")
+
+    if (base_has_prev or target_has_prev) and base_spec["versionId"] == target_spec["versionId"]:
+        raise PreviewBlockedError("UNREACHABLE_ROLLBACK_TARGET", "版本对比目标不能指向同一版本自身")
+
+    # Forward lineage explicitly linking target -> base is valid
+    if target_has_prev and target_prev == base_spec["versionId"]:
+        return
+
+    # If base explicitly provides previousVersionId and target is a historical/non-draft version,
+    # target must be base's direct predecessor.
+    if base_has_prev and target_spec["status"] in ("approved", "superseded", "rolled_back"):
+        if not base_prev:
+            raise PreviewBlockedError(
+                "NO_ROLLBACK_PREDECESSOR",
+                f"基线版本 {base_spec['versionId']} 没有可回滚的直接前驱版本",
+            )
+        if target_spec["versionId"] != base_prev:
+            raise PreviewBlockedError(
+                "UNREACHABLE_ROLLBACK_TARGET",
+                f"回滚预演仅支持直接前驱版本 {base_prev}，拒绝非直接前驱目标 {target_spec['versionId']}",
+            )
+
+
 def _resolve_inline_version_spec(inline: Any, role_label: str) -> dict[str, Any]:
     if not isinstance(inline, dict):
         raise PreviewBlockedError("INVALID_VERSION", f"{role_label}结构无效")
-    vid = inline.get("versionId") or inline.get("draftId")
-    if not isinstance(vid, str) or not vid.strip():
-        raise PreviewBlockedError("MISSING_VERSION_ID", f"{role_label}缺少版本编号")
+    raw_vid = inline.get("versionId") if "versionId" in inline and inline.get("versionId") is not None else inline.get("draftId")
+    vid = _require_clean_token(
+        raw_vid,
+        "MISSING_VERSION_ID",
+        f"{role_label}缺少版本编号",
+        f"{role_label}版本编号不能包含首尾空白字符",
+    )
     study = inline.get("studyId") if "studyId" in inline else inline.get("studyCode")
     status = inline.get("status") or inline.get("approvalStatus") or "draft"
-    label = inline.get("label") or f"{vid.strip()}"
+    if not isinstance(status, str) or not status.strip() or status != status.strip():
+        raise PreviewBlockedError("INVALID_VERSION", f"{role_label}状态字段无效")
+    label = inline.get("label") if inline.get("label") is not None else vid
+    if not isinstance(label, str) or not label.strip():
+        raise PreviewBlockedError("INVALID_VERSION", f"{role_label}名称标签无效")
     raw_rules = _extract_kri_rules_from_version_dict(inline)
     return {
-        "versionId": vid.strip(),
-        "label": str(label),
-        "status": str(status),
+        "versionId": vid,
+        "label": label,
+        "status": status,
         "studyId": study,
+        "previousVersionId": inline.get("previousVersionId"),
+        "hasPreviousVersionKey": "previousVersionId" in inline,
         "rules": raw_rules,
     }
 
@@ -711,6 +1007,8 @@ def _stored_version_to_spec(stored: dict[str, Any]) -> dict[str, Any]:
         "label": f"版本 {stored['versionId']}",
         "status": stored.get("status") or "approved",
         "studyId": stored.get("studyCode"),
+        "previousVersionId": stored.get("previousVersionId"),
+        "hasPreviousVersionKey": True,
         "rules": _extract_kri_rules_from_version_dict(stored),
     }
 
@@ -721,6 +1019,8 @@ def _draft_to_spec(draft: dict[str, Any], draft_decisions: Any) -> dict[str, Any
         "label": f"待审草稿 {draft['draftId']}",
         "status": draft.get("approvalStatus") or "unapproved",
         "studyId": draft.get("studyCode"),
+        "previousVersionId": None,
+        "hasPreviousVersionKey": False,
         "rules": _extract_kri_rules_from_draft(draft, draft_decisions),
     }
 
@@ -791,9 +1091,14 @@ def _extract_kri_rules_from_draft(draft: dict[str, Any], decisions_raw: Any) -> 
 
     decisions_by_id: dict[str, dict[str, Any]] = {}
     for item in decisions_raw:
-        if not isinstance(item, dict) or not isinstance(item.get("candidateId"), str) or not item["candidateId"].strip():
+        if not isinstance(item, dict):
             raise PreviewBlockedError("INVALID_DECISIONS", "草稿预演决定项格式无效")
-        cid = item["candidateId"].strip()
+        cid = _require_clean_token(
+            item.get("candidateId"),
+            "INVALID_DECISIONS",
+            "草稿预演决定项格式无效",
+            "草稿预演决定候选编号不能包含首尾空白字符",
+        )
         if cid not in all_by_id:
             raise PreviewBlockedError("UNKNOWN_CANDIDATE", f"草稿预演决定引用了草稿中不存在的候选 {cid}")
         if cid in decisions_by_id:
@@ -815,7 +1120,12 @@ def _extract_kri_rules_from_draft(draft: dict[str, Any], decisions_raw: Any) -> 
 
         if decision.get("unit") is not None:
             client_unit = decision.get("unit")
-            if not isinstance(client_unit, str) or not client_unit.strip() or client_unit.strip() != server_unit_token:
+            if (
+                not isinstance(client_unit, str)
+                or not client_unit.strip()
+                or client_unit != client_unit.strip()
+                or client_unit != server_unit_token
+            ):
                 raise PreviewBlockedError(
                     "UNIT_MISMATCH",
                     f"草稿候选 {cid} 的请求单位与服务端草稿原始单位（{server_unit_token}）不一致",
@@ -843,25 +1153,29 @@ def _extract_kri_rules_from_draft(draft: dict[str, Any], decisions_raw: Any) -> 
 def _require_syn_study(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise PreviewBlockedError("MISSING_STUDY", f"{label}缺失")
-    cleaned = value.strip()
-    if not _SYN_ID_RE.match(cleaned):
-        raise PreviewBlockedError("NON_SYNTHETIC_STUDY", f"{label} {cleaned} 不是 SYN-* 合成研究编号")
-    return cleaned
+    if value != value.strip():
+        raise PreviewBlockedError("NON_SYNTHETIC_STUDY", f"{label}不能包含首尾空白字符")
+    if not _SYN_ID_RE.match(value):
+        raise PreviewBlockedError("NON_SYNTHETIC_STUDY", f"{label} {value} 不是 SYN-* 合成研究编号")
+    return value
 
 
 def _require_syn_site(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise PreviewBlockedError("MISSING_SITE", "合成中心编号缺失")
-    cleaned = value.strip()
-    if not _SYN_ID_RE.match(cleaned):
-        raise PreviewBlockedError("NON_SYNTHETIC_SITE", f"中心编号 {cleaned} 不是 SYN-* 合成中心编号")
-    return cleaned
+    if value != value.strip():
+        raise PreviewBlockedError("NON_SYNTHETIC_SITE", "合成中心编号不能包含首尾空白字符")
+    if not _SYN_ID_RE.match(value):
+        raise PreviewBlockedError("NON_SYNTHETIC_SITE", f"中心编号 {value} 不是 SYN-* 合成中心编号")
+    return value
 
 
 def _require_unit_token(raw_unit: Any, context_label: str) -> str:
     if not isinstance(raw_unit, str) or not raw_unit.strip():
         raise PreviewBlockedError("MISSING_UNIT", f"{context_label}缺少单位")
-    return raw_unit.strip()
+    if raw_unit != raw_unit.strip():
+        raise PreviewBlockedError("UNIT_MISMATCH", f"{context_label}单位包含首尾空白字符")
+    return raw_unit
 
 
 def _finite_number(value: Any) -> float | None:
@@ -877,6 +1191,7 @@ def _finite_number(value: Any) -> float | None:
 
 
 def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> dict[str, dict[str, Any]]:
+    _ = study_id
     if not isinstance(raw_rules, list) or len(raw_rules) == 0:
         raise PreviewBlockedError("EMPTY_RULES", f"{role_label}没有可对比的 KRI 规则")
 
@@ -886,57 +1201,74 @@ def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> d
     for item in raw_rules:
         if not isinstance(item, dict):
             raise PreviewBlockedError("INVALID_RULE", f"{role_label}包含格式无效的规则")
-        candidate_id_raw = item.get("candidateId") or item.get("id")
-        if not isinstance(candidate_id_raw, str) or not candidate_id_raw.strip():
-            raise PreviewBlockedError("MISSING_CANDIDATE_ID", f"{role_label}规则缺少候选编号")
-        candidate_id = candidate_id_raw.strip()
+        candidate_id_raw = item.get("candidateId") if "candidateId" in item and item.get("candidateId") is not None else item.get("id")
+        candidate_id = _require_clean_token(
+            candidate_id_raw,
+            "MISSING_CANDIDATE_ID",
+            f"{role_label}规则缺少候选编号",
+            f"{role_label}规则候选编号不能包含首尾空白字符",
+        )
         if candidate_id in validated:
             raise PreviewBlockedError("DUPLICATE_RULE", f"{role_label}重复包含规则 {candidate_id}")
 
         unit_token = _require_unit_token(item.get("unit"), f"{role_label}规则 {candidate_id}")
         raw_metric = item.get("metric")
-        metric_str = raw_metric.strip() if isinstance(raw_metric, str) and raw_metric.strip() else None
+        if raw_metric is not None:
+            if not isinstance(raw_metric, str) or not raw_metric.strip() or raw_metric != raw_metric.strip():
+                raise PreviewBlockedError("METRIC_MISMATCH", f"{role_label}规则 {candidate_id} 指标标识格式无效")
+            metric_str: str | None = raw_metric
+        else:
+            metric_str = None
+
         raw_title = item.get("title")
         title_str = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else candidate_id
         raw_cat = item.get("rbmCategoryId")
-        cat_str = raw_cat.strip() if isinstance(raw_cat, str) and raw_cat.strip() else None
+        if raw_cat is not None:
+            if not isinstance(raw_cat, str) or not raw_cat.strip() or raw_cat != raw_cat.strip():
+                raise PreviewBlockedError("UNKNOWN_CATEGORY", f"{role_label}规则 {candidate_id} 阈值类别格式无效")
+            cat_str: str | None = raw_cat
+        else:
+            cat_str = None
 
-        is_overdue_percent_metric = (
-            candidate_id == SUPPORTED_PERCENT_CANDIDATE
-            or metric_str == SUPPORTED_PERCENT_METRIC
-            or title_str in _PERCENT_TITLES
-        )
+        unit_is_percent = unit_token in _PERCENT_UNIT_TOKENS or unit_token.lower() in ("percent", "pct")
+        metric_spec = _PERCENT_SPEC_BY_METRIC.get(metric_str) if metric_str is not None else None
+        title_spec = _PERCENT_SPEC_BY_TITLE.get(title_str)
+        is_kri01 = candidate_id == SUPPORTED_PERCENT_CANDIDATE
+        is_percent_attempt = unit_is_percent or (metric_spec is not None) or (title_spec is not None) or is_kri01
 
-        if is_overdue_percent_metric or unit_token in _PERCENT_UNIT_TOKENS or unit_token.lower() == "percent":
-            if candidate_id != SUPPORTED_PERCENT_CANDIDATE:
+        if is_percent_attempt:
+            spec = AUTHORIZED_PERCENT_RULES.get(candidate_id)
+            if spec is None:
                 raise PreviewBlockedError(
                     "UNSUPPORTED_PERCENT_RULE",
-                    f"仅支持既有单一百分比规则 KRI-01（overdue_consent_rate），拒绝未获批百分比或混用指标 {candidate_id}",
+                    f"仅支持固定 3 条获批合成百分比规则（overdue_consent_rate / query_overdue_pct / visit_out_of_window_pct），拒绝未授权百分比或混用指标 {candidate_id}",
                 )
-            if metric_str is not None and metric_str != SUPPORTED_PERCENT_METRIC:
+            if metric_str is not None and metric_str != spec["metric"]:
+                err_code = "METRIC_MISMATCH" if metric_str in _PERCENT_SPEC_BY_METRIC else "UNSUPPORTED_PERCENT_RULE"
                 raise PreviewBlockedError(
-                    "METRIC_MISMATCH",
-                    f"KRI-01 指标标识须为 {SUPPORTED_PERCENT_METRIC}",
+                    err_code,
+                    f"指标 {candidate_id} 标识须为 {spec['metric']}，拒绝 {metric_str}",
+                )
+            allowed_titles = set(spec["titles"]) | {candidate_id} | set(spec["allowedCategories"])
+            if title_str not in allowed_titles:
+                raise PreviewBlockedError(
+                    "UNSUPPORTED_PERCENT_RULE",
+                    f"百分比指标 {candidate_id}（{spec['metric']}）标题与固定授权定义不匹配：{title_str}",
                 )
             if unit_token not in _PERCENT_UNIT_TOKENS:
                 raise PreviewBlockedError(
                     "UNIT_MISMATCH",
-                    f"百分比指标 KRI-01（overdue_consent_rate）不能使用单位 {unit_token}",
+                    f"百分比指标 {candidate_id}（{spec['metric']}）不能使用单位 {unit_token}",
                 )
-            if study_id != SUPPORTED_PERCENT_STUDY:
-                raise PreviewBlockedError(
-                    "STUDY_MISMATCH",
-                    f"百分比指标 KRI-01 仅适用于合成研究 {SUPPORTED_PERCENT_STUDY}",
-                )
-            if cat_str is not None and cat_str != SUPPORTED_PERCENT_CATEGORY:
+            if cat_str is not None and cat_str not in spec["allowedCategories"]:
                 raise PreviewBlockedError(
                     "CATEGORY_MISMATCH",
-                    f"KRI-01 须对应类别 {SUPPORTED_PERCENT_CATEGORY}",
+                    f"百分比指标 {candidate_id}（{spec['metric']}）与阈值类别 {cat_str} 不匹配",
                 )
             canonical_unit = "%"
-            canonical_metric = SUPPORTED_PERCENT_METRIC
-            canonical_category = SUPPORTED_PERCENT_CATEGORY
-            canonical_title = title_str if title_str != candidate_id else "逾期签署比例"
+            canonical_metric = spec["metric"]
+            canonical_category = cat_str if cat_str is not None else spec["defaultCategory"]
+            canonical_title = title_str if title_str in spec["titles"] else spec["defaultTitle"]
         else:
             if unit_token != "SD":
                 raise PreviewBlockedError(
@@ -963,6 +1295,11 @@ def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> d
             raise PreviewBlockedError(
                 "INVALID_BOUNDS",
                 f"{role_label}规则 {candidate_id} 阈值界限非法（预警界限须大于等于 0 且严格小于行动界限）",
+            )
+        if canonical_unit == "%" and (warning > 100.0 or action > 100.0):
+            raise PreviewBlockedError(
+                "INVALID_BOUNDS",
+                f"{role_label}百分比规则 {candidate_id} 阈值界限须满足 0 <= warning < action <= 100",
             )
 
         validated[candidate_id] = {
@@ -1003,17 +1340,22 @@ def _validate_observations(
 
         raw_cid = item.get("candidateId")
         raw_metric = item.get("metric")
+        if raw_cid is not None and (not isinstance(raw_cid, str) or not raw_cid.strip() or raw_cid != raw_cid.strip()):
+            raise PreviewBlockedError("UNKNOWN_OBSERVATION_RULE", f"中心 {site_id} 指标候选编号格式无效")
+        if raw_metric is not None and (not isinstance(raw_metric, str) or not raw_metric.strip() or raw_metric != raw_metric.strip()):
+            raise PreviewBlockedError("METRIC_MISMATCH", f"中心 {site_id} 指标标识格式无效")
+
         rule: dict[str, Any] | None = None
-        if isinstance(raw_cid, str) and raw_cid.strip():
-            rule = rules_by_id.get(raw_cid.strip())
+        if isinstance(raw_cid, str):
+            rule = rules_by_id.get(raw_cid)
             if rule is None:
-                raise PreviewBlockedError("UNKNOWN_OBSERVATION_RULE", f"中心 {site_id} 引用了未纳入对比的指标 {raw_cid.strip()}")
-            if isinstance(raw_metric, str) and raw_metric.strip() and raw_metric.strip() != rule["metric"]:
+                raise PreviewBlockedError("UNKNOWN_OBSERVATION_RULE", f"中心 {site_id} 引用了未纳入对比的指标 {raw_cid}")
+            if isinstance(raw_metric, str) and raw_metric != rule["metric"]:
                 raise PreviewBlockedError("METRIC_MISMATCH", f"中心 {site_id} 的指标标识与规则 {rule['candidateId']} 不一致")
-        elif isinstance(raw_metric, str) and raw_metric.strip():
-            matches = [r for r in rules_by_id.values() if r["metric"] == raw_metric.strip()]
+        elif isinstance(raw_metric, str):
+            matches = [r for r in rules_by_id.values() if r["metric"] == raw_metric]
             if len(matches) != 1:
-                raise PreviewBlockedError("UNKNOWN_OBSERVATION_RULE", f"中心 {site_id} 的指标 {raw_metric.strip()} 无法唯一匹配")
+                raise PreviewBlockedError("UNKNOWN_OBSERVATION_RULE", f"中心 {site_id} 的指标 {raw_metric} 无法唯一匹配")
             rule = matches[0]
         elif single_rule is not None:
             rule = single_rule
@@ -1031,8 +1373,8 @@ def _validate_observations(
         val = _finite_number(item.get("value"))
         if val is None:
             raise PreviewBlockedError("INVALID_OBSERVATION_VALUE", f"中心 {site_id} 观测数值无效")
-        if rule["unit"] == "%" and val < 0:
-            raise PreviewBlockedError("INVALID_OBSERVATION_VALUE", f"中心 {site_id} 百分比观测值不能为负数")
+        if rule["unit"] == "%" and (val < 0.0 or val > 100.0):
+            raise PreviewBlockedError("INVALID_OBSERVATION_VALUE", f"中心 {site_id} 百分比观测值须位于 0 至 100 区间内")
 
         cid = rule["candidateId"]
         if site_id in seen_site_per_rule[cid]:
@@ -1055,14 +1397,30 @@ def _default_synthetic_observations(study_id: str, rules: list[dict[str, Any]]) 
     generated: list[dict[str, Any]] = []
     for rule in rules:
         if rule["unit"] == "%":
-            for obs in _BUILTIN_SCENARIOS["mist-v1-to-v2"]["observations"]:
-                generated.append(copy.deepcopy(obs))
+            spec = _PERCENT_SPEC_BY_METRIC[rule["metric"]]
+            for site_id, site_name, val in spec["defaultSamples"]:
+                generated.append({
+                    "siteId": site_id,
+                    "siteName": site_name,
+                    "studyId": study_id,
+                    "candidateId": rule["candidateId"],
+                    "metric": rule["metric"],
+                    "value": val,
+                    "unit": "%",
+                })
         else:
-            samples = (
-                ("SYN-SITE-SD-01", "合成中心 SYN-SITE-SD-01", 1.6),
-                ("SYN-SITE-SD-02", "合成中心 SYN-SITE-SD-02", -2.5),
-                ("SYN-SITE-SD-03", "合成中心 SYN-SITE-SD-03", 3.0),
-            )
+            if study_id == SUPPORTED_PERCENT_STUDY:
+                samples = (
+                    ("SYN-SITE-01", "合成中心 SYN-SITE-01", 1.6),
+                    ("SYN-SITE-02", "合成中心 SYN-SITE-02", -2.5),
+                    ("SYN-SITE-03", "合成中心 SYN-SITE-03", 3.0),
+                )
+            else:
+                samples = (
+                    ("SYN-SITE-SD-01", "合成中心 SYN-SITE-SD-01", 1.6),
+                    ("SYN-SITE-SD-02", "合成中心 SYN-SITE-SD-02", -2.5),
+                    ("SYN-SITE-SD-03", "合成中心 SYN-SITE-SD-03", 3.0),
+                )
             for site_id, site_name, val in samples:
                 generated.append({
                     "siteId": site_id,
@@ -1077,7 +1435,7 @@ def _default_synthetic_observations(study_id: str, rules: list[dict[str, Any]]) 
 
 
 def _grade_observation(value: float, rule: dict[str, Any]) -> str:
-    """100% same-source grading as judgeOverdueConsentRate (%) and checkOutlier (SD)."""
+    """100% same-source grading as judgeCtqPercentageRule (%) and checkOutlier (SD)."""
     compared = value if rule["unit"] == "%" else abs(value)
     if compared >= rule["actionThreshold"]:
         return "action"

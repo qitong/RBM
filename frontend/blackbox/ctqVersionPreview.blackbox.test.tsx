@@ -140,7 +140,7 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     storeFile = started.storeFile
   }
 
-  it('Positive 1: previews SYN-FICTION-MIST-001 v-mist-1 (4%/9%) -> v-mist-2 (1%/2%) across 1.5%, 4.0%, 9.0% with % unit preserved', async () => {
+  it('Positive 1: previews SYN-FICTION-MIST-001 v-mist-1 -> v-mist-2 across all 3 authorized % rules (overdue_consent_rate, query_overdue_pct, visit_out_of_window_pct) + SD rule on one screen', async () => {
     await boot()
     render(<Harness><CtqPrelude /></Harness>)
     await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
@@ -153,15 +153,37 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       ).toBeInTheDocument(),
     )
 
-    const site1 = document.querySelector('[data-preview-site="SYN-SITE-01"]') as HTMLElement
-    const site2 = document.querySelector('[data-preview-site="SYN-SITE-02"]') as HTMLElement
-    const site3 = document.querySelector('[data-preview-site="SYN-SITE-03"]') as HTMLElement
-    expect(within(site1).getByText('1.5%')).toBeInTheDocument()
-    expect(within(site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
-    expect(within(site2).getByText('4.0%')).toBeInTheDocument()
-    expect(within(site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
-    expect(within(site3).getByText('9.0%')).toBeInTheDocument()
-    expect(within(site3).getByText('行动 -> 行动（不变）')).toBeInTheDocument()
+    expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent(
+      '共 4 条对比规则 · 12 项合成中心评估 · 分级迁移 8 项（收紧升级 6 · 放宽降级 2 · 不变 4）',
+    )
+
+    const kri01Site1 = document.querySelector('[data-preview-rule-site="KRI-01:SYN-SITE-01"]') as HTMLElement
+    const kri01Site2 = document.querySelector('[data-preview-rule-site="KRI-01:SYN-SITE-02"]') as HTMLElement
+    const kri01Site3 = document.querySelector('[data-preview-rule-site="KRI-01:SYN-SITE-03"]') as HTMLElement
+    expect(within(kri01Site1).getByText('1.5%')).toBeInTheDocument()
+    expect(within(kri01Site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
+    expect(within(kri01Site2).getByText('4.0%')).toBeInTheDocument()
+    expect(within(kri01Site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
+    expect(within(kri01Site3).getByText('9.0%')).toBeInTheDocument()
+    expect(within(kri01Site3).getByText('行动 -> 行动（不变）')).toBeInTheDocument()
+
+    const kri02Site1 = document.querySelector('[data-preview-rule-site="KRI-02:SYN-SITE-01"]') as HTMLElement
+    const kri02Site2 = document.querySelector('[data-preview-rule-site="KRI-02:SYN-SITE-02"]') as HTMLElement
+    expect(within(kri02Site1).getByText('8.0%')).toBeInTheDocument()
+    expect(within(kri02Site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
+    expect(within(kri02Site2).getByText('15.0%')).toBeInTheDocument()
+    expect(within(kri02Site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
+
+    const kri03Site1 = document.querySelector('[data-preview-rule-site="KRI-03:SYN-SITE-01"]') as HTMLElement
+    const kri03Site2 = document.querySelector('[data-preview-rule-site="KRI-03:SYN-SITE-02"]') as HTMLElement
+    expect(within(kri03Site1).getByText('5.0%')).toBeInTheDocument()
+    expect(within(kri03Site1).getByText('预警 -> 正常（放宽降级）')).toBeInTheDocument()
+    expect(within(kri03Site2).getByText('12.0%')).toBeInTheDocument()
+    expect(within(kri03Site2).getByText('行动 -> 预警（放宽降级）')).toBeInTheDocument()
+
+    const kri04Site2 = document.querySelector('[data-preview-rule-site="KRI-04:SYN-SITE-02"]') as HTMLElement
+    expect(within(kri04Site2).getByText('-2.5 SD')).toBeInTheDocument()
+    expect(within(kri04Site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
   }, 25000)
 
   it('Positive 2: previews live /ctq-plan SD draft before approval and historical SD version before rollback without adding 2nd-3rd % rules', async () => {
@@ -565,21 +587,28 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     expect(document.querySelector('[data-preview-status="ready"]')).not.toBeNull()
     expect(document.querySelector('[data-preview-status="blocked"]')).toBeNull()
 
-    // Update inputs to tiny scientific notation 1e-7 and large integer 1000000, then 1e-5
+    // Update inputs to tiny scientific notation 1e-7 and upper valid bound 100%, then 1e-5, and verify >100% fails closed
     fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-7' } })
-    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '1000000' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '100' } })
     await waitFor(() =>
       expect(
-        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1e-7% \/ 行动 1000000%/),
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1e-7% \/ 行动 100%/),
       ).toBeInTheDocument(),
     )
 
     fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-5' } })
     await waitFor(() =>
       expect(
-        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.00001% \/ 行动 1000000%/),
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.00001% \/ 行动 100%/),
       ).toBeInTheDocument(),
     )
+
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '1000000' } })
+    await waitFor(() => {
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+      expect(alertEl).toHaveAttribute('data-preview-code', 'INVALID_BOUNDS')
+    })
 
     // Verify high-precision positive/negative SD observations and bounds from real FastAPI pass verifyPreviewPayload,
     // while tampering any single digit or unit is strictly rejected
@@ -718,4 +747,111 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     expect(activeAfter.json).toEqual(activeBefore.json)
     expect(diskAfter).toBe(diskBefore)
   }, 25000)
+
+  it('Option A black-box: live /ctq-plan multi-rule (% + SD) draft & rollback preview, scenario query 422 gate, 4th % rule 422 gate, and byte-for-byte zero mutation', async () => {
+    await boot()
+
+    // Scenario query parameter gate on GET /api/ctq/version-preview/scenarios
+    for (const badQuery of [
+      '?unknown=1',
+      '?studyId=SYN-FICTION-MIST-001&studyId=SYN-FICTION-SD-001',
+      '?studyId=REAL-001',
+      '?studyId=%20SYN-FICTION-MIST-001',
+    ]) {
+      const qRes = await sendRaw(port, 'GET', `/api/ctq/version-preview/scenarios${badQuery}`)
+      expect(qRes.status).toBe(422)
+      expect(qRes.json.blockingLabel).toBe(BLOCKING_PREVIEW_LABEL)
+    }
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
+
+    // Step 1: Fill full multi-rule SYN-FICTION-MIST-001 sample (KRI-01..03 % + KRI-04 SD) and approve MP-0001
+    fireEvent.click(screen.getByRole('button', { name: '填入合成样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-01')).toBeInTheDocument())
+    for (const cid of ['KRI-01', 'KRI-02', 'KRI-03', 'KRI-04']) {
+      fireEvent.click(screen.getByLabelText(`接受 ${cid}`))
+    }
+    fireEvent.change(screen.getByLabelText('操作者'), { target: { value: '质量负责人-合成甲' } })
+    fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
+    await waitFor(() => expect(screen.getByText('已写入版本 MP-0001')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    // Extract DR-0002, check all 4 rules with updated bounds, then capture byte-for-byte baseline BEFORE previewing
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-02')).toBeInTheDocument())
+    for (const cid of ['KRI-01', 'KRI-02', 'KRI-03', 'KRI-04']) {
+      fireEvent.click(screen.getByLabelText(`接受 ${cid}`))
+    }
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('KRI-02 预警阈值'), { target: { value: '8' } })
+    fireEvent.change(screen.getByLabelText('KRI-02 行动阈值'), { target: { value: '15' } })
+    fireEvent.change(screen.getByLabelText('KRI-03 预警阈值'), { target: { value: '6' } })
+    fireEvent.change(screen.getByLabelText('KRI-03 行动阈值'), { target: { value: '15' } })
+    fireEvent.change(screen.getByLabelText('KRI-04 预警阈值'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText('KRI-04 行动阈值'), { target: { value: '2.5' } })
+
+    const activeBefore = await sendRaw(port, 'GET', '/api/ctq/active')
+    const versionsBefore = await sendRaw(port, 'GET', '/api/ctq/versions')
+    const rbqmThresholdsBefore = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
+    const rbqmRisksBefore = await sendRaw(port, 'GET', '/api/rbqm/risks')
+    const diskBefore = readFileSync(storeFile, 'utf8')
+    const ctxSnapBefore = screen.getByTestId('threshold-context-snapshot').getAttribute('data-categories')
+
+    // Preview live draft with all 3 % rules + 1 SD rule
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    await waitFor(() =>
+      expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent(
+        '共 4 条对比规则 · 12 项合成中心评估 · 分级迁移 8 项',
+      ),
+    )
+    expect(document.querySelector('[data-preview-rule="KRI-01"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-02"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-03"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-04"]')).toHaveAttribute('data-rule-unit', 'SD')
+
+    // Direct 422 fail-closed check for unauthorized 4th % rule & out-of-range % value
+    const fourthPct = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      mode: 'inline',
+      baseVersion: {
+        versionId: 'v-1',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ candidateId: 'KRI-04', metric: 'fourth_custom_pct', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 5, actionThreshold: 10, unit: '%' }],
+      },
+      targetVersion: {
+        versionId: 'v-2',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ candidateId: 'KRI-04', metric: 'fourth_custom_pct', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 6, unit: '%' }],
+      },
+      observations: [{ siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-04', value: 4, unit: '%' }],
+    })
+    expect(fourthPct.status).toBe(422)
+    expect(fourthPct.json.code).toBe('UNSUPPORTED_PERCENT_RULE')
+
+    // Assert byte-for-byte zero mutation across valid multi-rule preview + 422 fail-closed preview
+    expect((await sendRaw(port, 'GET', '/api/ctq/active')).json).toEqual(activeBefore.json)
+    expect((await sendRaw(port, 'GET', '/api/ctq/versions')).json).toEqual(versionsBefore.json)
+    expect((await sendRaw(port, 'GET', '/api/rbqm/thresholds')).json).toEqual(rbqmThresholdsBefore.json)
+    expect((await sendRaw(port, 'GET', '/api/rbqm/risks')).json).toEqual(rbqmRisksBefore.json)
+    expect(readFileSync(storeFile, 'utf8')).toBe(diskBefore)
+    expect(screen.getByTestId('threshold-context-snapshot').getAttribute('data-categories')).toBe(ctxSnapBefore)
+
+    // Now actually approve MP-0002 and verify live multi-rule rollback preview MP-0002 -> MP-0001
+    fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
+    await waitFor(() => expect(screen.getByText('已写入版本 MP-0002')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '回滚前预演（当前生效 vs 历史版本）' }))
+    await waitFor(() =>
+      expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent(
+        '收紧升级 2 · 放宽降级 6 · 不变 4',
+      ),
+    )
+    expect(((await sendRaw(port, 'GET', '/api/ctq/active')).json.active as { versionId: string }).versionId).toBe(
+      'MP-0002',
+    )
+  }, 35000)
 })

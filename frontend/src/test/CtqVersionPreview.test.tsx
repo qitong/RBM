@@ -957,12 +957,34 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
         { siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', value: 1e-7, unit: '%' },
         { siteId: 'SYN-SITE-02', studyId: 'SYN-FICTION-MIST-001', value: 1e-5, unit: '%' },
         { siteId: 'SYN-SITE-03', studyId: 'SYN-FICTION-MIST-001', value: 0.1234567, unit: '%' },
-        { siteId: 'SYN-SITE-04', studyId: 'SYN-FICTION-MIST-001', value: 1000000, unit: '%' },
+        { siteId: 'SYN-SITE-04', studyId: 'SYN-FICTION-MIST-001', value: 100, unit: '%' },
       ],
     })
     expect(highPrecisionOutcome.ok).toBe(true)
     if (!highPrecisionOutcome.ok) return
     expect(verifyPreviewPayload(highPrecisionOutcome.data).ok).toBe(true)
+
+    // Out-of-[0, 100] percentage observation (e.g. 1000000) fails closed
+    const outOfRangeOutcome = computeCtqVersionPreview({
+      studyId: 'SYN-FICTION-MIST-001',
+      baseVersion: {
+        versionId: 'MP-0001',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ candidateId: 'KRI-01', metric: 'overdue_consent_rate', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 4, actionThreshold: 9, unit: '%' }],
+      },
+      targetVersion: {
+        versionId: 'DR-0002',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ candidateId: 'KRI-01', metric: 'overdue_consent_rate', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 1, actionThreshold: 2, unit: '%' }],
+      },
+      observations: [{ siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', value: 1000000, unit: '%' }],
+    })
+    expect(outOfRangeOutcome).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      code: 'INVALID_OBSERVATION_VALUE',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
 
     // Rounding 0.1234567% -> 0.123457% (6-sig-digit :g truncation) MUST still be strictly blocked by verifyPreviewPayload
     const roundedTamper = structuredClone(highPrecisionOutcome.data)
@@ -985,5 +1007,153 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
       code: 'FORMAT_MISMATCH',
       blockingLabel: BLOCKING_PREVIEW_LABEL,
     })
+  })
+
+  it('Option A: supports all 3 authorized % rules + SD rule on one screen, rejects 4th % rule / >100 / padded IDs / skip-rollback lineage, and surfaces HTTP 500 without fallback', async () => {
+    const multiOutcome = computeCtqVersionPreview({
+      studyId: 'SYN-FICTION-MIST-001',
+      baseVersion: {
+        versionId: 'v-mist-1',
+        status: 'approved',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [
+          { candidateId: 'KRI-01', metric: 'overdue_consent_rate', title: '逾期签署比例', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 4, actionThreshold: 9, unit: '%' },
+          { candidateId: 'KRI-02', metric: 'query_overdue_pct', title: '质疑逾期未答率', rbmCategoryId: 'OTHER', warningThreshold: 10, actionThreshold: 20, unit: '百分比' },
+          { candidateId: 'KRI-03', metric: 'visit_out_of_window_pct', title: '访视超窗率', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 5, actionThreshold: 12, unit: '%' },
+          { candidateId: 'KRI-04', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 3, unit: 'SD' },
+        ],
+      },
+      targetVersion: {
+        versionId: 'v-mist-2',
+        status: 'draft',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [
+          { candidateId: 'KRI-01', metric: 'overdue_consent_rate', title: '逾期签署比例', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 1, actionThreshold: 2, unit: '%' },
+          { candidateId: 'KRI-02', metric: 'query_overdue_pct', title: '质疑逾期未答率', rbmCategoryId: 'OTHER', warningThreshold: 8, actionThreshold: 15, unit: '%' },
+          { candidateId: 'KRI-03', metric: 'visit_out_of_window_pct', title: '访视超窗率', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 6, actionThreshold: 15, unit: '百分比' },
+          { candidateId: 'KRI-04', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 1.5, actionThreshold: 2.5, unit: 'SD' },
+        ],
+      },
+      observations: [
+        { siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-01', value: 1.5, unit: '%' },
+        { siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-02', value: 8.0, unit: '%' },
+        { siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-03', value: 5.0, unit: '%' },
+        { siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-04', value: -2.5, unit: 'SD' },
+      ],
+    })
+    expect(multiOutcome.ok).toBe(true)
+    if (!multiOutcome.ok) return
+    expect(verifyPreviewPayload(multiOutcome.data).ok).toBe(true)
+    expect(multiOutcome.data.overallSummary).toEqual({
+      totalRules: 4,
+      totalSiteEvaluations: 4,
+      changedEvaluations: 4,
+      escalatedEvaluations: 3,
+      deescalatedEvaluations: 1,
+      unchangedEvaluations: 0,
+    })
+
+    // Reject 4th custom % rule, >100 bounds, padded IDs, and inline skip-level rollback lineage
+    const badCases = [
+      computeCtqVersionPreview({
+        baseVersion: {
+          versionId: 'v-1',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-04', metric: 'fourth_custom_pct', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 5, actionThreshold: 10, unit: '%' }],
+        },
+        targetVersion: {
+          versionId: 'v-2',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-04', metric: 'fourth_custom_pct', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 6, unit: '%' }],
+        },
+        observations: [{ siteId: 'SYN-SITE-01', value: 4, unit: '%' }],
+      }),
+      computeCtqVersionPreview({
+        baseVersion: {
+          versionId: 'v-1',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-02', metric: 'query_overdue_pct', rbmCategoryId: 'OTHER', warningThreshold: 10, actionThreshold: 105, unit: '%' }],
+        },
+        targetVersion: {
+          versionId: 'v-2',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-02', metric: 'query_overdue_pct', rbmCategoryId: 'OTHER', warningThreshold: 8, actionThreshold: 15, unit: '%' }],
+        },
+        observations: [{ siteId: 'SYN-SITE-01', value: 10, unit: '%' }],
+      }),
+      computeCtqVersionPreview({
+        baseVersion: {
+          versionId: 'v-1',
+          studyId: ' SYN-FICTION-MIST-001 ',
+          rules: [{ candidateId: 'KRI-02', metric: 'query_overdue_pct', rbmCategoryId: 'OTHER', warningThreshold: 10, actionThreshold: 20, unit: '%' }],
+        },
+        targetVersion: {
+          versionId: 'v-2',
+          studyId: ' SYN-FICTION-MIST-001 ',
+          rules: [{ candidateId: 'KRI-02', metric: 'query_overdue_pct', rbmCategoryId: 'OTHER', warningThreshold: 8, actionThreshold: 15, unit: '%' }],
+        },
+        observations: [{ siteId: 'SYN-SITE-01', value: 10, unit: '%' }],
+      }),
+      computeCtqVersionPreview({
+        baseVersion: {
+          versionId: 'MP-0003',
+          status: 'approved',
+          previousVersionId: 'MP-0002',
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-02', metric: 'query_overdue_pct', rbmCategoryId: 'OTHER', warningThreshold: 8, actionThreshold: 15, unit: '%' }],
+        },
+        targetVersion: {
+          versionId: 'MP-0001',
+          status: 'superseded',
+          previousVersionId: null,
+          studyId: 'SYN-FICTION-MIST-001',
+          rules: [{ candidateId: 'KRI-02', metric: 'query_overdue_pct', rbmCategoryId: 'OTHER', warningThreshold: 10, actionThreshold: 20, unit: '%' }],
+        },
+        observations: [{ siteId: 'SYN-SITE-01', value: 10, unit: '%' }],
+      }),
+    ]
+    for (const outcome of badCases) {
+      expect(outcome).toMatchObject({ ok: false, kind: 'blocked', blockingLabel: BLOCKING_PREVIEW_LABEL })
+    }
+
+    // Panel renders all 4 rules + overallSummary, and surfaces HTTP 500 cleanly without silent fallback
+    let return500 = false
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/ctq/version-preview')) {
+        if (return500) {
+          return respond({ ok: false, message: 'internal failure' }, 500)
+        }
+        return respond(multiOutcome.data)
+      }
+      if (url.includes('/api/ctq/versions')) {
+        return respond({ ok: true, dataSourceMode: 'synthetic', disclaimer: '合成', versions: [], events: [] })
+      }
+      return respond({
+        ok: true,
+        dataSourceMode: 'synthetic',
+        disclaimer: '合成',
+        active: null,
+        riskFieldMap: [],
+        readEntry: { appliesTo: [], doesNotOverwrite: [] },
+      })
+    })
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(document.querySelector('[data-overall-summary="true"]')).not.toBeNull())
+    expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent('共 4 条对比规则')
+    expect(document.querySelector('[data-preview-rule="KRI-01"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-02"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-03"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-04"]')).toHaveAttribute('data-rule-unit', 'SD')
+
+    return500 = true
+    fireEvent.click(screen.getByRole('button', { name: '内置 SD 预演（v-sd-1 → v-sd-2）' }))
+    const errAlert = await screen.findByRole('alert')
+    expect(errAlert).toHaveAttribute('data-preview-status', 'error')
+    expect(errAlert).toHaveTextContent('HTTP 500')
+    expect(document.querySelector('[data-preview-status="ready"]')).toBeNull()
   })
 })
