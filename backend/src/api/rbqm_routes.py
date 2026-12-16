@@ -145,18 +145,111 @@ def comparison():
     return envelope(get_store().comparison())
 
 
+@router.get("/api/rbqm/review-summary")
+def review_summary(request: Request, studyId: str | None = None):
+    _ = studyId
+    raw_query = request.url.query
+    items = list(request.query_params.multi_items())
+    try:
+        if raw_query:
+            segments = raw_query.split("&")
+            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
+                raise RbqmError(
+                    422,
+                    "INVALID_REVIEW_SUMMARY_QUERY",
+                    "复盘汇总查询参数格式非法，已拒绝请求。",
+                )
+        for key, _val in items:
+            if key != "studyId":
+                raise RbqmError(
+                    422,
+                    "UNKNOWN_QUERY_PARAM",
+                    "复盘汇总仅支持可选单值 studyId 参数，未知查询参数已拒绝。",
+                )
+        study_values = request.query_params.getlist("studyId")
+        if len(study_values) > 1:
+            raise RbqmError(
+                422,
+                "MULTIPLE_STUDY_FILTERS",
+                "复盘汇总不支持重复传入多个 studyId 参数，请求已拒绝。",
+            )
+        selected_study = study_values[0] if len(study_values) == 1 else None
+        return envelope(get_store().review_summary(study_id=selected_study))
+    except RbqmError as error:
+        return _fail(error)
+
+
+_REVIEW_LIST_ALLOWED_PARAMS: frozenset[str] = frozenset({
+    "studyId",
+    "siteId",
+    "hasEvidenceGap",
+    "evidenceGapCode",
+})
+
+
 @router.get("/api/rbqm/reviews")
 def list_reviews(
+    request: Request,
     studyId: Annotated[list[str] | None, Query()] = None,
     siteId: Annotated[list[str] | None, Query()] = None,
-    hasEvidenceGap: bool | None = None,
+    hasEvidenceGap: str | None = None,
+    evidenceGapCode: str | None = None,
 ):
+    _ = (studyId, siteId, hasEvidenceGap, evidenceGapCode)
+    raw_query = request.url.query
+    items = list(request.query_params.multi_items())
     try:
+        if raw_query:
+            segments = raw_query.split("&")
+            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
+                raise RbqmError(
+                    422,
+                    "INVALID_REVIEW_LIST_QUERY",
+                    "复盘筛选查询参数格式非法，已拒绝请求。",
+                )
+        for key, _val in items:
+            if key not in _REVIEW_LIST_ALLOWED_PARAMS:
+                raise RbqmError(
+                    422,
+                    "UNKNOWN_QUERY_PARAM",
+                    "复盘筛选包含未知查询参数，请求已拒绝。",
+                )
+        raw_gap_flags = request.query_params.getlist("hasEvidenceGap")
+        if len(raw_gap_flags) > 1:
+            raise RbqmError(
+                422,
+                "MULTIPLE_EVIDENCE_GAP_FLAGS",
+                "复盘筛选不支持重复传入多个 hasEvidenceGap 参数，请求已拒绝。",
+            )
+        if len(raw_gap_flags) == 1:
+            if raw_gap_flags[0] == "true":
+                parsed_has_gap: bool | None = True
+            elif raw_gap_flags[0] == "false":
+                parsed_has_gap = False
+            else:
+                raise RbqmError(
+                    422,
+                    "INVALID_EVIDENCE_GAP_FLAG",
+                    "复盘筛选 hasEvidenceGap 仅支持字面量 true 或 false，非法参数已拒绝。",
+                )
+        else:
+            parsed_has_gap = None
+        gap_code_values = request.query_params.getlist("evidenceGapCode")
+        if len(gap_code_values) > 1:
+            raise RbqmError(
+                422,
+                "MULTIPLE_EVIDENCE_GAP_CODES",
+                "复盘筛选不支持重复传入多个 evidenceGapCode 参数，请求已拒绝。",
+            )
+        selected_gap_code = gap_code_values[0] if len(gap_code_values) == 1 else None
+        study_values = request.query_params.getlist("studyId")
+        site_values = request.query_params.getlist("siteId")
         return envelope(
             get_store().list_reviews(
-                study_ids=studyId,
-                site_ids=siteId,
-                has_evidence_gap=hasEvidenceGap,
+                study_ids=study_values or None,
+                site_ids=site_values or None,
+                has_evidence_gap=parsed_has_gap,
+                evidence_gap_code=selected_gap_code,
             )
         )
     except RbqmError as error:

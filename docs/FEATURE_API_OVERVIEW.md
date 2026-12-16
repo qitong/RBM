@@ -30,7 +30,7 @@ CtQ 计划文件和 RBQM 阈值版本是两套存储，本概览不把它们当�
 
 监测计划接口同样只在本机 FastAPI 上：`POST /api/ctq/extract`、`POST /api/ctq/drafts/{id}/approve`、`POST /api/ctq/drafts/{id}/reject`、`POST /api/ctq/active/rollback`、`GET /api/ctq/active`、`GET /api/ctq/versions`。approve 和 rollback 是无鉴权的演示写操作。请求里的批准人只是填写的字段，不是身份认证。候选不会自动生效。
 
-风险闭环接口也只在本机 FastAPI 上，包括 `/api/rbqm/study`、`/api/rbqm/risks`、风险状态迁移、任务、行动、CAPA、审计、阈值版本和中心对比。同一合成中心、同一指标反复越过中心级行动界限时，`POST /api/rbqm/site-exceedances` 只生成一条待人确认的研究级候选；`GET /api/rbqm/study-candidates` 在确认前让已确认列表保持为空。`POST /api/rbqm/study-candidates/{id}/confirm` 只确认这条候选，不新增研究级 QTL。这些写操作同样没有登录。Pages 不提供这些 HTTP 入口。
+风险闭环接口也只在本机 FastAPI 上，包括 `/api/rbqm/study`、`/api/rbqm/risks`、风险状态迁移、任务、行动、CAPA、审计、阈值版本、中心对比，以及只读单条合成复盘（`GET /api/rbqm/reviews`、`GET /api/rbqm/reviews/{id}`、`GET /api/rbqm/reviews/{id}/export`）与研究级合成复盘汇总看板接口（`GET /api/rbqm/review-summary`）。同一合成中心、同一指标反复越过中心级行动界限时，`POST /api/rbqm/site-exceedances` 只生成一条待人确认的研究级候选；`GET /api/rbqm/study-candidates` 在确认前让已确认列表保持为空。`POST /api/rbqm/study-candidates/{id}/confirm` 只确认这条候选，不新增研究级 QTL。这些写操作同样没有登录。Pages 不提供这些 HTTP 入口。
 
 较老的演示读取在后端不可用时仍可能改读包进前端的静态 JSON。`/api/ctq/*` 和 `/api/rbqm/*` 不在这条静默回退里。
 
@@ -71,6 +71,10 @@ CI：`pull_request` 和 push `main` 都跑后端 pytest，以及前端的安装�
 ### 资源约束下的只读合成阈值寻优演示
 
 用途：在合成规划基准 `SYN-STUDY-OPT-001`（`seed=42`）上，按「最大可复核信号条数」预算评估 6 项合成指标的离散阈值档位组合，同屏对照固定全中档基线、贪婪基线、确定性局部搜索与 6×3（`3^6 = 729` 组）小规模精确穷举基准，并保留安全/知情同意/研究级 QTL 底线指标禁降宽档硬约束。调用入口：`/resource-optimizer`，以及本机 FastAPI 的 `GET /api/rbqm/resource-optimizer`。最小输入：`studyId=SYN-STUDY-OPT-001` 与正整数 `maxSignals`。主要输出：可行性诊断、各方案占用信号条数、加权风险覆盖得分、局部搜索改进路径与未覆盖风险清单。失败状态：非 `SYN-*` 或未注册基准、非正整数或超限预算返回 HTTP 422；低于保底预算返回 `feasible=false` 且不伪造推荐组合；默认后端不可用时失败关闭，仅在显式开启 `VITE_RBQM_STATIC_FALLBACK=1` 时走前端同口径只读静态合成评估。权限或前提：无鉴权，纯只读商务规划演示，不声称临床或监管最优，不写回也不合并 CtQ 计划存储与 RBQM 阈值版本存储。证据：`backend/src/rbqm/resource_optimizer.py`。
+
+### 研究级合成复盘汇总看板与未闭环 RCA 证据缺口清单
+
+用途：按全部或单个已知 `SYN-*` 合成研究只读聚合合成风险与待确认研究级候选（`pending_confirmation`，与单条筛选导出同口径，不含已确认候选）的可打开复盘总数、四栏证据完备（0 缺口）数、待补齐证据缺口主体数、历史阈值无法溯源数、固定 6 类 RCA 证据缺口分布、按合成中心与研究级范围的纯客观计数分布，以及未闭环缺口清单与不可打开记录隔离提示，并支持点击缺口类别精准联动筛选、点击主体穿透打开并定位单条四栏复盘详情，以及一键导出结构化缺口清单 JSON。调用入口：`/review`，以及本机 FastAPI 的 `GET /api/rbqm/review-summary`（仅可选单值已知 `SYN-*` `studyId`）和 `GET /api/rbqm/reviews`（互异多值 `studyId` / `siteId` 的 OR 筛选）。最小输入：无（或单个已知 `SYN-*` 研究编号）。主要输出：只读汇总看板、联动穿透视图与带合成声明水印的结构化缺口清单 JSON。失败状态：`GET /api/rbqm/review-summary` 仅接受可选单值已知 `SYN-*` `studyId`，任何重复 `studyId`（同值或异值）、空白、未知研究号或未知参数均返回 HTTP 422。`GET /api/rbqm/reviews` 保留 PR #33 互异多 `studyId` / `siteId`（限干净 `SYN-*`，重复键或逗号分隔）OR 筛选并返回 HTTP 200；重复同值 `studyId` / `siteId`、任何重复 `hasEvidenceGap` / `evidenceGapCode`、空值、首尾空白、非 `SYN-*` 参数及未知参数一律返回 HTTP 422。`hasEvidenceGap` 只接受字面量 `true` 或 `false`，`yes`、`1`、`on` 等隐式布尔写法同样返回 HTTP 422。默认模式下后端报错严格失败关闭，仅在显式设置 `VITE_RBQM_STATIC_FALLBACK=1` 时启用同口径离线静态汇总。权限或前提：无鉴权，纯只读合成复盘汇总演示，不含自动根因推断或中心质量评分排名，不写回任何状态或阈值，CtQ 监测计划存储与 RBQM 阈值版本存储保持物理分离。证据：`backend/src/rbqm/review_summary.py` 与 `frontend/src/components/ReviewSummaryBoard.tsx`。
 
 ## 主要分支
 

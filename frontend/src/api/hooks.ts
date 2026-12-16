@@ -15,6 +15,23 @@ import {
   type OptimizerUncoveredRisk,
   type ResourceOptimizerResult,
 } from '../rbqm/resourceOptimizerStatic'
+import {
+  EVIDENCE_GAP_CATALOG,
+  REVIEW_SUMMARY_BANNER_TEXT,
+  REVIEW_SUMMARY_WATERMARK,
+  evaluateReviewSummaryStatic,
+  isCleanSyntheticId,
+  isReviewGapChecklistExportPackage,
+  isReviewSummaryData,
+  type ReviewEvidenceGap,
+  type ReviewGapChecklistExportPackage,
+  type ReviewGapDistributionItem,
+  type ReviewOpenGapChecklistItem,
+  type ReviewSiteBreakdownItem,
+  type ReviewSummaryData,
+  type ReviewSummaryTotals,
+  type ReviewUnopenableItem,
+} from '../rbqm/reviewSummaryStatic'
 
 export interface Site {
   id: string
@@ -842,6 +859,7 @@ export interface ReviewListFilters {
   studyIds?: string[]
   siteId?: string
   hasEvidenceGap?: 'all' | 'true' | 'false'
+  evidenceGapCode?: string | null
 }
 
 function isSyntheticCode(value: unknown): value is string {
@@ -938,22 +956,125 @@ export function isReviewExportPackage(value: unknown): value is ReviewExportPack
   )
 }
 
+const VALID_EVIDENCE_GAP_CODES: ReadonlySet<string> = new Set(
+  EVIDENCE_GAP_CATALOG.map((item) => item.code),
+)
+
+function assertValidEvidenceGapCodeFilter(rawCode: string): string {
+  if (rawCode !== rawCode.trim() || !VALID_EVIDENCE_GAP_CODES.has(rawCode)) {
+    throw new ApiError(
+      422,
+      JSON.stringify({
+        ok: false,
+        code: 'INVALID_EVIDENCE_GAP_CODE',
+        message: '仅允许按已知证据缺口编码筛选，非法缺口编码已拒绝。',
+        dataSourceMode: 'synthetic',
+        isSynthetic: true,
+      }),
+    )
+  }
+  return rawCode
+}
+
 export function buildReviewListPath(filters?: ReviewListFilters): string {
   const params = new URLSearchParams()
   for (const raw of filters?.studyIds ?? []) {
-    const trimmed = raw.trim()
-    if (trimmed) params.append('studyId', trimmed)
+    params.append('studyId', raw)
   }
-  if (filters?.siteId && filters.siteId.trim()) {
-    params.set('siteId', filters.siteId.trim())
+  if (filters?.siteId !== undefined) {
+    params.set('siteId', filters.siteId)
   }
-  if (filters?.hasEvidenceGap === 'true') {
-    params.set('hasEvidenceGap', 'true')
-  } else if (filters?.hasEvidenceGap === 'false') {
-    params.set('hasEvidenceGap', 'false')
+  if (filters?.hasEvidenceGap !== undefined && filters.hasEvidenceGap !== 'all') {
+    if (filters.hasEvidenceGap === 'true' || filters.hasEvidenceGap === 'false') {
+      params.set('hasEvidenceGap', filters.hasEvidenceGap)
+    } else {
+      params.set('hasEvidenceGap', String(filters.hasEvidenceGap))
+    }
+  }
+  if (filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null) {
+    params.set('evidenceGapCode', filters.evidenceGapCode)
   }
   const query = params.toString()
   return query ? `/api/rbqm/reviews?${query}` : '/api/rbqm/reviews'
+}
+
+function rejectReviewListFilter(code: string, message: string): never {
+  throw new ApiError(
+    422,
+    JSON.stringify({
+      ok: false,
+      code,
+      message,
+      dataSourceMode: 'synthetic',
+      isSynthetic: true,
+    }),
+  )
+}
+
+export function filterReviewSummaryItems(
+  items: readonly ReviewSummaryItem[],
+  filters?: ReviewListFilters,
+): ReviewSummaryItem[] {
+  const allowedStudies: string[] = []
+  const seenStudies = new Set<string>()
+  for (const raw of filters?.studyIds ?? []) {
+    for (const part of raw.split(',')) {
+      if (part !== part.trim() || !isCleanSyntheticId(part)) {
+        rejectReviewListFilter(
+          'NON_SYNTHETIC_STUDY',
+          '仅允许筛选 SYN-* 完全合成研究复盘，非合成研究请求已拒绝。',
+        )
+      }
+      if (seenStudies.has(part)) {
+        rejectReviewListFilter(
+          'DUPLICATE_STUDY_FILTER',
+          '复盘筛选不支持重复传入相同的 studyId 参数，请求已拒绝。',
+        )
+      }
+      seenStudies.add(part)
+      allowedStudies.push(part)
+    }
+  }
+  let allowedSites: Set<string> | null = null
+  if (filters?.siteId !== undefined) {
+    const seenSites = new Set<string>()
+    for (const part of filters.siteId.split(',')) {
+      if (part !== part.trim() || !isCleanSyntheticId(part)) {
+        rejectReviewListFilter(
+          'INVALID_SITE_FILTER',
+          '仅允许按有效 SYN-* 合成中心编号筛选，非法或空白中心参数已拒绝。',
+        )
+      }
+      if (seenSites.has(part)) {
+        rejectReviewListFilter(
+          'DUPLICATE_SITE_FILTER',
+          '复盘筛选不支持重复传入相同的 siteId 参数，请求已拒绝。',
+        )
+      }
+      seenSites.add(part)
+    }
+    allowedSites = seenSites
+  }
+  const gap = filters?.hasEvidenceGap
+  if (gap !== undefined && gap !== 'all' && gap !== 'true' && gap !== 'false') {
+    rejectReviewListFilter(
+      'INVALID_EVIDENCE_GAP_FLAG',
+      '复盘筛选 hasEvidenceGap 仅支持字面量 true 或 false，非法参数已拒绝。',
+    )
+  }
+  const gapCode =
+    filters?.evidenceGapCode !== undefined && filters.evidenceGapCode !== null
+      ? assertValidEvidenceGapCodeFilter(filters.evidenceGapCode)
+      : null
+
+  return items.filter((item) => {
+    if (allowedStudies.length > 0 && !allowedStudies.includes(item.studyId)) return false
+    if (allowedSites !== null && !allowedSites.has(item.siteId ?? '')) return false
+    if (gap === 'true' && !item.hasEvidenceGap) return false
+    if (gap === 'false' && item.hasEvidenceGap) return false
+    if (gapCode && !item.evidenceGapCodes.includes(gapCode)) return false
+    return true
+  })
 }
 
 export function useReviewList(filters?: ReviewListFilters) {
@@ -966,7 +1087,20 @@ export function useReviewList(filters?: ReviewListFilters) {
         return null
       }
       const body = unwrapContract<unknown>(raw)
-      if (body === null) return null
+      if (body === null) {
+        if (
+          import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+          && raw.fallbackActive === true
+          && path !== '/api/rbqm/reviews'
+        ) {
+          const baseRaw = await apiGetStrict<unknown>('/api/rbqm/reviews')
+          const baseBody = unwrapContract<unknown>(baseRaw)
+          if (Array.isArray(baseBody) && baseBody.every(isReviewSummaryItem)) {
+            return filterReviewSummaryItems(baseBody, filters)
+          }
+        }
+        return null
+      }
       if (!Array.isArray(body) || !body.every(isReviewSummaryItem)) {
         throw new Error('review list contract mismatch')
       }
@@ -981,6 +1115,102 @@ export async function fetchReviewExport(subjectId: string): Promise<ReviewExport
     throw new Error('review export contract mismatch')
   }
   return raw
+}
+
+export {
+  EVIDENCE_GAP_CATALOG,
+  REVIEW_SUMMARY_BANNER_TEXT,
+  REVIEW_SUMMARY_WATERMARK,
+  evaluateReviewSummaryStatic,
+  isCleanSyntheticId,
+  isReviewGapChecklistExportPackage,
+  isReviewSummaryData,
+}
+
+export type {
+  ReviewEvidenceGap,
+  ReviewGapChecklistExportPackage,
+  ReviewGapDistributionItem,
+  ReviewOpenGapChecklistItem,
+  ReviewSiteBreakdownItem,
+  ReviewSummaryData,
+  ReviewSummaryTotals,
+  ReviewUnopenableItem,
+}
+
+export interface ReviewSummaryEnvelope {
+  data: ReviewSummaryData
+  fallbackActive: boolean
+}
+
+export function buildReviewSummaryPath(studyId?: string | null): string {
+  if (studyId === undefined || studyId === null) {
+    return '/api/rbqm/review-summary'
+  }
+  const params = new URLSearchParams()
+  params.set('studyId', studyId)
+  return `/api/rbqm/review-summary?${params.toString()}`
+}
+
+export async function fetchReviewSummary(
+  studyId?: string | null,
+): Promise<ReviewSummaryEnvelope> {
+  const normalized = studyId === undefined ? null : studyId
+  const path = buildReviewSummaryPath(normalized)
+  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+
+  if (!explicitStaticFallback) {
+    const raw = await apiGetStrict<unknown>(path)
+    if (!isObject(raw) || raw.isSynthetic !== true || !('data' in raw)) {
+      throw new Error('review summary envelope mismatch')
+    }
+    const body = unwrapContract<unknown>(raw)
+    if (!isReviewSummaryData(body)) {
+      throw new Error('review summary contract mismatch')
+    }
+    return {
+      data: body,
+      fallbackActive: raw.fallbackActive === true,
+    }
+  }
+
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  try {
+    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+    const text = await res.text()
+    if (res.ok && text) {
+      const parsed = JSON.parse(text) as unknown
+      if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
+        const body = unwrapContract<unknown>(parsed)
+        if (isReviewSummaryData(body)) {
+          return {
+            data: body,
+            fallbackActive: parsed.fallbackActive === true,
+          }
+        }
+      }
+    }
+    if (res.status === 422 && text) {
+      throw new ApiError(422, text)
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) {
+      throw error
+    }
+  }
+
+  return {
+    data: evaluateReviewSummaryStatic(normalized),
+    fallbackActive: true,
+  }
+}
+
+export function useReviewSummary(studyId?: string | null) {
+  const normalized = studyId === undefined ? null : studyId
+  return useQuery({
+    queryKey: ['rbqm-review-summary', normalized ?? 'ALL'],
+    queryFn: () => fetchReviewSummary(normalized),
+  })
 }
 
 export type {
