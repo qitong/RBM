@@ -176,7 +176,11 @@ describe('cross-store threshold audit checklist', () => {
     await waitFor(() => expect(captured.length).toBe(1))
     const mistExport = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-FICTION-MIST-001')
     const mistQuery = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-FICTION-MIST-001')
-    expect(captured[0]).toBe(mistExport.body)
+    const mistUi = JSON.parse(captured[0]) as { exportedAt: string }
+    const mistApi = JSON.parse(mistExport.body) as { exportedAt: string }
+    expect(mistUi.exportedAt.endsWith('Z')).toBe(true)
+    expect(mistApi.exportedAt.endsWith('Z')).toBe(true)
+    expect({ ...mistUi, exportedAt: '<UTC>' }).toEqual({ ...mistApi, exportedAt: '<UTC>' })
     const mistDownloaded = JSON.parse(captured[0]) as {
       exportedAt: string
       fallbackActive: boolean
@@ -238,12 +242,12 @@ describe('cross-store threshold audit checklist', () => {
     const exported = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY')
     expect(exported.status).toBe(200)
     expect(exported.headers['content-disposition']).toBe('attachment; filename="rbqm-threshold-source-audit-SYN-STUDY-001.json"')
-    expect(captured[1]).toBe(exported.body)
     const serverExport = JSON.parse(exported.body) as { summaryCounts: { totalItems: number }; items: Array<{ diffCategory: string }>; exportedAt: string }
+    expect(serverExport.exportedAt.endsWith('Z')).toBe(true)
+    expect({ ...downloaded, exportedAt: '<UTC>' }).toEqual({ ...serverExport, exportedAt: '<UTC>' })
     expect(serverExport.summaryCounts.totalItems).toBe(5)
     expect(serverExport.items).toHaveLength(1)
     expect(serverExport.items[0].diffCategory).toBe('CTQ_ONLY')
-    expect(serverExport.exportedAt.endsWith('Z')).toBe(true)
 
     for (const probe of [
       '/api/rbqm/threshold-sources/audit-checklist?studyId=REAL-001',
