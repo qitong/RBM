@@ -165,6 +165,35 @@ describe('cross-store threshold audit checklist', () => {
     expect(region).not.toHaveTextContent('推荐')
     expect(within(region).getAllByRole('button')).toHaveLength(1)
 
+    const captured: string[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      void (blob as Blob).text().then((text) => captured.push(text))
+      return 'blob:audit'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 JSON' }))
+    await waitFor(() => expect(captured.length).toBe(1))
+    const mistExport = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-FICTION-MIST-001')
+    const mistQuery = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-FICTION-MIST-001')
+    expect(captured[0]).toBe(mistExport.body)
+    const mistDownloaded = JSON.parse(captured[0]) as {
+      exportedAt: string
+      fallbackActive: boolean
+      items: Array<{ rbqm: { thresholdId: string; candidateId: string; metric: string; dimension: string; studyId: string } }>
+      rbqmSourceMeta: { studyId: string }
+      ctqSourceMeta: { studyCode: string | null }
+    }
+    expect(mistDownloaded.items[0].rbqm.thresholdId).toBe('THR-KRI-01-VMIST2')
+    expect(mistDownloaded.items[0].rbqm.candidateId).toBe('KRI-01')
+    expect(mistDownloaded.items[0].rbqm.metric).toBe('overdue_consent_rate')
+    expect(mistDownloaded.items[0].rbqm.dimension).toBe('INFORMED CONSENT')
+    expect(mistDownloaded.items[0].rbqm.studyId).toBe('SYN-FICTION-MIST-001')
+    expect(mistDownloaded.rbqmSourceMeta.studyId).toBe('SYN-FICTION-MIST-001')
+    const { exportedAt: mistStamp, ...mistWithoutStamp } = JSON.parse(mistExport.body) as { exportedAt: string }
+    expect(mistWithoutStamp).toEqual(JSON.parse(mistQuery.body).data)
+    expect(mistStamp.endsWith('Z')).toBe(true)
+
     fireEvent.change(within(region).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-002' } })
     await waitFor(() => expect(region).toHaveTextContent('全部 0'))
     expect(region).toHaveTextContent('当前筛选没有核对项')
@@ -197,16 +226,9 @@ describe('cross-store threshold audit checklist', () => {
     expect(region).toHaveTextContent('全部 5')
     expect(region).toHaveTextContent('当前筛选 1 条')
 
-    const captured: string[] = []
-    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
-      void (blob as Blob).text().then((text) => captured.push(text))
-      return 'blob:audit'
-    })
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 JSON' }))
-    await waitFor(() => expect(captured.length).toBe(1))
-    const downloaded = JSON.parse(captured[0]) as { summaryCounts: { totalItems: number; ctqOnlyCount: number }; items: unknown[]; exportedAt: string; autoReconcileDisabled: boolean }
+    await waitFor(() => expect(captured.length).toBe(2))
+    const downloaded = JSON.parse(captured[1]) as { summaryCounts: { totalItems: number; ctqOnlyCount: number }; items: unknown[]; exportedAt: string; autoReconcileDisabled: boolean }
     expect(downloaded.summaryCounts.totalItems).toBe(5)
     expect(downloaded.summaryCounts.ctqOnlyCount).toBe(1)
     expect(downloaded.items).toHaveLength(1)
@@ -216,6 +238,7 @@ describe('cross-store threshold audit checklist', () => {
     const exported = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY')
     expect(exported.status).toBe(200)
     expect(exported.headers['content-disposition']).toBe('attachment; filename="rbqm-threshold-source-audit-SYN-STUDY-001.json"')
+    expect(captured[1]).toBe(exported.body)
     const serverExport = JSON.parse(exported.body) as { summaryCounts: { totalItems: number }; items: Array<{ diffCategory: string }>; exportedAt: string }
     expect(serverExport.summaryCounts.totalItems).toBe(5)
     expect(serverExport.items).toHaveLength(1)

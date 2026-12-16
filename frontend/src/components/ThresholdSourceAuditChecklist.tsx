@@ -3,9 +3,8 @@ import {
   AUDIT_DIFF_CATEGORIES,
   AUDIT_DIFF_LABELS,
   auditExportFilename,
-  buildAuditExportDocument,
+  exportThresholdSourceAuditChecklist,
   useThresholdSourceAudit,
-  type AuditChecklist,
   type AuditDiffFilter,
   type AuditSide,
 } from '../thresholdSources/thresholdSourceAudit'
@@ -40,21 +39,10 @@ function LimitCells({ side, versionKey }: { side: AuditSide; versionKey: 'versio
   )
 }
 
-function downloadExport(checklist: AuditChecklist) {
-  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-  const document = buildAuditExportDocument(checklist, exportedAt)
-  const blob = new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const anchor = window.document.createElement('a')
-  anchor.href = url
-  anchor.download = auditExportFilename(checklist.studyId)
-  anchor.click()
-  URL.revokeObjectURL(url)
-}
-
 export default function ThresholdSourceAuditChecklist() {
   const [studyId, setStudyId] = useState<string>(KNOWN_AUDIT_STUDIES[0])
   const [diffCategory, setDiffCategory] = useState<AuditDiffFilter>('ALL')
+  const [exportError, setExportError] = useState<unknown>(null)
   const query = useThresholdSourceAudit(studyId, diffCategory)
   const checklist = query.data
   const studies = checklist?.availableStudies?.length ? checklist.availableStudies : [...KNOWN_AUDIT_STUDIES]
@@ -82,7 +70,10 @@ export default function ThresholdSourceAuditChecklist() {
             aria-label="合成研究"
             className="ml-2 bg-surface border border-outline-variant rounded px-2 py-1"
             value={studyId}
-            onChange={(event) => setStudyId(event.target.value)}
+            onChange={(event) => {
+              setExportError(null)
+              setStudyId(event.target.value)
+            }}
           >
             {studies.map((id) => (
               <option key={id} value={id}>{id}</option>
@@ -95,7 +86,10 @@ export default function ThresholdSourceAuditChecklist() {
             aria-label="差异类别"
             className="ml-2 bg-surface border border-outline-variant rounded px-2 py-1"
             value={diffCategory}
-            onChange={(event) => setDiffCategory(event.target.value as AuditDiffFilter)}
+            onChange={(event) => {
+              setExportError(null)
+              setDiffCategory(event.target.value as AuditDiffFilter)
+            }}
           >
             <option value="ALL">{AUDIT_DIFF_LABELS.ALL}</option>
             {AUDIT_DIFF_CATEGORIES.map((category) => (
@@ -107,11 +101,29 @@ export default function ThresholdSourceAuditChecklist() {
           type="button"
           className="px-4 py-2 rounded-lg border border-outline-variant text-sm"
           disabled={!checklist}
-          onClick={() => checklist && downloadExport(checklist)}
+          onClick={() => {
+            void exportThresholdSourceAuditChecklist(studyId, diffCategory)
+              .then(({ text }) => {
+                setExportError(null)
+                const blob = new Blob([text], { type: 'application/json' })
+                const url = URL.createObjectURL(blob)
+                const anchor = window.document.createElement('a')
+                anchor.href = url
+                anchor.download = auditExportFilename(studyId)
+                anchor.click()
+                URL.revokeObjectURL(url)
+              })
+              .catch((error: unknown) => setExportError(error))
+          }}
         >
           导出跨源核对 JSON
         </button>
       </div>
+      {exportError ? (
+        <p role="alert" data-export-error="true" data-audit-status={errorStatus(exportError) ?? 'network'}>
+          {`跨源核对清单没有导出（${errorStatus(exportError) ?? '网络错误'}）。没有改用离线快照填上。`}
+        </p>
+      ) : null}
       {counts && (
         <p className="text-sm text-on-surface mb-4" data-audit-summary="true">
           {`全部 ${counts.totalItems} · 数值与单位一致 ${counts.matchedCount} · 界限数值不一致 ${counts.thresholdMismatchCount} · 单位不一致 ${counts.unitMismatchCount} · 仅 CtQ 存在 ${counts.ctqOnlyCount} · 仅 RBQM 存在 ${counts.rbqmOnlyCount} · 当前筛选 ${checklist?.filteredCount ?? 0} 条`}

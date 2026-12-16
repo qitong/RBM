@@ -72,11 +72,32 @@ function row(key: string, category: string, label: string, ctq: unknown, rbqm: u
 }
 
 function presentCtq(unit: string, warning: number, action: number) {
-  return { present: true, versionId: 'MP-0001', unit, warningThreshold: warning, actionThreshold: action }
+  return {
+    present: true,
+    versionId: 'MP-0001',
+    studyCode: 'SYN-STUDY-001',
+    unit,
+    warningThreshold: warning,
+    actionThreshold: action,
+    candidateId: 'KRI-01',
+    metric: 'overdue_consent_rate',
+    rbmCategoryId: 'INFORMED CONSENT',
+  }
 }
 
 function presentRbqm(unit: string, warning: number, action: number) {
-  return { present: true, configVersion: 'v2', unit, warningThreshold: warning, actionThreshold: action }
+  return {
+    present: true,
+    configVersion: 'v2',
+    studyId: 'SYN-STUDY-001',
+    unit,
+    warningThreshold: warning,
+    actionThreshold: action,
+    thresholdId: 'THR-KRI-01-VMIST2',
+    candidateId: 'KRI-01',
+    metric: 'overdue_consent_rate',
+    dimension: 'INFORMED CONSENT',
+  }
 }
 
 const FIVE = [
@@ -87,16 +108,22 @@ const FIVE = [
   row('site_kri|VISIT SCHEDULE', 'RBQM_ONLY', '仅 RBQM 存在', gap(), presentRbqm('SD', 1.5, 2.5)),
 ]
 
+function exportDocument(diff: string) {
+  return { ...documentFor(FIVE, diff), exportedAt: '2026-12-16T08:00:00Z' }
+}
+
 function mockAudit(input: RequestInfo | URL) {
   const url = String(input)
   if (!url.includes('/audit-checklist')) return jsonResponse({ ok: true, active: null, rules: [] })
   const parsed = new URL(url, 'http://localhost')
   const diff = parsed.searchParams.get('diffCategory') ?? 'ALL'
+  if (url.includes('/audit-checklist/export')) return jsonResponse(exportDocument(diff))
   return jsonResponse({ data: documentFor(FIVE, diff) })
 }
 
 describe('ThresholdSourceAuditChecklist', () => {
   beforeEach(() => {
+    vi.restoreAllMocks()
     vi.stubGlobal('fetch', vi.fn())
     delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
   })
@@ -171,16 +198,57 @@ describe('ThresholdSourceAuditChecklist', () => {
     const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
     await waitFor(() => expect(region).toHaveTextContent('全部 5'))
     fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 JSON' }))
-    expect(captured).toBeInstanceOf(Blob)
+    await waitFor(() => expect(captured).toBeInstanceOf(Blob))
     const blob = captured as unknown as Blob
-    const payload = JSON.parse(await blob.text()) as { studyId: string; summaryCounts: { totalItems: number }; items: unknown[]; exportedAt: string; watermark: string }
+    const text = await blob.text()
+    const payload = JSON.parse(text) as {
+      studyId: string
+      summaryCounts: { totalItems: number }
+      items: Array<{ rbqm: { thresholdId: string; candidateId: string; metric: string; dimension: string; studyId: string }; ctq: { candidateId: string; metric: string; studyCode: string } }>
+      exportedAt: string
+      watermark: string
+      ctqSourceMeta: { studyCode: string }
+      rbqmSourceMeta: { studyId: string }
+    }
+    expect(text).toBe(JSON.stringify(exportDocument('ALL')))
     expect(payload.studyId).toBe('SYN-STUDY-001')
     expect(payload.summaryCounts.totalItems).toBe(5)
     expect(payload.items).toHaveLength(5)
-    expect(payload.exportedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
+    expect(payload.items[0].rbqm.thresholdId).toBe('THR-KRI-01-VMIST2')
+    expect(payload.items[0].rbqm.candidateId).toBe('KRI-01')
+    expect(payload.items[0].rbqm.metric).toBe('overdue_consent_rate')
+    expect(payload.items[0].rbqm.dimension).toBe('INFORMED CONSENT')
+    expect(payload.items[0].rbqm.studyId).toBe('SYN-STUDY-001')
+    expect(payload.items[0].ctq.candidateId).toBe('KRI-01')
+    expect(payload.items[0].ctq.metric).toBe('overdue_consent_rate')
+    expect(payload.items[0].ctq.studyCode).toBe('SYN-STUDY-001')
+    expect(payload.ctqSourceMeta.studyCode).toBe('SYN-STUDY-001')
+    expect(payload.rbqmSourceMeta.studyId).toBe('SYN-STUDY-001')
+    expect(payload.exportedAt).toBe('2026-12-16T08:00:00Z')
     expect(payload.watermark).toContain('不自动择一、不写回')
     expect(JSON.stringify(payload)).not.toContain('recommendedSource')
     expect(JSON.stringify(payload)).not.toContain('mergedThreshold')
+  })
+
+  it('surfaces an export HTTP 422 and does not download an offline document', async () => {
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/audit-checklist/export')) {
+        return jsonResponse({ code: 'INCOMPLETE_THRESHOLD_SOURCE_RULE', message: '不完整' }, 422)
+      }
+      return mockAudit(input)
+    })
+    const createUrl = vi.spyOn(URL, 'createObjectURL')
+    render(<Harness><ThresholdSourceAuditChecklist /></Harness>)
+    fireEvent.change(screen.getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('全部 5'))
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 JSON' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveAttribute('data-export-error', 'true')
+    expect(alert).toHaveAttribute('data-audit-status', '422')
+    expect(alert).toHaveTextContent('没有改用离线快照填上')
+    expect(createUrl).not.toHaveBeenCalled()
   })
 
   it('uses the static snapshot only when the offline flag is set', async () => {
@@ -198,6 +266,35 @@ describe('ThresholdSourceAuditChecklist', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-002' } })
     await waitFor(() => expect(region).toHaveTextContent('当前筛选没有核对项'))
     expect(region).toHaveTextContent('全部 0')
+    expect(vi.mocked(fetch).mock.calls.some((call) => String(call[0]).includes('audit-checklist'))).toBe(false)
+    fireEvent.change(screen.getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-FICTION-MIST-001' } })
+    await waitFor(() => expect(region).toHaveTextContent('v-mist-2'))
+    let captured: Blob | null = null
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      captured = blob as Blob
+      return 'blob:static-audit'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 JSON' }))
+    await waitFor(() => expect(captured).toBeInstanceOf(Blob))
+    const downloaded = JSON.parse(await (captured as unknown as Blob).text()) as {
+      fallbackActive: boolean
+      exportedAt: string
+      items: Array<{ rbqm: { thresholdId: string; candidateId: string; metric: string; dimension: string; studyId: string } }>
+      rbqmSourceMeta: { studyId: string }
+    }
+    const { exportedAt, ...withoutStamp } = downloaded
+    const expected = evaluateThresholdSourceAuditStatic('SYN-FICTION-MIST-001')
+    expect(exportedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
+    expect(withoutStamp).toEqual(expected)
+    expect(downloaded.fallbackActive).toBe(true)
+    expect(downloaded.items[0].rbqm.thresholdId).toBe('THR-KRI-01-VMIST2')
+    expect(downloaded.items[0].rbqm.candidateId).toBe('KRI-01')
+    expect(downloaded.items[0].rbqm.metric).toBe('overdue_consent_rate')
+    expect(downloaded.items[0].rbqm.dimension).toBe('INFORMED CONSENT')
+    expect(downloaded.items[0].rbqm.studyId).toBe('SYN-FICTION-MIST-001')
+    expect(downloaded.rbqmSourceMeta.studyId).toBe('SYN-FICTION-MIST-001')
     expect(vi.mocked(fetch).mock.calls.some((call) => String(call[0]).includes('audit-checklist'))).toBe(false)
   })
 
@@ -256,6 +353,12 @@ describe('audit query helpers', () => {
     expect(mist.rbqmSourceMeta.configVersion).toBe('v-mist-2')
     expect(mist.items[0].rbqm.warningThreshold).toBe(1)
     expect(mist.items[0].rbqm.actionThreshold).toBe(2)
+    expect(mist.items[0].rbqm.thresholdId).toBe('THR-KRI-01-VMIST2')
+    expect(mist.items[0].rbqm.candidateId).toBe('KRI-01')
+    expect(mist.items[0].rbqm.metric).toBe('overdue_consent_rate')
+    expect(mist.items[0].rbqm.dimension).toBe('INFORMED CONSENT')
+    expect(mist.items[0].rbqm.studyId).toBe('SYN-FICTION-MIST-001')
+    expect(mist.rbqmSourceMeta.studyId).toBe('SYN-FICTION-MIST-001')
     expect(mist.items[0].ctq).toEqual({ present: false, gap: '缺口' })
     const study = evaluateThresholdSourceAuditStatic('SYN-STUDY-001', 'RBQM_ONLY')
     expect(study.summaryCounts.totalItems).toBe(2)

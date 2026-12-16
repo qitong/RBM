@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 from src.api.main import app
 from src.ctq.service import list_versions, reset_store as reset_ctq
 from src.ctq.service import store_path
-from src.rbqm.service import get_store, reset_store as reset_rbqm
+from src.ctq import service as ctq_service
+from src.rbqm.service import RbqmError, get_store, reset_store as reset_rbqm
 from src.threshold_sources import (
     RECOGNIZED_SYNTHETIC_STUDIES,
     build_threshold_source_audit,
@@ -347,7 +348,7 @@ def test_five_categories_filters_and_export_leave_both_stores_unchanged():
     assert _snapshot() == before
 
 
-def test_literal_units_and_duplicate_rows_do_not_guess():
+def test_literal_units_do_not_coerce_and_rejected_rows_are_ignored():
     plan = {
         "versionId": "MP-UNIT",
         "status": "approved",
@@ -355,20 +356,11 @@ def test_literal_units_and_duplicate_rows_do_not_guess():
         "studyCode": "SYN-STUDY-001",
         "legacyThresholdMap": [
             {
-                "source": "approved_kri",
-                "rbmCategoryId": "INFORMED CONSENT",
-                "candidateId": "KRI-A",
-                "unit": "百分比",
-                "warningThreshold": 4,
-                "actionThreshold": 9,
-            },
-            {
-                "source": "approved_kri",
-                "rbmCategoryId": "INFORMED CONSENT",
-                "candidateId": "KRI-B",
-                "unit": "百分比",
-                "warningThreshold": 1,
-                "actionThreshold": 2,
+                "source": "rejected_candidate",
+                "rbmCategoryId": "",
+                "unit": "",
+                "warningThreshold": True,
+                "actionThreshold": None,
             },
             {
                 "source": "approved_kri",
@@ -433,21 +425,187 @@ def test_literal_units_and_duplicate_rows_do_not_guess():
         }],
         "studyQtls": [],
     }
-    ambiguous = build_threshold_source_audit("SYN-STUDY-001", plan, version)
-    categories = {item["canonicalKey"]: item["diffCategory"] for item in ambiguous["items"]}
-    assert categories["site_kri|INFORMED CONSENT#KRI-A"] == "CTQ_ONLY"
-    assert categories["site_kri|INFORMED CONSENT#KRI-B"] == "CTQ_ONLY"
-    assert "site_kri|INFORMED CONSENT" not in categories
+    classified = build_threshold_source_audit("SYN-STUDY-001", plan, version)
+    categories = {item["canonicalKey"]: item["diffCategory"] for item in classified["items"]}
     assert categories["site_kri|SAFETY REPORTING"] == "UNIT_MISMATCH"
     assert categories["site_kri|VISIT SCHEDULE"] == "RBQM_ONLY"
-    assert len(ambiguous["items"]) == 4
-    assert ambiguous["ctqSourceMeta"]["ruleCount"] == 3
-    assert ambiguous["rbqmSourceMeta"]["ruleCount"] == 2
-    safety = next(item for item in ambiguous["items"] if item["canonicalKey"] == "site_kri|SAFETY REPORTING")
+    assert len(classified["items"]) == 2
+    assert classified["ctqSourceMeta"]["ruleCount"] == 1
+    assert classified["rbqmSourceMeta"]["ruleCount"] == 2
+    safety = next(item for item in classified["items"] if item["canonicalKey"] == "site_kri|SAFETY REPORTING")
     assert safety["ctq"]["unit"] == "%"
     assert safety["rbqm"]["unit"] == "百分比"
     matched = build_threshold_source_audit("SYN-STUDY-001", ctq_same, same_numbers)
     assert matched["items"][0]["diffCategory"] == "MATCHED"
+
+
+def _expect_audit_error(study_id: str, code: str):
+    before = _snapshot()
+    for path in (
+        f"/api/rbqm/threshold-sources/audit-checklist?studyId={study_id}",
+        f"/api/rbqm/threshold-sources/audit-checklist/export?studyId={study_id}",
+    ):
+        opened = client.get(path)
+        assert opened.status_code == 422, opened.text
+        assert opened.json()["code"] == code
+        assert "RBQM_ONLY" not in opened.text
+        assert "CTQ_ONLY" not in opened.text
+    assert _snapshot() == before
+
+
+def _approve_study_kri(study_code: str = "SYN-STUDY-001") -> str:
+    text = PROTOCOL.replace("研究编号：SYN-FICTION-MIST-001", f"研究编号：{study_code}", 1)
+    extracted = client.post("/api/ctq/extract", json={"protocolText": text})
+    assert extracted.status_code == 200, extracted.text
+    body = extracted.json()
+    kri = next(item for item in body["candidates"] if item["kind"] == "kri")
+    saved = client.post(f"/api/ctq/drafts/{body['draftId']}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": [{
+            "candidateId": kri["id"],
+            "accept": True,
+            "warningThreshold": kri["suggestedWarning"],
+            "actionThreshold": kri["suggestedAction"],
+            "monitoringMethod": "CENTRAL_REVIEW",
+        }],
+    })
+    assert saved.status_code == 200, saved.text
+    return saved.json()["version"]["versionId"]
+
+
+def test_incomplete_rules_fail_closed_instead_of_a_false_gap():
+    plan = {
+        "versionId": "MP-BARE",
+        "status": "approved",
+        "approvalStatus": "approved",
+        "studyCode": "SYN-STUDY-001",
+        "legacyThresholdMap": [{
+            "source": "approved_kri",
+            "rbmCategoryId": "INFORMED CONSENT",
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+        }],
+        "studyQtls": [],
+    }
+    version = {
+        "configVersion": "v1",
+        "studyId": "SYN-STUDY-001",
+        "rules": [{
+            "scope": "site_kri",
+            "dimension": "INFORMED CONSENT",
+            "metric": "informed_consent_sd",
+            "unit": "SD",
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+        }],
+    }
+    with pytest.raises(RbqmError) as missing_unit:
+        build_threshold_source_audit("SYN-STUDY-001", plan, version)
+    assert missing_unit.value.status == 422
+    assert missing_unit.value.code == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+    bare_qtl = {
+        **plan,
+        "legacyThresholdMap": [],
+        "studyQtls": [{
+            "candidateId": "QTL-01",
+            "metric": "   ",
+            "unit": "百分比",
+            "warningThreshold": 1,
+            "actionThreshold": 2,
+        }],
+    }
+    with pytest.raises(RbqmError) as blank_key:
+        build_threshold_source_audit("SYN-STUDY-001", bare_qtl, None)
+    assert blank_key.value.code == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+    broken_version = {
+        "configVersion": "v1",
+        "studyId": "SYN-STUDY-001",
+        "rules": [{
+            "scope": "site_kri",
+            "dimension": "INFORMED CONSENT",
+            "unit": "SD",
+            "warningThreshold": float("nan"),
+            "actionThreshold": 3,
+        }],
+    }
+    with pytest.raises(RbqmError) as nan_limit:
+        build_threshold_source_audit("SYN-STUDY-001", None, broken_version)
+    assert nan_limit.value.code == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+
+    version_id = _approve_study_kri()
+    stored = ctq_service._STORE.versions[version_id]["legacyThresholdMap"][0]
+    stored.pop("unit")
+    _expect_audit_error("SYN-STUDY-001", "INCOMPLETE_THRESHOLD_SOURCE_RULE")
+
+    reset_ctq()
+    reset_rbqm()
+    rule = get_store()._state["versions"][0]["rules"][0]
+    rule["warningThreshold"] = True
+    _expect_audit_error("SYN-STUDY-001", "INCOMPLETE_THRESHOLD_SOURCE_RULE")
+
+
+def test_duplicate_join_keys_fail_closed_instead_of_splitting():
+    plan = {
+        "versionId": "MP-DUP",
+        "status": "approved",
+        "approvalStatus": "approved",
+        "studyCode": "SYN-STUDY-001",
+        "legacyThresholdMap": [
+            {
+                "source": "approved_kri",
+                "rbmCategoryId": "INFORMED CONSENT",
+                "candidateId": "KRI-A",
+                "unit": "百分比",
+                "warningThreshold": 4,
+                "actionThreshold": 9,
+            },
+            {
+                "source": "approved_kri",
+                "rbmCategoryId": "INFORMED CONSENT",
+                "candidateId": "KRI-B",
+                "unit": "百分比",
+                "warningThreshold": 1,
+                "actionThreshold": 2,
+            },
+        ],
+        "studyQtls": [],
+    }
+    version = {
+        "configVersion": "v9",
+        "studyId": "SYN-STUDY-001",
+        "rules": [{
+            "thresholdId": "THR-A",
+            "scope": "site_kri",
+            "dimension": "INFORMED CONSENT",
+            "metric": "overdue_consent_rate",
+            "unit": "百分比",
+            "warningThreshold": 4,
+            "actionThreshold": 9,
+        }],
+    }
+    with pytest.raises(RbqmError) as duplicated:
+        build_threshold_source_audit("SYN-STUDY-001", plan, version)
+    assert duplicated.value.status == 422
+    assert duplicated.value.code == "AMBIGUOUS_THRESHOLD_SOURCE_KEY"
+    repeated = {
+        "configVersion": "v1",
+        "studyId": "SYN-STUDY-001",
+        "rules": version["rules"] + version["rules"],
+    }
+    with pytest.raises(RbqmError) as repeated_error:
+        build_threshold_source_audit("SYN-STUDY-001", None, repeated)
+    assert repeated_error.value.code == "AMBIGUOUS_THRESHOLD_SOURCE_KEY"
+
+    version_id = _approve_study_kri()
+    row = ctq_service._STORE.versions[version_id]["legacyThresholdMap"][0]
+    ctq_service._STORE.versions[version_id]["legacyThresholdMap"].append(dict(row))
+    _expect_audit_error("SYN-STUDY-001", "AMBIGUOUS_THRESHOLD_SOURCE_KEY")
+
+    reset_ctq()
+    reset_rbqm()
+    rules = get_store()._state["versions"][0]["rules"]
+    rules.append(dict(rules[0]))
+    _expect_audit_error("SYN-STUDY-001", "AMBIGUOUS_THRESHOLD_SOURCE_KEY")
 
 
 def test_malformed_queries_fail_closed_and_do_not_write():

@@ -7,11 +7,13 @@ store is never copied into the other.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from src.rbqm.bound_threshold import resolve_bound_threshold
+from src.rbqm.service import RbqmError
 from src.rbqm.synthetic import initial_state
 
 CTQ_SOURCE = "CtQ 计划文件"
@@ -266,20 +268,39 @@ def parse_audit_query(raw: bytes, *, export_route: bool) -> AuditQuery:
     return AuditQuery(study_id, diff_category, exporting)
 
 
-def _limits(item: dict[str, Any]) -> tuple[int | float, int | float, str] | None:
-    warning = item.get("warningThreshold")
-    action = item.get("actionThreshold")
+def _incomplete(detail: str) -> None:
+    raise RbqmError(
+        422,
+        "INCOMPLETE_THRESHOLD_SOURCE_RULE",
+        f"活动阈值规则不完整，无法只读核对：{detail}",
+    )
+
+
+def _require_number(item: dict[str, Any], field: str) -> int | float:
+    if field not in item:
+        _incomplete(field)
+    value = item[field]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _incomplete(field)
+    if isinstance(value, float) and not math.isfinite(value):
+        _incomplete(field)
+    return value
+
+
+def _require_unit(item: dict[str, Any]) -> str:
     unit = item.get("unit")
-    if isinstance(warning, bool) or isinstance(action, bool):
-        return None
-    if not isinstance(warning, (int, float)) or not isinstance(action, (int, float)):
-        return None
-    if not isinstance(unit, str) or unit == "":
-        return None
-    return warning, action, unit
+    if not isinstance(unit, str) or unit.strip() == "":
+        _incomplete("unit")
+    return unit
 
 
-def _text(value: object) -> str | None:
+def _require_key(value: object, field: str) -> str:
+    if not isinstance(value, str) or value.strip() == "":
+        _incomplete(field)
+    return value
+
+
+def _optional_text(value: object) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
@@ -292,36 +313,28 @@ def _ctq_rows(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
     for item in plan.get("legacyThresholdMap") or []:
         if not isinstance(item, dict) or item.get("source") != "approved_kri":
             continue
-        parsed = _limits(item)
-        if parsed is None:
-            continue
-        warning, action, unit = parsed
         rows.append({
             "scope": "site_kri",
-            "category": _text(item.get("rbmCategoryId")),
-            "metric": _text(item.get("metric")),
-            "candidateId": _text(item.get("candidateId")),
+            "category": _require_key(item.get("rbmCategoryId"), "rbmCategoryId"),
+            "metric": _optional_text(item.get("metric")),
+            "candidateId": _optional_text(item.get("candidateId")),
             "thresholdId": None,
-            "unit": unit,
-            "warning": warning,
-            "action": action,
+            "unit": _require_unit(item),
+            "warning": _require_number(item, "warningThreshold"),
+            "action": _require_number(item, "actionThreshold"),
         })
     for item in plan.get("studyQtls") or []:
         if not isinstance(item, dict):
-            continue
-        parsed = _limits(item)
-        if parsed is None:
-            continue
-        warning, action, unit = parsed
+            _incomplete("studyQtls")
         rows.append({
             "scope": "study_qtl",
-            "category": _text(item.get("rbmCategoryId")),
-            "metric": _text(item.get("metric")),
-            "candidateId": _text(item.get("candidateId")),
+            "category": _optional_text(item.get("rbmCategoryId")),
+            "metric": _require_key(item.get("metric"), "metric"),
+            "candidateId": _optional_text(item.get("candidateId")),
             "thresholdId": None,
-            "unit": unit,
-            "warning": warning,
-            "action": action,
+            "unit": _require_unit(item),
+            "warning": _require_number(item, "warningThreshold"),
+            "action": _require_number(item, "actionThreshold"),
         })
     return rows
 
@@ -332,72 +345,47 @@ def _rbqm_rows(version: dict[str, Any] | None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in version.get("rules") or []:
         if not isinstance(item, dict):
-            continue
-        parsed = _limits(item)
-        if parsed is None:
-            continue
-        warning, action, unit = parsed
+            _incomplete("rules")
         scope = item.get("scope")
-        if scope not in ("site_kri", "study_qtl"):
-            scope = "unscoped"
+        if scope == "site_kri":
+            category = _require_key(item.get("dimension"), "dimension")
+            metric = _optional_text(item.get("metric"))
+        elif scope == "study_qtl":
+            category = _optional_text(item.get("dimension"))
+            metric = _require_key(item.get("metric"), "metric")
+        else:
+            _incomplete("scope")
         rows.append({
             "scope": scope,
-            "category": _text(item.get("dimension")) or _text(item.get("rbmCategoryId")),
-            "metric": _text(item.get("metric")),
-            "candidateId": _text(item.get("candidateId")),
-            "thresholdId": _text(item.get("thresholdId")),
-            "unit": unit,
-            "warning": warning,
-            "action": action,
+            "category": category,
+            "metric": metric,
+            "candidateId": _optional_text(item.get("candidateId")),
+            "thresholdId": _optional_text(item.get("thresholdId")),
+            "unit": _require_unit(item),
+            "warning": _require_number(item, "warningThreshold"),
+            "action": _require_number(item, "actionThreshold"),
         })
     return rows
 
 
-def _canonical_key(row: dict[str, Any], index: int) -> str:
-    scope = row["scope"]
-    if scope == "site_kri" and row["category"]:
+def _canonical_key(row: dict[str, Any]) -> str:
+    if row["scope"] == "site_kri":
         return f"site_kri|{row['category']}"
-    if scope == "study_qtl" and row["metric"]:
-        return f"study_qtl|{row['metric']}"
-    if row["candidateId"]:
-        return f"{scope}|candidate:{row['candidateId']}"
-    if row["thresholdId"]:
-        return f"{scope}|threshold:{row['thresholdId']}"
-    return f"{scope}|row:{index}"
-
-
-def _identity(row: dict[str, Any]) -> str:
-    for key in ("candidateId", "thresholdId", "metric"):
-        value = row.get(key)
-        if isinstance(value, str) and value and "#" not in value:
-            return value
-    return ""
+    return f"study_qtl|{row['metric']}"
 
 
 def _index_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Keep every complete rule. Duplicate keys are split, never picked or dropped."""
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    order: list[str] = []
-    for index, row in enumerate(rows):
-        key = _canonical_key(row, index)
-        if key not in grouped:
-            grouped[key] = []
-            order.append(key)
-        grouped[key].append(row)
+    """One row per join key. A repeated key is ambiguous and is not paired."""
     indexed: dict[str, dict[str, Any]] = {}
-    for key in order:
-        found = grouped[key]
-        if len(found) == 1:
-            indexed[key] = found[0]
-            continue
-        used: dict[str, int] = {}
-        for index, row in enumerate(found):
-            ident = _identity(row)
-            base = f"{key}#{ident}" if ident else f"{key}#{index}"
-            seen = used.get(base, 0)
-            used[base] = seen + 1
-            final = base if seen == 0 else f"{base}#{seen}"
-            indexed[final] = row
+    for row in rows:
+        key = _canonical_key(row)
+        if key in indexed:
+            raise RbqmError(
+                422,
+                "AMBIGUOUS_THRESHOLD_SOURCE_KEY",
+                f"同一来源内指标 {key} 重复，无法只读核对。",
+            )
+        indexed[key] = row
     return indexed
 
 
@@ -493,8 +481,7 @@ def build_threshold_source_audit(
         ctq_row = ctq_indexed.get(key)
         rbqm_row = rbqm_indexed.get(key)
         category = _classify(ctq_row, rbqm_row)
-        base = key.split("#", 1)[0]
-        indicator = base.split("|", 1)[1] if "|" in base else base
+        indicator = key.split("|", 1)[1] if "|" in key else key
         items.append({
             "canonicalKey": key,
             "indicator": indicator,

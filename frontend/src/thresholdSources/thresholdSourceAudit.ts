@@ -43,6 +43,8 @@ export class AuditQueryError extends Error {
 export interface AuditSide {
   present: boolean
   gap?: string
+  sourceLabel?: string
+  recordId?: string
   versionId?: string | null
   configVersion?: string | null
   studyCode?: string | null
@@ -50,15 +52,22 @@ export interface AuditSide {
   unit?: string
   warningThreshold?: number
   actionThreshold?: number
+  thresholdId?: string | null
+  candidateId?: string | null
+  metric?: string | null
+  dimension?: string | null
+  rbmCategoryId?: string | null
+  [key: string]: unknown
 }
 
 export interface AuditSourceMeta {
   present: boolean
+  ruleCount: number
   versionId?: string | null
   configVersion?: string | null
   studyCode?: string | null
   studyId?: string | null
-  ruleCount: number
+  [key: string]: unknown
 }
 
 export interface AuditSummaryCounts {
@@ -142,7 +151,7 @@ export function auditExportFilename(studyId: string): string {
 }
 
 function requireNumber(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value)) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new Error('threshold source audit contract mismatch')
   }
   return value
@@ -156,7 +165,7 @@ function side(value: unknown, versionKey: 'versionId' | 'configVersion'): AuditS
     if ('warningThreshold' in row || 'actionThreshold' in row || 'unit' in row) {
       throw new Error('threshold source audit contract mismatch')
     }
-    return { present: false, gap: '缺口' }
+    return { ...row, present: false, gap: '缺口' }
   }
   if (row.present !== true) throw new Error('threshold source audit contract mismatch')
   const version = row[versionKey]
@@ -164,6 +173,7 @@ function side(value: unknown, versionKey: 'versionId' | 'configVersion'): AuditS
   if (typeof version !== 'string' || version.length === 0) throw new Error('threshold source audit contract mismatch')
   if (typeof unit !== 'string' || unit.length === 0) throw new Error('threshold source audit contract mismatch')
   return {
+    ...row,
     present: true,
     [versionKey]: version,
     unit,
@@ -194,11 +204,11 @@ function sourceMeta(value: unknown, versionKey: 'versionId' | 'configVersion'): 
   const ruleCount = requireNumber(row.ruleCount)
   if (!row.present) {
     if (ruleCount !== 0) throw new Error('threshold source audit contract mismatch')
-    return { present: false, [versionKey]: null, ruleCount: 0 }
+    return { ...row, present: false, [versionKey]: row[versionKey] ?? null, ruleCount: 0 }
   }
   const version = row[versionKey]
   if (typeof version !== 'string' || version.length === 0) throw new Error('threshold source audit contract mismatch')
-  return { present: true, [versionKey]: version, ruleCount }
+  return { ...row, present: true, [versionKey]: version, ruleCount }
 }
 
 export function parseAuditChecklist(payload: unknown): AuditChecklist {
@@ -285,6 +295,30 @@ export function parseAuditChecklist(payload: unknown): AuditChecklist {
     items,
     ...(typeof body.exportedAt === 'string' ? { exportedAt: body.exportedAt } : {}),
   }
+}
+
+export async function exportThresholdSourceAuditChecklist(studyId: string, diffCategory: string): Promise<{ text: string; document: AuditChecklist }> {
+  const filter = assertAuditQuery(studyId, diffCategory)
+  if (staticFallbackEnabled()) {
+    const document = buildAuditExportDocument(
+      evaluateThresholdSourceAuditStatic(studyId, filter) as unknown as AuditChecklist,
+      new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    )
+    return { text: JSON.stringify(document, null, 2), document }
+  }
+  const path = buildAuditChecklistPath(studyId, filter, true)
+  let response: Response
+  try {
+    response = await fetch(`${(import.meta.env.VITE_API_BASE_URL ?? '').toString()}${path}`, {
+      headers: { Accept: 'application/json' },
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'API unavailable'
+    throw new ApiError(0, message)
+  }
+  const text = await response.text()
+  if (!response.ok) throw new ApiError(response.status, text || response.statusText)
+  return { text, document: parseAuditChecklist(JSON.parse(text) as unknown) }
 }
 
 export function buildAuditExportDocument(checklist: AuditChecklist, exportedAt: string): AuditChecklist {
