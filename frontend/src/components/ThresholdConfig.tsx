@@ -5,6 +5,7 @@ import { postThresholdVersion, useActiveMonitoringPlan, useRbqmThresholds } from
 import { useThresholds } from '../context/ThresholdContext';
 import { thresholdsForReadEntry } from '../ctq/adaptApprovedPlan';
 import OverdueConsentJudgment from './OverdueConsentJudgment';
+import ThresholdSourceAuditChecklist from './ThresholdSourceAuditChecklist';
 import SyntheticNote from '../rbqm/SyntheticNote';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -98,6 +99,8 @@ export default function ThresholdConfig() {
        </section>
 
        <OverdueConsentJudgment />
+
+       <ThresholdSourceAuditChecklist />
 
        <section aria-label="资源约束阈值寻优演示入口" className="bg-surface-container-high rounded-xl p-6 border border-outline-variant/50 relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
