@@ -11,6 +11,10 @@ Scope (RBM-1221-F2, Option A):
 - Fails closed with "无法对比（单位或研究不匹配）" (HTTP 422) on missing/padded/mismatched unit,
   SD/% mixing, unsupported percentage rules, study mismatch, non-SYN-* or whitespace-padded IDs,
   non-direct-predecessor rollback targets, or invalid/overflowing bounds and values.
+- KRI-01 is always a percentage identity. KRI-02 and KRI-03 are percentage identities in
+  SYN-FICTION-MIST-001, and when their title is omitted inside a percentage category, so
+  they cannot be disguised as SD. SYN-FICTION-SD-001 KRI-02 under SAFETY REPORTING, and
+  SYN-FICTION-SD-002 KRI-03 under VISIT SCHEDULE with its own SD title, remain SD rules.
 - Never mutates CtQ active pointers, version history, on-disk plan store, or RBQM state.
 """
 
@@ -1190,8 +1194,35 @@ def _finite_number(value: Any) -> float | None:
     return 0.0 if val == 0.0 else val
 
 
+def _is_fixed_percent_candidate(
+    candidate_id: str,
+    study_id: str,
+    category: str | None,
+    metric: str | None,
+    title: str,
+) -> bool:
+    """True when this candidate id is a fixed percentage rule in the current context.
+
+    KRI-02 under SYN-FICTION-SD-001 / SAFETY REPORTING, and KRI-03 under
+    SYN-FICTION-SD-002 / VISIT SCHEDULE with its own SD title, stay on the SD path.
+    KRI-02 and KRI-03 are percentage identities in SYN-FICTION-MIST-001. They are
+    also percentage identities when the title is omitted (it falls back to the
+    candidate id, including after SD canonicalization) inside their percentage
+    categories, so a bare candidate id cannot be disguised as SD.
+    """
+    spec = AUTHORIZED_PERCENT_RULES.get(candidate_id)
+    if spec is None:
+        return False
+    if candidate_id == SUPPORTED_PERCENT_CANDIDATE:
+        return True
+    if study_id == SUPPORTED_PERCENT_STUDY:
+        return True
+    # A synthesized SD metric such as sd_visit_schedule must not hide an omitted title.
+    _ = metric
+    return title == candidate_id and category is not None and category in spec["allowedCategories"]
+
+
 def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> dict[str, dict[str, Any]]:
-    _ = study_id
     if not isinstance(raw_rules, list) or len(raw_rules) == 0:
         raise PreviewBlockedError("EMPTY_RULES", f"{role_label}没有可对比的 KRI 规则")
 
@@ -1233,8 +1264,12 @@ def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> d
         unit_is_percent = unit_token in _PERCENT_UNIT_TOKENS or unit_token.lower() in ("percent", "pct")
         metric_spec = _PERCENT_SPEC_BY_METRIC.get(metric_str) if metric_str is not None else None
         title_spec = _PERCENT_SPEC_BY_TITLE.get(title_str)
-        is_kri01 = candidate_id == SUPPORTED_PERCENT_CANDIDATE
-        is_percent_attempt = unit_is_percent or (metric_spec is not None) or (title_spec is not None) or is_kri01
+        is_percent_attempt = (
+            unit_is_percent
+            or metric_spec is not None
+            or title_spec is not None
+            or _is_fixed_percent_candidate(candidate_id, study_id, cat_str, metric_str, title_str)
+        )
 
         if is_percent_attempt:
             spec = AUTHORIZED_PERCENT_RULES.get(candidate_id)

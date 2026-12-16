@@ -15,6 +15,7 @@ import {
   BLOCKING_PREVIEW_LABEL,
   SYNTHETIC_PREVIEW_BANNER,
   SYNTHETIC_SD_PROTOCOL,
+  computeCtqVersionPreview,
   verifyPreviewPayload,
   type CtqVersionPreviewResult,
 } from '../src/ctq/versionPreview'
@@ -854,4 +855,75 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       'MP-0002',
     )
   }, 35000)
+
+  it('Round 1 black-box: omitted metric/title cannot disguise KRI-02/KRI-03 as SD, and SYN-FICTION-SD-001 KRI-02 still previews', async () => {
+    await boot()
+
+    function inline(studyId: string, rule: Record<string, unknown>, obsUnit: string) {
+      const siteId = studyId === 'SYN-FICTION-SD-001' ? 'SYN-SITE-SD-01' : 'SYN-SITE-01'
+      return {
+        mode: 'inline',
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{ siteId, studyId, candidateId: rule.candidateId, value: 2, unit: obsUnit }],
+      }
+    }
+
+    const disguised: Array<[string, string, Record<string, unknown>, string]> = [
+      ['kri01_sd', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-01', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri02_other_sd', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-02', rbmCategoryId: 'OTHER', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri03_visit_sd', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri02_fake_sd_in_mist', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-02', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri02_cross_visit', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-02', metric: 'visit_out_of_window_pct', rbmCategoryId: 'OTHER', warningThreshold: 5, actionThreshold: 12, unit: '%' }, '%'],
+      ['kri03_cross_consent', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-03', metric: 'overdue_consent_rate', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 4, actionThreshold: 9, unit: '%' }, '%'],
+    ]
+    for (const [label, studyId, rule, obsUnit] of disguised) {
+      const res = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline(studyId, rule, obsUnit))
+      expect(res.status, label).toBe(422)
+      expect(res.json.ok, label).toBe(false)
+      expect(res.json.comparable, label).toBe(false)
+      expect(res.json.blockingLabel, label).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(res.json.message), label).toContain('无法对比（单位或研究不匹配）')
+      expect(res.json.ruleComparisons, label).toBeUndefined()
+      const local = computeCtqVersionPreview({
+        studyId,
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{
+          siteId: studyId === 'SYN-FICTION-SD-001' ? 'SYN-SITE-SD-01' : 'SYN-SITE-01',
+          studyId,
+          candidateId: String(rule.candidateId),
+          value: 2,
+          unit: obsUnit,
+        }],
+      })
+      expect(local.ok, label).toBe(false)
+    }
+
+    const sdRule = {
+      candidateId: 'KRI-02',
+      metric: 'safety_reporting_zscore',
+      title: '安全性报告偏离 Z 分数',
+      rbmCategoryId: 'SAFETY REPORTING',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      unit: 'SD',
+    }
+    const ok = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline('SYN-FICTION-SD-001', sdRule, 'SD'))
+    expect(ok.status).toBe(200)
+    expect(ok.json.ok).toBe(true)
+    const comparisons = ok.json.ruleComparisons as Array<{ unit: string; candidateId: string }>
+    expect(comparisons[0].candidateId).toBe('KRI-02')
+    expect(comparisons[0].unit).toBe('SD')
+    expect(verifyPreviewPayload(ok.json).ok).toBe(true)
+
+    const disguisedPayload = structuredClone(ok.json) as CtqVersionPreviewResult
+    disguisedPayload.studyId = 'SYN-FICTION-MIST-001'
+    disguisedPayload.baseVersion.studyId = 'SYN-FICTION-MIST-001'
+    disguisedPayload.targetVersion.studyId = 'SYN-FICTION-MIST-001'
+    disguisedPayload.ruleComparisons[0].rbmCategoryId = 'OTHER'
+    disguisedPayload.ruleComparisons[0].metric = 'sd_other'
+    disguisedPayload.ruleComparisons[0].title = 'KRI-02'
+    expect(verifyPreviewPayload(disguisedPayload).ok).toBe(false)
+  }, 20000)
 })

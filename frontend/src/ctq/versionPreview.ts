@@ -61,6 +61,29 @@ const PERCENT_SPEC_BY_TITLE = new Map<string, AuthorizedCtqPercentRuleSpec>(
     spec.titles.map((title) => [title, spec] as const),
   ),
 )
+const PERCENT_RULE_STUDY = 'SYN-FICTION-MIST-001'
+
+/**
+ * KRI-02 / SAFETY REPORTING in SYN-FICTION-SD-001, and KRI-03 / VISIT SCHEDULE
+ * with its own SD title in SYN-FICTION-SD-002, stay SD rules.
+ * Inside SYN-FICTION-MIST-001, and when the title is only the candidate id
+ * inside a percentage category, KRI-02 and KRI-03 are percentage identities.
+ */
+function isFixedPercentCandidateContext(
+  candidateId: string,
+  studyId: string,
+  category: string | null | undefined,
+  metric: string | null | undefined,
+  title: string,
+): boolean {
+  const spec = PERCENT_SPEC_BY_ID[candidateId]
+  if (!spec) return false
+  if (candidateId === OVERDUE_CONSENT_CANDIDATE) return true
+  if (studyId === PERCENT_RULE_STUDY) return true
+  // A synthesized SD metric such as sd_visit_schedule must not hide an omitted title.
+  void metric
+  return title === candidateId && category != null && spec.allowedCategories.includes(category)
+}
 
 export type PreviewGradeLevel = OutlierLevel
 export type PreviewMigrationDirection = 'escalated' | 'deescalated' | 'unchanged'
@@ -511,6 +534,7 @@ export function gradePreviewObservation(
   if (rule.unit === 'SD') {
     if (
       rule.candidateId === OVERDUE_CONSENT_CANDIDATE
+      || (studyId === PERCENT_RULE_STUDY && PERCENT_SPEC_BY_ID[rule.candidateId] !== undefined)
       || PERCENT_SPEC_BY_METRIC.has(rule.metric)
     ) {
       return { ok: false, code: 'UNIT_MISMATCH' }
@@ -545,7 +569,6 @@ function validateRuleList(
   studyId: string,
   roleLabel: string,
 ): { ok: true; byId: Map<string, ValidatedLocalRule> } | CtqVersionPreviewOutcome {
-  void studyId
   if (!Array.isArray(rules) || rules.length === 0) {
     return blocked('EMPTY_RULES', `${roleLabel}没有可对比的 KRI 规则`)
   }
@@ -605,7 +628,7 @@ function validateRuleList(
       unitIsPercent
       || metricSpec !== undefined
       || titleSpec !== undefined
-      || candidateId === OVERDUE_CONSENT_CANDIDATE
+      || isFixedPercentCandidateContext(candidateId, studyId, rawCategory, rawMetric, rawTitle)
 
     let canonicalUnit: SupportedPreviewUnit
     let canonicalMetric: string
@@ -1129,7 +1152,13 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
 
     const isPercentIdentity =
       rule.unit === '%'
-      || rule.candidateId === OVERDUE_CONSENT_CANDIDATE
+      || isFixedPercentCandidateContext(
+        rule.candidateId,
+        studyId,
+        rule.rbmCategoryId,
+        rule.metric,
+        rule.title.trim(),
+      )
       || PERCENT_SPEC_BY_METRIC.has(rule.metric)
       || PERCENT_SPEC_BY_TITLE.has(rule.title.trim())
 

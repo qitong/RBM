@@ -1631,3 +1631,208 @@ def test_option_a_three_authorized_percent_rules_boundaries_and_fail_closed_adve
         assert nf_res.status_code == 422
         assert nf_res.json()["ok"] is False
         assert nf_res.json()["blockingLabel"] == BLOCKING_LABEL
+
+
+def test_round1_percent_candidate_identity_cannot_disguise_as_sd():
+    """Omitted metric/title must not let KRI-02/KRI-03 pass as SD in percentage context."""
+
+    def _inline(study_id: str, rule: dict, obs_unit: str) -> dict:
+        site_id = "SYN-SITE-SD-01" if study_id == "SYN-FICTION-SD-001" else "SYN-SITE-01"
+        return {
+            "mode": "inline",
+            "baseVersion": {
+                "versionId": "v-base",
+                "studyId": study_id,
+                "rules": [copy.deepcopy(rule)],
+            },
+            "targetVersion": {
+                "versionId": "v-target",
+                "studyId": study_id,
+                "rules": [copy.deepcopy(rule)],
+            },
+            "observations": [
+                {
+                    "siteId": site_id,
+                    "studyId": study_id,
+                    "candidateId": rule["candidateId"],
+                    "value": 2.0,
+                    "unit": obs_unit,
+                }
+            ],
+        }
+
+    disguised: list[tuple[str, str, dict, str]] = [
+        (
+            "kri01_omitted_metric_title_sd",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-01",
+                "rbmCategoryId": "INFORMED CONSENT",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+        (
+            "kri02_other_omitted_metric_title_sd",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-02",
+                "rbmCategoryId": "OTHER",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+        (
+            "kri03_visit_schedule_omitted_metric_title_sd",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-03",
+                "rbmCategoryId": "VISIT SCHEDULE",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+        (
+            "kri02_other_omitted_metric_title_sd_outside_mist",
+            "SYN-FICTION-SD-001",
+            {
+                "candidateId": "KRI-02",
+                "rbmCategoryId": "OTHER",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+        (
+            "kri02_mist_fake_sd_metric_and_title",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-02",
+                "metric": "safety_reporting_zscore",
+                "title": "安全性报告偏离 Z 分数",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+        (
+            "kri03_mist_fake_sd_metric_and_title",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-03",
+                "metric": "safety_reporting_zscore",
+                "title": "安全性报告偏离 Z 分数",
+                "rbmCategoryId": "SAFETY REPORTING",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+        (
+            "crosswire_kri01_query_overdue_pct",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-01",
+                "metric": "query_overdue_pct",
+                "title": "质疑逾期未答率",
+                "rbmCategoryId": "INFORMED CONSENT",
+                "warningThreshold": 8,
+                "actionThreshold": 15,
+                "unit": "%",
+            },
+            "%",
+        ),
+        (
+            "crosswire_kri02_visit_out_of_window_pct",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-02",
+                "metric": "visit_out_of_window_pct",
+                "title": "访视超窗率",
+                "rbmCategoryId": "OTHER",
+                "warningThreshold": 5,
+                "actionThreshold": 12,
+                "unit": "%",
+            },
+            "%",
+        ),
+        (
+            "crosswire_kri03_overdue_consent_rate",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-03",
+                "metric": "overdue_consent_rate",
+                "title": "逾期签署比例",
+                "rbmCategoryId": "VISIT SCHEDULE",
+                "warningThreshold": 4,
+                "actionThreshold": 9,
+                "unit": "%",
+            },
+            "%",
+        ),
+        (
+            "crosswire_kri02_sd_with_query_metric",
+            "SYN-FICTION-MIST-001",
+            {
+                "candidateId": "KRI-02",
+                "metric": "query_overdue_pct",
+                "title": "质疑逾期未答率",
+                "rbmCategoryId": "OTHER",
+                "warningThreshold": 2,
+                "actionThreshold": 3,
+                "unit": "SD",
+            },
+            "SD",
+        ),
+    ]
+
+    for case_name, study_id, rule, obs_unit in disguised:
+        res = client.post("/api/ctq/version-preview", json=_inline(study_id, rule, obs_unit))
+        assert res.status_code == 422, case_name
+        body = res.json()
+        assert body["ok"] is False, case_name
+        assert body["comparable"] is False, case_name
+        assert body["blockingLabel"] == BLOCKING_LABEL, case_name
+        assert "无法对比（单位或研究不匹配）" in body["message"], case_name
+        assert "ruleComparisons" not in body, case_name
+
+    legitimate_sd_shapes = [
+        {
+            "candidateId": "KRI-02",
+            "metric": "safety_reporting_zscore",
+            "title": "安全性报告偏离 Z 分数",
+            "rbmCategoryId": "SAFETY REPORTING",
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+            "unit": "SD",
+        },
+        {
+            "candidateId": "KRI-02",
+            "rbmCategoryId": "SAFETY REPORTING",
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+            "unit": "SD",
+        },
+    ]
+    for rule in legitimate_sd_shapes:
+        ok_res = client.post(
+            "/api/ctq/version-preview",
+            json=_inline("SYN-FICTION-SD-001", rule, "SD"),
+        )
+        assert ok_res.status_code == 200
+        ok_body = ok_res.json()
+        assert ok_body["ok"] is True
+        assert ok_body["studyId"] == "SYN-FICTION-SD-001"
+        assert ok_body["ruleComparisons"][0]["candidateId"] == "KRI-02"
+        assert ok_body["ruleComparisons"][0]["unit"] == "SD"
+        assert ok_body["ruleComparisons"][0]["rbmCategoryId"] == "SAFETY REPORTING"

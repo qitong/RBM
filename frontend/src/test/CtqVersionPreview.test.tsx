@@ -1156,4 +1156,129 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
     expect(errAlert).toHaveTextContent('HTTP 500')
     expect(document.querySelector('[data-preview-status="ready"]')).toBeNull()
   })
+
+  it('Round 1: KRI-02/KRI-03 omitted metric and title cannot disguise as SD, while SYN-FICTION-SD-001 KRI-02 stays SD', () => {
+    function preview(studyId: string, rule: Record<string, unknown>, obsUnit: string) {
+      const siteId = studyId === 'SYN-FICTION-SD-001' ? 'SYN-SITE-SD-01' : 'SYN-SITE-01'
+      return computeCtqVersionPreview({
+        studyId,
+        baseVersion: {
+          versionId: 'v-base',
+          studyId,
+          rules: [rule],
+        },
+        targetVersion: {
+          versionId: 'v-target',
+          studyId,
+          rules: [rule],
+        },
+        observations: [{ siteId, studyId, candidateId: String(rule.candidateId), value: 2, unit: obsUnit }],
+      })
+    }
+
+    const disguised = [
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-01',
+        rbmCategoryId: 'INFORMED CONSENT',
+        warningThreshold: 2,
+        actionThreshold: 3,
+        unit: 'SD',
+      }, 'SD'),
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-02',
+        rbmCategoryId: 'OTHER',
+        warningThreshold: 2,
+        actionThreshold: 3,
+        unit: 'SD',
+      }, 'SD'),
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-03',
+        rbmCategoryId: 'VISIT SCHEDULE',
+        warningThreshold: 2,
+        actionThreshold: 3,
+        unit: 'SD',
+      }, 'SD'),
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-02',
+        metric: 'safety_reporting_zscore',
+        title: '安全性报告偏离 Z 分数',
+        rbmCategoryId: 'SAFETY REPORTING',
+        warningThreshold: 2,
+        actionThreshold: 3,
+        unit: 'SD',
+      }, 'SD'),
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-03',
+        metric: 'visit_out_of_window_pct',
+        title: '访视超窗率',
+        rbmCategoryId: 'OTHER',
+        warningThreshold: 5,
+        actionThreshold: 12,
+        unit: '%',
+      }, '%'),
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-01',
+        metric: 'query_overdue_pct',
+        rbmCategoryId: 'INFORMED CONSENT',
+        warningThreshold: 8,
+        actionThreshold: 15,
+        unit: '%',
+      }, '%'),
+      preview('SYN-FICTION-MIST-001', {
+        candidateId: 'KRI-03',
+        metric: 'overdue_consent_rate',
+        rbmCategoryId: 'VISIT SCHEDULE',
+        warningThreshold: 4,
+        actionThreshold: 9,
+        unit: '%',
+      }, '%'),
+    ]
+    for (const outcome of disguised) {
+      expect(outcome).toMatchObject({
+        ok: false,
+        kind: 'blocked',
+        blockingLabel: BLOCKING_PREVIEW_LABEL,
+      })
+    }
+
+    const legitimateSd = preview('SYN-FICTION-SD-001', {
+      candidateId: 'KRI-02',
+      metric: 'safety_reporting_zscore',
+      title: '安全性报告偏离 Z 分数',
+      rbmCategoryId: 'SAFETY REPORTING',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      unit: 'SD',
+    }, 'SD')
+    expect(legitimateSd.ok).toBe(true)
+    if (!legitimateSd.ok) return
+    expect(legitimateSd.data.ruleComparisons[0].unit).toBe('SD')
+    expect(verifyPreviewPayload(legitimateSd.data).ok).toBe(true)
+
+    const disguisedAsSd = structuredClone(legitimateSd.data)
+    disguisedAsSd.studyId = 'SYN-FICTION-MIST-001'
+    disguisedAsSd.baseVersion.studyId = 'SYN-FICTION-MIST-001'
+    disguisedAsSd.targetVersion.studyId = 'SYN-FICTION-MIST-001'
+    disguisedAsSd.ruleComparisons[0].rbmCategoryId = 'OTHER'
+    disguisedAsSd.ruleComparisons[0].metric = 'sd_other'
+    disguisedAsSd.ruleComparisons[0].title = 'KRI-02'
+    const rejectedMist = verifyPreviewPayload(disguisedAsSd)
+    expect(rejectedMist).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+
+    const disguisedCategory = structuredClone(legitimateSd.data)
+    disguisedCategory.ruleComparisons[0].candidateId = 'KRI-03'
+    disguisedCategory.ruleComparisons[0].rbmCategoryId = 'VISIT SCHEDULE'
+    disguisedCategory.ruleComparisons[0].metric = 'sd_visit_schedule'
+    disguisedCategory.ruleComparisons[0].title = 'KRI-03'
+    const rejectedVisit = verifyPreviewPayload(disguisedCategory)
+    expect(rejectedVisit).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+    })
+  })
 })
