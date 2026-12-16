@@ -73,7 +73,7 @@ function synthesizedSdMetric(category: string): string {
   return `sd_${category.toLowerCase().replace(/\s+/g, '_')}`
 }
 
-/** KRI-01 has no SD exception. KRI-02/KRI-03 match only their one built-in SD study. */
+/** KRI-01 has no SD exception. KRI-02 is trusted on both built-in SD studies. */
 function isTrustedSdException(
   candidateId: string,
   studyId: string,
@@ -86,7 +86,7 @@ function isTrustedSdException(
   let sourceMetric: string | null
   let allowedTitles: Set<string>
   let expectedCategory: string
-  if (candidateId === QUERY_OVERDUE_CANDIDATE && studyId === SD_KRI02_STUDY) {
+  if (candidateId === QUERY_OVERDUE_CANDIDATE && (studyId === SD_KRI02_STUDY || studyId === SD_KRI03_STUDY)) {
     sourceMetric = SD_KRI02_METRIC
     allowedTitles = new Set([SD_KRI02_TITLE, candidateId])
     expectedCategory = SD_KRI02_CATEGORY

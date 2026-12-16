@@ -1300,7 +1300,9 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
       preview('SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
       preview('SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
       preview('SYN-FICTION-SD-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
-      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'OTHER', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
       preview('SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
       preview('SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'OTHER', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
       preview('SYN-FICTION-MIST-001', { candidateId: 'KRI-02', metric: 'custom_pct_metric', rbmCategoryId: 'OTHER', warningThreshold: 8, actionThreshold: 15, unit: '%' }, '%'),
@@ -1332,5 +1334,42 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
     forgedStudy.baseVersion.studyId = 'SYN-OTHER-001'
     forgedStudy.targetVersion.studyId = 'SYN-OTHER-001'
     expect(verifyPreviewPayload(forgedStudy).ok).toBe(false)
+
+    const bothRules = [
+      { candidateId: 'KRI-02', title: '安全性报告偏离 Z 分数', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 3, unit: 'SD' },
+      { candidateId: 'KRI-03', title: '访视超窗偏离 Z 分数', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 2, actionThreshold: 3, unit: 'SD' },
+    ]
+    const tightened = [
+      { candidateId: 'KRI-02', title: '安全性报告偏离 Z 分数', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 1.5, actionThreshold: 2.5, unit: 'SD' },
+      { candidateId: 'KRI-03', title: '访视超窗偏离 Z 分数', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 1.5, actionThreshold: 2.5, unit: 'SD' },
+    ]
+    const observations = [
+      { siteId: 'SYN-SITE-SD-01', studyId: 'SYN-FICTION-SD-002', candidateId: 'KRI-02', value: 1.6, unit: 'SD' },
+      { siteId: 'SYN-SITE-SD-01', studyId: 'SYN-FICTION-SD-002', candidateId: 'KRI-03', value: 1.6, unit: 'SD' },
+    ]
+    const draftPreview = computeCtqVersionPreview({
+      studyId: 'SYN-FICTION-SD-002',
+      baseVersion: { versionId: 'MP-0001', status: 'approved', studyId: 'SYN-FICTION-SD-002', rules: bothRules },
+      targetVersion: { versionId: 'DR-0002', status: 'draft', studyId: 'SYN-FICTION-SD-002', rules: tightened },
+      observations,
+    })
+    expect(draftPreview.ok).toBe(true)
+    if (!draftPreview.ok) return
+    expect(draftPreview.data.ruleComparisons.map((rule) => [rule.candidateId, rule.unit, rule.rbmCategoryId])).toEqual([
+      ['KRI-02', 'SD', 'SAFETY REPORTING'],
+      ['KRI-03', 'SD', 'VISIT SCHEDULE'],
+    ])
+    expect(verifyPreviewPayload(draftPreview.data).ok).toBe(true)
+
+    const rollbackPreview = computeCtqVersionPreview({
+      studyId: 'SYN-FICTION-SD-002',
+      baseVersion: { versionId: 'MP-0002', status: 'approved', previousVersionId: 'MP-0001', studyId: 'SYN-FICTION-SD-002', rules: tightened },
+      targetVersion: { versionId: 'MP-0001', status: 'superseded', studyId: 'SYN-FICTION-SD-002', rules: bothRules },
+      observations,
+    })
+    expect(rollbackPreview.ok).toBe(true)
+    if (!rollbackPreview.ok) return
+    expect(verifyPreviewPayload(rollbackPreview.data).ok).toBe(true)
+    expect(rollbackPreview.data.ruleComparisons.every((rule) => rule.unit === 'SD')).toBe(true)
   })
 })

@@ -12,10 +12,10 @@ Scope (RBM-1221-F2, Option A):
   SD/% mixing, unsupported percentage rules, study mismatch, non-SYN-* or whitespace-padded IDs,
   non-direct-predecessor rollback targets, or invalid/overflowing bounds and values.
 - KRI-01, KRI-02, and KRI-03 are reserved percentage candidate ids in every SYN-* study.
-  An SD exception exists only for the exact built-in pairs: SYN-FICTION-SD-001 KRI-02
-  under SAFETY REPORTING, and SYN-FICTION-SD-002 KRI-03 under VISIT SCHEDULE, and only
-  with the trusted SD title or a bare candidate id and, when metric is present, the
-  trusted SD metric. A forged title or metric cannot enter the generic SD branch.
+  SD exceptions are exact: KRI-02 under SAFETY REPORTING on SYN-FICTION-SD-001 and
+  SYN-FICTION-SD-002, and KRI-03 under VISIT SCHEDULE on SYN-FICTION-SD-002, each with
+  the trusted SD title or a bare candidate id and, when metric is present, the trusted
+  SD metric. A forged title, metric, or category cannot enter the generic SD branch.
 - Never mutates CtQ active pointers, version history, on-disk plan store, or RBQM state.
 """
 
@@ -1218,14 +1218,16 @@ def _matches_trusted_sd_exception(
     *,
     allow_synthesized_metric: bool,
 ) -> bool:
-    """True only for the two built-in SD rules that reuse a percentage candidate id.
+    """True only for built-in SD rules that reuse a percentage candidate id.
 
-    KRI-01 has no SD exception. Any other study, category, forged title, or forged
-    metric keeps KRI-02 and KRI-03 on the percentage-identity path.
+    KRI-01 has no SD exception. KRI-02 is trusted on SYN-FICTION-SD-001 and
+    SYN-FICTION-SD-002 when the category, title, and metric match the safety SD
+    rule. Any other study, category, forged title, or forged metric stays on the
+    percentage-identity path.
     """
     if category is None:
         return False
-    if candidate_id == QUERY_OVERDUE_CANDIDATE and study_id == _SD_KRI02_STUDY:
+    if candidate_id == QUERY_OVERDUE_CANDIDATE and study_id in {_SD_KRI02_STUDY, _SD_KRI03_STUDY}:
         source_metric: str | None = _SD_KRI02_METRIC
         allowed_titles = {_SD_KRI02_TITLE, candidate_id}
         expected_category = _SD_KRI02_CATEGORY

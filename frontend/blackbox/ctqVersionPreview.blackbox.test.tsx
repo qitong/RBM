@@ -947,7 +947,8 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       ['sd001_forged_metric', 'SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
       ['sd001_forged_title', 'SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
       ['sd001_kri03', 'SYN-FICTION-SD-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
-      ['sd002_kri02', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02_forged_metric', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02_forged_title', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
       ['sd002_forged_metric', 'SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
       ['sd002_forged_title', 'SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
       ['sd002_kri02_visit', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
@@ -993,5 +994,67 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     forgedPayload.ruleComparisons[0].title = '虚构 SD 指标'
     forgedPayload.ruleComparisons[0].metric = 'custom_sd_metric'
     expect(verifyPreviewPayload(forgedPayload).ok).toBe(false)
+  }, 20000)
+
+  it('Round 3 black-box: SYN-FICTION-SD-002 approves both SD rules and previews the pending draft and the rollback', async () => {
+    await boot()
+    const protocol = `研究编号：SYN-FICTION-SD-002
+研究名称：虚构双指标茶饮记录演练（非真实临床试验）
+版本：0.0-synth-sd2
+
+关键数据｜CD-01｜安全性报告｜虚构不适记录时限｜须在获知后 24 小时内录入虚构系统
+关键数据｜CD-02｜访视计划｜虚构访视窗记录｜须在计划窗内完成虚构记录
+CtQ｜CP-01｜SAFETY｜虚构安全性上报及时性｜CD-01｜逾期录入记为流程偏离
+CtQ｜CP-02｜VISIT｜虚构访视依从性｜CD-02｜超窗记为访视偏离
+KRI｜KRI-02｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
+KRI｜KRI-03｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标准化得分｜建议预警 2｜建议行动 3｜SD｜VISIT SCHEDULE
+`
+    const v1 = [
+      { candidateId: 'KRI-02', accept: true, warningThreshold: 2, actionThreshold: 3, monitoringMethod: 'CENTRAL_REVIEW' },
+      { candidateId: 'KRI-03', accept: true, warningThreshold: 2, actionThreshold: 3, monitoringMethod: 'CENTRAL_REVIEW' },
+    ]
+    const v2 = [
+      { candidateId: 'KRI-02', accept: true, warningThreshold: 1.5, actionThreshold: 2.5, monitoringMethod: 'CENTRAL_REVIEW' },
+      { candidateId: 'KRI-03', accept: true, warningThreshold: 1.5, actionThreshold: 2.5, monitoringMethod: 'CENTRAL_REVIEW' },
+    ]
+    const draft1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: protocol })
+    const approved1 = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(draft1.json.draftId)}/approve`, {
+      operator: '质量负责人-合成甲',
+      decisions: v1,
+    })
+    expect(approved1.status).toBe(200)
+    const draft2 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: protocol })
+    const preview = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      baseVersionId: 'MP-0001',
+      targetDraftId: draft2.json.draftId,
+      draftDecisions: v2,
+    })
+    expect(preview.status).toBe(200)
+    expect(preview.json.ok).toBe(true)
+    expect(preview.json.studyId).toBe('SYN-FICTION-SD-002')
+    const compared = preview.json.ruleComparisons as Array<{ candidateId: string; unit: string; rbmCategoryId: string }>
+    expect(compared.map((rule) => [rule.candidateId, rule.unit, rule.rbmCategoryId])).toEqual([
+      ['KRI-02', 'SD', 'SAFETY REPORTING'],
+      ['KRI-03', 'SD', 'VISIT SCHEDULE'],
+    ])
+    expect(verifyPreviewPayload(preview.json).ok).toBe(true)
+
+    const approved2 = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(draft2.json.draftId)}/approve`, {
+      operator: '质量负责人-合成甲',
+      decisions: v2,
+    })
+    expect(approved2.status).toBe(200)
+    const rollback = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      baseVersionId: 'MP-0002',
+      targetVersionId: 'MP-0001',
+    })
+    expect(rollback.status).toBe(200)
+    expect(rollback.json.ok).toBe(true)
+    const rolled = rollback.json.ruleComparisons as Array<{ candidateId: string; unit: string }>
+    expect(rolled.map((rule) => [rule.candidateId, rule.unit])).toEqual([
+      ['KRI-02', 'SD'],
+      ['KRI-03', 'SD'],
+    ])
+    expect(verifyPreviewPayload(rollback.json).ok).toBe(true)
   }, 20000)
 })

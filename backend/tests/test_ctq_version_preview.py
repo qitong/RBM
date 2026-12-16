@@ -670,8 +670,8 @@ def test_blocker_1_partial_unaccepted_kri_does_not_fallback_to_suggested_bounds(
 关键数据｜CD-02｜访视计划｜虚构访视窗记录｜须在计划窗内完成虚构记录
 CtQ｜CP-01｜SAFETY｜虚构安全性上报及时性｜CD-01｜逾期录入记为流程偏离
 CtQ｜CP-02｜VISIT｜虚构访视依从性｜CD-02｜超窗记为访视偏离
-KRI｜KRI-04｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
-KRI｜KRI-05｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标准化得分｜建议预警 2｜建议行动 3｜SD｜VISIT SCHEDULE
+KRI｜KRI-02｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
+KRI｜KRI-03｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标准化得分｜建议预警 2｜建议行动 3｜SD｜VISIT SCHEDULE
 """
     d1 = client.post("/api/ctq/extract", json={"protocolText": two_kri_sd_protocol}).json()
     r1 = client.post(
@@ -680,14 +680,14 @@ KRI｜KRI-05｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标
             "operator": "质量负责人-合成甲",
             "decisions": [
                 {
-                    "candidateId": "KRI-04",
+                    "candidateId": "KRI-02",
                     "accept": True,
                     "warningThreshold": 2.0,
                     "actionThreshold": 3.0,
                     "monitoringMethod": "CENTRAL_REVIEW",
                 },
                 {
-                    "candidateId": "KRI-05",
+                    "candidateId": "KRI-03",
                     "accept": True,
                     "warningThreshold": 2.0,
                     "actionThreshold": 3.0,
@@ -699,7 +699,7 @@ KRI｜KRI-05｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标
     assert r1.status_code == 200
 
     d2 = client.post("/api/ctq/extract", json={"protocolText": two_kri_sd_protocol}).json()
-    # Uncheck KRI-05 (accept=False): must NOT silently substitute KRI-05's suggested bounds!
+    # Uncheck KRI-03 (accept=False): must NOT silently substitute KRI-03's suggested bounds!
     res = client.post(
         "/api/ctq/version-preview",
         json={
@@ -707,13 +707,13 @@ KRI｜KRI-05｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标
             "targetDraftId": d2["draftId"],
             "draftDecisions": [
                 {
-                    "candidateId": "KRI-04",
+                    "candidateId": "KRI-02",
                     "accept": True,
                     "warningThreshold": 1.5,
                     "actionThreshold": 2.5,
                 },
                 {
-                    "candidateId": "KRI-05",
+                    "candidateId": "KRI-03",
                     "accept": False,
                     "warningThreshold": 1.5,
                     "actionThreshold": 2.5,
@@ -1925,9 +1925,21 @@ def _sd_bounds(candidate_id: str, **extra: object) -> dict:
             "SD",
         ),
         (
-            "sd002_kri02_exact_sd001_signature",
+            "sd002_kri02_other_category",
             "SYN-FICTION-SD-002",
-            _sd_bounds("KRI-02", rbmCategoryId="SAFETY REPORTING", metric="safety_reporting_zscore", title="安全性报告偏离 Z 分数"),
+            _sd_bounds("KRI-02", rbmCategoryId="OTHER"),
+            "SD",
+        ),
+        (
+            "sd002_kri02_forged_metric",
+            "SYN-FICTION-SD-002",
+            _sd_bounds("KRI-02", rbmCategoryId="SAFETY REPORTING", metric="custom_sd_metric", title="安全性报告偏离 Z 分数"),
+            "SD",
+        ),
+        (
+            "sd002_kri02_forged_title",
+            "SYN-FICTION-SD-002",
+            _sd_bounds("KRI-02", rbmCategoryId="SAFETY REPORTING", metric="safety_reporting_zscore", title="虚构 SD 指标"),
             "SD",
         ),
         (
@@ -2028,6 +2040,18 @@ def test_round2_trusted_sd_allowlist_still_previews():
         ),
         (
             "SYN-FICTION-SD-002",
+            _sd_bounds("KRI-02", rbmCategoryId="SAFETY REPORTING", metric="safety_reporting_zscore", title="安全性报告偏离 Z 分数"),
+        ),
+        (
+            "SYN-FICTION-SD-002",
+            _sd_bounds("KRI-02", rbmCategoryId="SAFETY REPORTING", title="安全性报告偏离 Z 分数"),
+        ),
+        (
+            "SYN-FICTION-SD-002",
+            _sd_bounds("KRI-02", rbmCategoryId="SAFETY REPORTING"),
+        ),
+        (
+            "SYN-FICTION-SD-002",
             _sd_bounds("KRI-03", rbmCategoryId="VISIT SCHEDULE", title="访视超窗偏离 Z 分数"),
         ),
         (
@@ -2101,3 +2125,69 @@ KRI｜KRI-03｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标
     assert live_rule["unit"] == "SD"
     assert live_rule["rbmCategoryId"] == "VISIT SCHEDULE"
     assert live_rule["title"] == "访视超窗偏离 Z 分数"
+
+
+def test_round3_sd002_two_sd_rules_draft_and_rollback_preview():
+    protocol = """研究编号：SYN-FICTION-SD-002
+研究名称：虚构双指标茶饮记录演练（非真实临床试验）
+版本：0.0-synth-sd2
+
+关键数据｜CD-01｜安全性报告｜虚构不适记录时限｜须在获知后 24 小时内录入虚构系统
+关键数据｜CD-02｜访视计划｜虚构访视窗记录｜须在计划窗内完成虚构记录
+CtQ｜CP-01｜SAFETY｜虚构安全性上报及时性｜CD-01｜逾期录入记为流程偏离
+CtQ｜CP-02｜VISIT｜虚构访视依从性｜CD-02｜超窗记为访视偏离
+KRI｜KRI-02｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
+KRI｜KRI-03｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标准化得分｜建议预警 2｜建议行动 3｜SD｜VISIT SCHEDULE
+"""
+    both_v1 = [
+        {"candidateId": "KRI-02", "accept": True, "warningThreshold": 2.0, "actionThreshold": 3.0, "monitoringMethod": "CENTRAL_REVIEW"},
+        {"candidateId": "KRI-03", "accept": True, "warningThreshold": 2.0, "actionThreshold": 3.0, "monitoringMethod": "CENTRAL_REVIEW"},
+    ]
+    both_v2 = [
+        {"candidateId": "KRI-02", "accept": True, "warningThreshold": 1.5, "actionThreshold": 2.5},
+        {"candidateId": "KRI-03", "accept": True, "warningThreshold": 1.5, "actionThreshold": 2.5},
+    ]
+    draft1 = client.post("/api/ctq/extract", json={"protocolText": protocol}).json()
+    approved1 = client.post(f"/api/ctq/drafts/{draft1['draftId']}/approve", json={"operator": "质量负责人-合成甲", "decisions": both_v1})
+    assert approved1.status_code == 200
+
+    draft2 = client.post("/api/ctq/extract", json={"protocolText": protocol}).json()
+    preview = client.post(
+        "/api/ctq/version-preview",
+        json={"baseVersionId": "MP-0001", "targetDraftId": draft2["draftId"], "draftDecisions": both_v2},
+    )
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["ok"] is True
+    assert body["studyId"] == "SYN-FICTION-SD-002"
+    by_id = {rule["candidateId"]: rule for rule in body["ruleComparisons"]}
+    assert set(by_id) == {"KRI-02", "KRI-03"}
+    assert by_id["KRI-02"]["unit"] == "SD"
+    assert by_id["KRI-02"]["rbmCategoryId"] == "SAFETY REPORTING"
+    assert by_id["KRI-02"]["title"] == "安全性报告偏离 Z 分数"
+    assert by_id["KRI-02"]["baseBounds"]["formattedWarning"] == "2 SD"
+    assert by_id["KRI-02"]["targetBounds"]["formattedWarning"] == "1.5 SD"
+    assert by_id["KRI-03"]["unit"] == "SD"
+    assert by_id["KRI-03"]["rbmCategoryId"] == "VISIT SCHEDULE"
+    assert by_id["KRI-03"]["title"] == "访视超窗偏离 Z 分数"
+    assert by_id["KRI-03"]["targetBounds"]["formattedAction"] == "2.5 SD"
+
+    approve_v2 = [
+        {**item, "monitoringMethod": "CENTRAL_REVIEW"} for item in both_v2
+    ]
+    approved2 = client.post(
+        f"/api/ctq/drafts/{draft2['draftId']}/approve",
+        json={"operator": "质量负责人-合成甲", "decisions": approve_v2},
+    )
+    assert approved2.status_code == 200
+    rollback = client.post(
+        "/api/ctq/version-preview",
+        json={"baseVersionId": "MP-0002", "targetVersionId": "MP-0001"},
+    )
+    assert rollback.status_code == 200
+    rolled = {rule["candidateId"]: rule for rule in rollback.json()["ruleComparisons"]}
+    assert set(rolled) == {"KRI-02", "KRI-03"}
+    assert rolled["KRI-02"]["unit"] == "SD"
+    assert rolled["KRI-03"]["unit"] == "SD"
+    assert rolled["KRI-02"]["baseBounds"]["formattedWarning"] == "1.5 SD"
+    assert rolled["KRI-02"]["targetBounds"]["formattedWarning"] == "2 SD"
