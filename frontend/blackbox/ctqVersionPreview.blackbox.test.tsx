@@ -15,6 +15,7 @@ import {
   BLOCKING_PREVIEW_LABEL,
   SYNTHETIC_PREVIEW_BANNER,
   SYNTHETIC_SD_PROTOCOL,
+  computeCtqVersionPreview,
   verifyPreviewPayload,
   type CtqVersionPreviewResult,
 } from '../src/ctq/versionPreview'
@@ -140,7 +141,7 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     storeFile = started.storeFile
   }
 
-  it('Positive 1: previews SYN-FICTION-MIST-001 v-mist-1 (4%/9%) -> v-mist-2 (1%/2%) across 1.5%, 4.0%, 9.0% with % unit preserved', async () => {
+  it('Positive 1: previews SYN-FICTION-MIST-001 v-mist-1 -> v-mist-2 across all 3 authorized % rules (overdue_consent_rate, query_overdue_pct, visit_out_of_window_pct) + SD rule on one screen', async () => {
     await boot()
     render(<Harness><CtqPrelude /></Harness>)
     await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
@@ -153,15 +154,37 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
       ).toBeInTheDocument(),
     )
 
-    const site1 = document.querySelector('[data-preview-site="SYN-SITE-01"]') as HTMLElement
-    const site2 = document.querySelector('[data-preview-site="SYN-SITE-02"]') as HTMLElement
-    const site3 = document.querySelector('[data-preview-site="SYN-SITE-03"]') as HTMLElement
-    expect(within(site1).getByText('1.5%')).toBeInTheDocument()
-    expect(within(site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
-    expect(within(site2).getByText('4.0%')).toBeInTheDocument()
-    expect(within(site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
-    expect(within(site3).getByText('9.0%')).toBeInTheDocument()
-    expect(within(site3).getByText('行动 -> 行动（不变）')).toBeInTheDocument()
+    expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent(
+      '共 4 条对比规则 · 12 项合成中心评估 · 分级迁移 8 项（收紧升级 6 · 放宽降级 2 · 不变 4）',
+    )
+
+    const kri01Site1 = document.querySelector('[data-preview-rule-site="KRI-01:SYN-SITE-01"]') as HTMLElement
+    const kri01Site2 = document.querySelector('[data-preview-rule-site="KRI-01:SYN-SITE-02"]') as HTMLElement
+    const kri01Site3 = document.querySelector('[data-preview-rule-site="KRI-01:SYN-SITE-03"]') as HTMLElement
+    expect(within(kri01Site1).getByText('1.5%')).toBeInTheDocument()
+    expect(within(kri01Site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
+    expect(within(kri01Site2).getByText('4.0%')).toBeInTheDocument()
+    expect(within(kri01Site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
+    expect(within(kri01Site3).getByText('9.0%')).toBeInTheDocument()
+    expect(within(kri01Site3).getByText('行动 -> 行动（不变）')).toBeInTheDocument()
+
+    const kri02Site1 = document.querySelector('[data-preview-rule-site="KRI-02:SYN-SITE-01"]') as HTMLElement
+    const kri02Site2 = document.querySelector('[data-preview-rule-site="KRI-02:SYN-SITE-02"]') as HTMLElement
+    expect(within(kri02Site1).getByText('8.0%')).toBeInTheDocument()
+    expect(within(kri02Site1).getByText('正常 -> 预警（收紧升级）')).toBeInTheDocument()
+    expect(within(kri02Site2).getByText('15.0%')).toBeInTheDocument()
+    expect(within(kri02Site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
+
+    const kri03Site1 = document.querySelector('[data-preview-rule-site="KRI-03:SYN-SITE-01"]') as HTMLElement
+    const kri03Site2 = document.querySelector('[data-preview-rule-site="KRI-03:SYN-SITE-02"]') as HTMLElement
+    expect(within(kri03Site1).getByText('5.0%')).toBeInTheDocument()
+    expect(within(kri03Site1).getByText('预警 -> 正常（放宽降级）')).toBeInTheDocument()
+    expect(within(kri03Site2).getByText('12.0%')).toBeInTheDocument()
+    expect(within(kri03Site2).getByText('行动 -> 预警（放宽降级）')).toBeInTheDocument()
+
+    const kri04Site2 = document.querySelector('[data-preview-rule-site="KRI-04:SYN-SITE-02"]') as HTMLElement
+    expect(within(kri04Site2).getByText('-2.5 SD')).toBeInTheDocument()
+    expect(within(kri04Site2).getByText('预警 -> 行动（收紧升级）')).toBeInTheDocument()
   }, 25000)
 
   it('Positive 2: previews live /ctq-plan SD draft before approval and historical SD version before rollback without adding 2nd-3rd % rules', async () => {
@@ -565,21 +588,28 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     expect(document.querySelector('[data-preview-status="ready"]')).not.toBeNull()
     expect(document.querySelector('[data-preview-status="blocked"]')).toBeNull()
 
-    // Update inputs to tiny scientific notation 1e-7 and large integer 1000000, then 1e-5
+    // Update inputs to tiny scientific notation 1e-7 and upper valid bound 100%, then 1e-5, and verify >100% fails closed
     fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-7' } })
-    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '1000000' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '100' } })
     await waitFor(() =>
       expect(
-        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1e-7% \/ 行动 1000000%/),
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 1e-7% \/ 行动 100%/),
       ).toBeInTheDocument(),
     )
 
     fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1e-5' } })
     await waitFor(() =>
       expect(
-        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.00001% \/ 行动 1000000%/),
+        screen.getByText(/基线界限：预警 4% \/ 行动 9% → 目标界限：预警 0\.00001% \/ 行动 100%/),
       ).toBeInTheDocument(),
     )
+
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '1000000' } })
+    await waitFor(() => {
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl).toHaveAttribute('data-preview-status', 'blocked')
+      expect(alertEl).toHaveAttribute('data-preview-code', 'INVALID_BOUNDS')
+    })
 
     // Verify high-precision positive/negative SD observations and bounds from real FastAPI pass verifyPreviewPayload,
     // while tampering any single digit or unit is strictly rejected
@@ -718,4 +748,313 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     expect(activeAfter.json).toEqual(activeBefore.json)
     expect(diskAfter).toBe(diskBefore)
   }, 25000)
+
+  it('Option A black-box: live /ctq-plan multi-rule (% + SD) draft & rollback preview, scenario query 422 gate, 4th % rule 422 gate, and byte-for-byte zero mutation', async () => {
+    await boot()
+
+    // Scenario query parameter gate on GET /api/ctq/version-preview/scenarios
+    for (const badQuery of [
+      '?unknown=1',
+      '?studyId=SYN-FICTION-MIST-001&studyId=SYN-FICTION-SD-001',
+      '?studyId=REAL-001',
+      '?studyId=%20SYN-FICTION-MIST-001',
+    ]) {
+      const qRes = await sendRaw(port, 'GET', `/api/ctq/version-preview/scenarios${badQuery}`)
+      expect(qRes.status).toBe(422)
+      expect(qRes.json.blockingLabel).toBe(BLOCKING_PREVIEW_LABEL)
+    }
+
+    render(<Harness><CtqPrelude /></Harness>)
+    await waitFor(() => expect(screen.getByText('尚无已批准监测计划')).toBeInTheDocument())
+
+    // Step 1: Fill full multi-rule SYN-FICTION-MIST-001 sample (KRI-01..03 % + KRI-04 SD) and approve MP-0001
+    fireEvent.click(screen.getByRole('button', { name: '填入合成样例' }))
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-01')).toBeInTheDocument())
+    for (const cid of ['KRI-01', 'KRI-02', 'KRI-03', 'KRI-04']) {
+      fireEvent.click(screen.getByLabelText(`接受 ${cid}`))
+    }
+    fireEvent.change(screen.getByLabelText('操作者'), { target: { value: '质量负责人-合成甲' } })
+    fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
+    await waitFor(() => expect(screen.getByText('已写入版本 MP-0001')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+
+    // Extract DR-0002, check all 4 rules with updated bounds, then capture byte-for-byte baseline BEFORE previewing
+    fireEvent.click(screen.getByRole('button', { name: '提取候选' }))
+    await waitFor(() => expect(screen.getByLabelText('接受 KRI-02')).toBeInTheDocument())
+    for (const cid of ['KRI-01', 'KRI-02', 'KRI-03', 'KRI-04']) {
+      fireEvent.click(screen.getByLabelText(`接受 ${cid}`))
+    }
+    fireEvent.change(screen.getByLabelText('KRI-01 预警阈值'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('KRI-01 行动阈值'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('KRI-02 预警阈值'), { target: { value: '8' } })
+    fireEvent.change(screen.getByLabelText('KRI-02 行动阈值'), { target: { value: '15' } })
+    fireEvent.change(screen.getByLabelText('KRI-03 预警阈值'), { target: { value: '6' } })
+    fireEvent.change(screen.getByLabelText('KRI-03 行动阈值'), { target: { value: '15' } })
+    fireEvent.change(screen.getByLabelText('KRI-04 预警阈值'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText('KRI-04 行动阈值'), { target: { value: '2.5' } })
+
+    const activeBefore = await sendRaw(port, 'GET', '/api/ctq/active')
+    const versionsBefore = await sendRaw(port, 'GET', '/api/ctq/versions')
+    const rbqmThresholdsBefore = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
+    const rbqmRisksBefore = await sendRaw(port, 'GET', '/api/rbqm/risks')
+    const diskBefore = readFileSync(storeFile, 'utf8')
+    const ctxSnapBefore = screen.getByTestId('threshold-context-snapshot').getAttribute('data-categories')
+
+    // Preview live draft with all 3 % rules + 1 SD rule
+    fireEvent.click(screen.getByTestId('open-version-preview'))
+    await waitFor(() => expect(screen.getByText(SYNTHETIC_PREVIEW_BANNER)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '批准前预演（当前生效 vs 待审草稿）' }))
+
+    await waitFor(() =>
+      expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent(
+        '共 4 条对比规则 · 12 项合成中心评估 · 分级迁移 8 项',
+      ),
+    )
+    expect(document.querySelector('[data-preview-rule="KRI-01"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-02"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-03"]')).toHaveAttribute('data-rule-unit', '%')
+    expect(document.querySelector('[data-preview-rule="KRI-04"]')).toHaveAttribute('data-rule-unit', 'SD')
+
+    // Direct 422 fail-closed check for unauthorized 4th % rule & out-of-range % value
+    const fourthPct = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      mode: 'inline',
+      baseVersion: {
+        versionId: 'v-1',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ candidateId: 'KRI-04', metric: 'fourth_custom_pct', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 5, actionThreshold: 10, unit: '%' }],
+      },
+      targetVersion: {
+        versionId: 'v-2',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ candidateId: 'KRI-04', metric: 'fourth_custom_pct', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 6, unit: '%' }],
+      },
+      observations: [{ siteId: 'SYN-SITE-01', studyId: 'SYN-FICTION-MIST-001', candidateId: 'KRI-04', value: 4, unit: '%' }],
+    })
+    expect(fourthPct.status).toBe(422)
+    expect(fourthPct.json.code).toBe('UNSUPPORTED_PERCENT_RULE')
+
+    // Assert byte-for-byte zero mutation across valid multi-rule preview + 422 fail-closed preview
+    expect((await sendRaw(port, 'GET', '/api/ctq/active')).json).toEqual(activeBefore.json)
+    expect((await sendRaw(port, 'GET', '/api/ctq/versions')).json).toEqual(versionsBefore.json)
+    expect((await sendRaw(port, 'GET', '/api/rbqm/thresholds')).json).toEqual(rbqmThresholdsBefore.json)
+    expect((await sendRaw(port, 'GET', '/api/rbqm/risks')).json).toEqual(rbqmRisksBefore.json)
+    expect(readFileSync(storeFile, 'utf8')).toBe(diskBefore)
+    expect(screen.getByTestId('threshold-context-snapshot').getAttribute('data-categories')).toBe(ctxSnapBefore)
+
+    // Now actually approve MP-0002 and verify live multi-rule rollback preview MP-0002 -> MP-0001
+    fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
+    await waitFor(() => expect(screen.getByText('已写入版本 MP-0002')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '回滚前预演（当前生效 vs 历史版本）' }))
+    await waitFor(() =>
+      expect(document.querySelector('[data-overall-summary="true"]')).toHaveTextContent(
+        '收紧升级 2 · 放宽降级 6 · 不变 4',
+      ),
+    )
+    expect(((await sendRaw(port, 'GET', '/api/ctq/active')).json.active as { versionId: string }).versionId).toBe(
+      'MP-0002',
+    )
+  }, 35000)
+
+  it('Round 1 black-box: omitted metric/title cannot disguise KRI-02/KRI-03 as SD, and SYN-FICTION-SD-001 KRI-02 still previews', async () => {
+    await boot()
+
+    function inline(studyId: string, rule: Record<string, unknown>, obsUnit: string) {
+      const siteId = studyId === 'SYN-FICTION-SD-001' ? 'SYN-SITE-SD-01' : 'SYN-SITE-01'
+      return {
+        mode: 'inline',
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{ siteId, studyId, candidateId: rule.candidateId, value: 2, unit: obsUnit }],
+      }
+    }
+
+    const disguised: Array<[string, string, Record<string, unknown>, string]> = [
+      ['kri01_sd', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-01', rbmCategoryId: 'INFORMED CONSENT', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri02_other_sd', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-02', rbmCategoryId: 'OTHER', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri03_visit_sd', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri02_fake_sd_in_mist', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-02', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', rbmCategoryId: 'SAFETY REPORTING', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['kri02_cross_visit', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-02', metric: 'visit_out_of_window_pct', rbmCategoryId: 'OTHER', warningThreshold: 5, actionThreshold: 12, unit: '%' }, '%'],
+      ['kri03_cross_consent', 'SYN-FICTION-MIST-001', { candidateId: 'KRI-03', metric: 'overdue_consent_rate', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 4, actionThreshold: 9, unit: '%' }, '%'],
+    ]
+    for (const [label, studyId, rule, obsUnit] of disguised) {
+      const res = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline(studyId, rule, obsUnit))
+      expect(res.status, label).toBe(422)
+      expect(res.json.ok, label).toBe(false)
+      expect(res.json.comparable, label).toBe(false)
+      expect(res.json.blockingLabel, label).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(res.json.message), label).toContain('无法对比（单位或研究不匹配）')
+      expect(res.json.ruleComparisons, label).toBeUndefined()
+      const local = computeCtqVersionPreview({
+        studyId,
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{
+          siteId: studyId === 'SYN-FICTION-SD-001' ? 'SYN-SITE-SD-01' : 'SYN-SITE-01',
+          studyId,
+          candidateId: String(rule.candidateId),
+          value: 2,
+          unit: obsUnit,
+        }],
+      })
+      expect(local.ok, label).toBe(false)
+    }
+
+    const sdRule = {
+      candidateId: 'KRI-02',
+      metric: 'safety_reporting_zscore',
+      title: '安全性报告偏离 Z 分数',
+      rbmCategoryId: 'SAFETY REPORTING',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      unit: 'SD',
+    }
+    const ok = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline('SYN-FICTION-SD-001', sdRule, 'SD'))
+    expect(ok.status).toBe(200)
+    expect(ok.json.ok).toBe(true)
+    const comparisons = ok.json.ruleComparisons as Array<{ unit: string; candidateId: string }>
+    expect(comparisons[0].candidateId).toBe('KRI-02')
+    expect(comparisons[0].unit).toBe('SD')
+    expect(verifyPreviewPayload(ok.json).ok).toBe(true)
+
+    const disguisedPayload = structuredClone(ok.json) as CtqVersionPreviewResult
+    disguisedPayload.studyId = 'SYN-FICTION-MIST-001'
+    disguisedPayload.baseVersion.studyId = 'SYN-FICTION-MIST-001'
+    disguisedPayload.targetVersion.studyId = 'SYN-FICTION-MIST-001'
+    disguisedPayload.ruleComparisons[0].rbmCategoryId = 'OTHER'
+    disguisedPayload.ruleComparisons[0].metric = 'sd_other'
+    disguisedPayload.ruleComparisons[0].title = 'KRI-02'
+    expect(verifyPreviewPayload(disguisedPayload).ok).toBe(false)
+  }, 20000)
+
+  it('Round 2 black-box: forged SD title or metric on KRI-02/KRI-03 is HTTP 422 outside the trusted allowlist', async () => {
+    await boot()
+
+    function inline(studyId: string, rule: Record<string, unknown>, obsUnit: string) {
+      const siteId = studyId.includes('SD-00') ? 'SYN-SITE-SD-01' : 'SYN-SITE-01'
+      return {
+        mode: 'inline',
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{ siteId, studyId, candidateId: rule.candidateId, value: 2, unit: obsUnit }],
+      }
+    }
+
+    const forged: Array<[string, string, Record<string, unknown>, string]> = [
+      ['other_kri02', 'SYN-OTHER-001', { candidateId: 'KRI-02', rbmCategoryId: 'OTHER', metric: 'custom_sd_metric', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['other_kri03', 'SYN-OTHER-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['other_kri02_copied', 'SYN-OTHER-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd001_forged_metric', 'SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd001_forged_title', 'SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd001_kri03', 'SYN-FICTION-SD-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02_forged_metric', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02_forged_title', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_forged_metric', 'SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_forged_title', 'SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02_visit', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+    ]
+    for (const [label, studyId, rule, obsUnit] of forged) {
+      const res = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline(studyId, rule, obsUnit))
+      expect(res.status, label).toBe(422)
+      expect(res.json.ok, label).toBe(false)
+      expect(res.json.blockingLabel, label).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(res.json.message), label).toContain('无法对比（单位或研究不匹配）')
+      const local = computeCtqVersionPreview({
+        studyId,
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{
+          siteId: studyId.includes('SD-00') ? 'SYN-SITE-SD-01' : 'SYN-SITE-01',
+          studyId,
+          candidateId: String(rule.candidateId),
+          value: 2,
+          unit: obsUnit,
+        }],
+      })
+      expect(local.ok, label).toBe(false)
+    }
+
+    const trusted = {
+      candidateId: 'KRI-03',
+      title: '访视超窗偏离 Z 分数',
+      rbmCategoryId: 'VISIT SCHEDULE',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      unit: 'SD',
+    }
+    const ok = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline('SYN-FICTION-SD-002', trusted, 'SD'))
+    expect(ok.status).toBe(200)
+    expect(ok.json.ok).toBe(true)
+    expect((ok.json.ruleComparisons as Array<{ unit: string; candidateId: string }>)[0]).toMatchObject({
+      candidateId: 'KRI-03',
+      unit: 'SD',
+    })
+    expect(verifyPreviewPayload(ok.json).ok).toBe(true)
+    const forgedPayload = structuredClone(ok.json) as CtqVersionPreviewResult
+    forgedPayload.ruleComparisons[0].title = '虚构 SD 指标'
+    forgedPayload.ruleComparisons[0].metric = 'custom_sd_metric'
+    expect(verifyPreviewPayload(forgedPayload).ok).toBe(false)
+  }, 20000)
+
+  it('Round 3 black-box: SYN-FICTION-SD-002 approves both SD rules and previews the pending draft and the rollback', async () => {
+    await boot()
+    const protocol = `研究编号：SYN-FICTION-SD-002
+研究名称：虚构双指标茶饮记录演练（非真实临床试验）
+版本：0.0-synth-sd2
+
+关键数据｜CD-01｜安全性报告｜虚构不适记录时限｜须在获知后 24 小时内录入虚构系统
+关键数据｜CD-02｜访视计划｜虚构访视窗记录｜须在计划窗内完成虚构记录
+CtQ｜CP-01｜SAFETY｜虚构安全性上报及时性｜CD-01｜逾期录入记为流程偏离
+CtQ｜CP-02｜VISIT｜虚构访视依从性｜CD-02｜超窗记为访视偏离
+KRI｜KRI-02｜CP-01｜安全性报告偏离 Z 分数｜中心月度虚构偏离标准化得分｜建议预警 2｜建议行动 3｜SD｜SAFETY REPORTING
+KRI｜KRI-03｜CP-02｜访视超窗偏离 Z 分数｜中心月度虚构超窗标准化得分｜建议预警 2｜建议行动 3｜SD｜VISIT SCHEDULE
+`
+    const v1 = [
+      { candidateId: 'KRI-02', accept: true, warningThreshold: 2, actionThreshold: 3, monitoringMethod: 'CENTRAL_REVIEW' },
+      { candidateId: 'KRI-03', accept: true, warningThreshold: 2, actionThreshold: 3, monitoringMethod: 'CENTRAL_REVIEW' },
+    ]
+    const v2 = [
+      { candidateId: 'KRI-02', accept: true, warningThreshold: 1.5, actionThreshold: 2.5, monitoringMethod: 'CENTRAL_REVIEW' },
+      { candidateId: 'KRI-03', accept: true, warningThreshold: 1.5, actionThreshold: 2.5, monitoringMethod: 'CENTRAL_REVIEW' },
+    ]
+    const draft1 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: protocol })
+    const approved1 = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(draft1.json.draftId)}/approve`, {
+      operator: '质量负责人-合成甲',
+      decisions: v1,
+    })
+    expect(approved1.status).toBe(200)
+    const draft2 = await sendRaw(port, 'POST', '/api/ctq/extract', { protocolText: protocol })
+    const preview = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      baseVersionId: 'MP-0001',
+      targetDraftId: draft2.json.draftId,
+      draftDecisions: v2,
+    })
+    expect(preview.status).toBe(200)
+    expect(preview.json.ok).toBe(true)
+    expect(preview.json.studyId).toBe('SYN-FICTION-SD-002')
+    const compared = preview.json.ruleComparisons as Array<{ candidateId: string; unit: string; rbmCategoryId: string }>
+    expect(compared.map((rule) => [rule.candidateId, rule.unit, rule.rbmCategoryId])).toEqual([
+      ['KRI-02', 'SD', 'SAFETY REPORTING'],
+      ['KRI-03', 'SD', 'VISIT SCHEDULE'],
+    ])
+    expect(verifyPreviewPayload(preview.json).ok).toBe(true)
+
+    const approved2 = await sendRaw(port, 'POST', `/api/ctq/drafts/${String(draft2.json.draftId)}/approve`, {
+      operator: '质量负责人-合成甲',
+      decisions: v2,
+    })
+    expect(approved2.status).toBe(200)
+    const rollback = await sendRaw(port, 'POST', '/api/ctq/version-preview', {
+      baseVersionId: 'MP-0002',
+      targetVersionId: 'MP-0001',
+    })
+    expect(rollback.status).toBe(200)
+    expect(rollback.json.ok).toBe(true)
+    const rolled = rollback.json.ruleComparisons as Array<{ candidateId: string; unit: string }>
+    expect(rolled.map((rule) => [rule.candidateId, rule.unit])).toEqual([
+      ['KRI-02', 'SD'],
+      ['KRI-03', 'SD'],
+    ])
+    expect(verifyPreviewPayload(rollback.json).ok).toBe(true)
+  }, 20000)
 })

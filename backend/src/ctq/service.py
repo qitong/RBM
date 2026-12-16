@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -337,10 +338,22 @@ def _accepted_rule(candidate: dict, decision: dict, categories: set[str]) -> dic
     warning = decision.get("warningThreshold")
     action = decision.get("actionThreshold")
     if candidate["kind"] in ("kri", "qtl"):
-        if not isinstance(warning, (int, float)) or not isinstance(action, (int, float)):
+        if (
+            isinstance(warning, bool)
+            or isinstance(action, bool)
+            or not isinstance(warning, (int, float))
+            or not isinstance(action, (int, float))
+        ):
             raise PlanError(422, "INVALID_THRESHOLD", "KRI 与 QTL 的预警阈值和行动阈值都要由审阅人给出")
-        if isinstance(warning, bool) or isinstance(action, bool) or warning < 0 or action < 0 or warning >= action:
+        try:
+            warn_f = float(warning)
+            act_f = float(action)
+        except (OverflowError, ValueError, TypeError) as error:
+            raise PlanError(422, "INVALID_THRESHOLD", "阈值数值超出可表示范围") from error
+        if not math.isfinite(warn_f) or not math.isfinite(act_f) or warn_f < 0 or act_f < 0 or warn_f >= act_f:
             raise PlanError(422, "INVALID_THRESHOLD", "预警阈值须大于等于 0 且小于行动阈值")
+        if candidate.get("unit") in ("%", "百分比") and (warn_f > 100.0 or act_f > 100.0):
+            raise PlanError(422, "INVALID_THRESHOLD", "百分比阈值须位于 0 至 100 区间内")
         if candidate["kind"] == "kri" and candidate["rbmCategoryId"]:
             if candidate["rbmCategoryId"] in categories:
                 raise PlanError(422, "DUPLICATE_CATEGORY", "同一现有阈值类别不能批准两条 KRI")

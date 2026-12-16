@@ -1,18 +1,31 @@
 import { ApiError, apiSendStrict } from '../api/client'
 import { checkOutlier, type OutlierLevel } from '../utils/thresholdUtils'
 import {
+  AUTHORIZED_CTQ_PERCENT_RULES,
   OVERDUE_CONSENT_CANDIDATE,
-  PERCENT_UNIT,
-  judgeOverdueConsentRate,
+  OVERDUE_CONSENT_METRIC,
+  QUERY_OVERDUE_CANDIDATE,
+  QUERY_OVERDUE_METRIC,
+  VISIT_OUT_OF_WINDOW_CANDIDATE,
+  VISIT_OUT_OF_WINDOW_METRIC,
+  judgeCtqPercentageRule,
+  type AuthorizedCtqPercentRuleSpec,
 } from './judgeOverdueConsent'
-import { SYNTHETIC_OVERDUE_CONSENT } from './syntheticOverdueConsent'
+
+export {
+  OVERDUE_CONSENT_CANDIDATE,
+  OVERDUE_CONSENT_METRIC,
+  QUERY_OVERDUE_CANDIDATE,
+  QUERY_OVERDUE_METRIC,
+  VISIT_OUT_OF_WINDOW_CANDIDATE,
+  VISIT_OUT_OF_WINDOW_METRIC,
+}
 
 export const BLOCKING_PREVIEW_LABEL = '无法对比（单位或研究不匹配）'
 export const SYNTHETIC_PREVIEW_BANNER =
   '完全合成数据（SYN-*）只读版本影响预演 · 预演不自动生效（不自动批准或回滚）'
-export const OVERDUE_CONSENT_METRIC = 'overdue_consent_rate'
 
-/** Fully fictional SD sample protocol for /ctq-plan SD preview verification. No new % rules. */
+/** Fully fictional SD sample protocol for /ctq-plan SD preview verification. */
 export const SYNTHETIC_SD_PROTOCOL = `研究编号：SYN-FICTION-SD-001
 研究名称：虚构木槿茶饮用记录完整性演练（非真实临床试验）
 版本：0.0-synth-sd
@@ -35,7 +48,80 @@ const RBM_CATEGORIES = new Set([
 
 const SYN_ID_RE = /^SYN-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
 const PERCENT_UNIT_TOKENS = new Set(['%', '百分比'])
-const PERCENT_TITLES = new Set(['逾期签署比例', '逾期同意率'])
+
+const PERCENT_SPEC_BY_ID = AUTHORIZED_CTQ_PERCENT_RULES as Record<
+  string,
+  AuthorizedCtqPercentRuleSpec | undefined
+>
+const PERCENT_SPEC_BY_METRIC = new Map<string, AuthorizedCtqPercentRuleSpec>(
+  Object.values(AUTHORIZED_CTQ_PERCENT_RULES).map((spec) => [spec.metric, spec]),
+)
+const PERCENT_SPEC_BY_TITLE = new Map<string, AuthorizedCtqPercentRuleSpec>(
+  Object.values(AUTHORIZED_CTQ_PERCENT_RULES).flatMap((spec) =>
+    spec.titles.map((title) => [title, spec] as const),
+  ),
+)
+const SD_KRI02_STUDY = 'SYN-FICTION-SD-001'
+const SD_KRI02_CATEGORY = 'SAFETY REPORTING'
+const SD_KRI02_METRIC = 'safety_reporting_zscore'
+const SD_KRI02_TITLE = '安全性报告偏离 Z 分数'
+const SD_KRI03_STUDY = 'SYN-FICTION-SD-002'
+const SD_KRI03_CATEGORY = 'VISIT SCHEDULE'
+const SD_KRI03_TITLE = '访视超窗偏离 Z 分数'
+
+function synthesizedSdMetric(category: string): string {
+  return `sd_${category.toLowerCase().replace(/\s+/g, '_')}`
+}
+
+/** KRI-01 has no SD exception. KRI-02 is trusted on both built-in SD studies. */
+function isTrustedSdException(
+  candidateId: string,
+  studyId: string,
+  category: string | null | undefined,
+  metric: string | null | undefined,
+  title: string | null,
+  allowSynthesizedMetric: boolean,
+): boolean {
+  if (!category) return false
+  let sourceMetric: string | null
+  let allowedTitles: Set<string>
+  let expectedCategory: string
+  if (candidateId === QUERY_OVERDUE_CANDIDATE && (studyId === SD_KRI02_STUDY || studyId === SD_KRI03_STUDY)) {
+    sourceMetric = SD_KRI02_METRIC
+    allowedTitles = new Set([SD_KRI02_TITLE, candidateId])
+    expectedCategory = SD_KRI02_CATEGORY
+  } else if (candidateId === VISIT_OUT_OF_WINDOW_CANDIDATE && studyId === SD_KRI03_STUDY) {
+    sourceMetric = null
+    allowedTitles = new Set([SD_KRI03_TITLE, candidateId])
+    expectedCategory = SD_KRI03_CATEGORY
+  } else {
+    return false
+  }
+  if (category !== expectedCategory) return false
+  if (title != null && !allowedTitles.has(title)) return false
+  if (metric == null || metric === '') return !allowSynthesizedMetric
+  if (sourceMetric != null && metric === sourceMetric) return true
+  return allowSynthesizedMetric && metric === synthesizedSdMetric(category)
+}
+
+function isFixedPercentCandidateContext(
+  candidateId: string,
+  studyId: string,
+  category: string | null | undefined,
+  metric: string | null | undefined,
+  title: string,
+  unit: string,
+  allowSynthesizedMetric = false,
+): boolean {
+  if (!PERCENT_SPEC_BY_ID[candidateId]) return false
+  if (
+    unit === 'SD'
+    && isTrustedSdException(candidateId, studyId, category, metric, title, allowSynthesizedMetric)
+  ) {
+    return false
+  }
+  return true
+}
 
 export type PreviewGradeLevel = OutlierLevel
 export type PreviewMigrationDirection = 'escalated' | 'deescalated' | 'unchanged'
@@ -76,6 +162,7 @@ export interface PreviewVersionInput {
   status?: string | null
   studyId?: string | null
   studyCode?: string | null
+  previousVersionId?: string | null
   rules?: PreviewRuleInput[]
   legacyThresholdMap?: Array<PreviewRuleInput & { source?: string }>
 }
@@ -225,8 +312,12 @@ export type CtqVersionPreviewOutcome =
       message: string
     }
 
+function isCleanToken(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value === value.trim()
+}
+
 function isSynId(value: unknown): value is string {
-  return typeof value === 'string' && SYN_ID_RE.test(value.trim())
+  return isCleanToken(value) && SYN_ID_RE.test(value)
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -289,11 +380,10 @@ export function resolveReachableRollbackPredecessor<
       kind: 'blocked',
       blockingLabel: BLOCKING_PREVIEW_LABEL,
       code: 'NON_SYNTHETIC_STUDY',
-      message: `${BLOCKING_PREVIEW_LABEL}：当前生效版本研究号不是 SYN-* 合成研究`,
+      message: `${BLOCKING_PREVIEW_LABEL}：当前生效版本研究号不是合法 SYN-* 合成研究`,
     }
   }
-  const prevId = typeof active.previousVersionId === 'string' ? active.previousVersionId.trim() : ''
-  if (!prevId) {
+  if (active.previousVersionId === null || active.previousVersionId === '') {
     return {
       ok: false,
       kind: 'blocked',
@@ -302,6 +392,16 @@ export function resolveReachableRollbackPredecessor<
       message: `${BLOCKING_PREVIEW_LABEL}：当前生效版本 ${active.versionId} 无可用回滚前驱版本（previousVersionId 为空）`,
     }
   }
+  if (!isCleanToken(active.previousVersionId)) {
+    return {
+      ok: false,
+      kind: 'blocked',
+      blockingLabel: BLOCKING_PREVIEW_LABEL,
+      code: 'NO_ROLLBACK_PREDECESSOR',
+      message: `${BLOCKING_PREVIEW_LABEL}：当前生效版本前驱编号格式无效`,
+    }
+  }
+  const prevId = active.previousVersionId
   const predecessor = versions.find(
     (item) => item.versionId === prevId && item.versionId !== active.versionId,
   )
@@ -314,7 +414,7 @@ export function resolveReachableRollbackPredecessor<
       message: `${BLOCKING_PREVIEW_LABEL}：未找到当前生效版本的直接前驱版本 ${prevId}`,
     }
   }
-  if (!isSynId(predecessor.studyCode) || predecessor.studyCode.trim() !== active.studyCode.trim()) {
+  if (!isSynId(predecessor.studyCode) || predecessor.studyCode !== active.studyCode) {
     return {
       ok: false,
       kind: 'blocked',
@@ -341,11 +441,10 @@ export function resolveAcceptedDraftPreviewRules(
   const allById = new Map<string, PreviewDraftCandidateInput>()
   const kriCandidates: PreviewDraftCandidateInput[] = []
   for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== 'object' || typeof candidate.id !== 'string' || !candidate.id.trim()) {
+    if (!candidate || typeof candidate !== 'object' || !isCleanToken(candidate.id)) {
       return blocked('INVALID_RULE', '待审草稿候选条目格式无效')
     }
-    const id = candidate.id.trim()
-    allById.set(id, candidate)
+    allById.set(candidate.id, candidate)
     if (candidate.kind === 'kri') {
       kriCandidates.push(candidate)
     }
@@ -362,10 +461,10 @@ export function resolveAcceptedDraftPreviewRules(
 
   const decisionsById = new Map<string, DraftDecisionPreviewInput>()
   for (const item of draftDecisions) {
-    if (!item || typeof item !== 'object' || typeof item.candidateId !== 'string' || !item.candidateId.trim()) {
+    if (!item || typeof item !== 'object' || !isCleanToken(item.candidateId)) {
       return blocked('INVALID_DECISIONS', '草稿预演决定项格式无效')
     }
-    const cid = item.candidateId.trim()
+    const cid = item.candidateId
     if (!allById.has(cid)) {
       return blocked('UNKNOWN_CANDIDATE', `草稿预演决定引用了不存在的候选 ${cid}`)
     }
@@ -380,20 +479,23 @@ export function resolveAcceptedDraftPreviewRules(
 
   const rules: PreviewRuleInput[] = []
   for (const candidate of kriCandidates) {
-    const cid = candidate.id.trim()
+    const cid = candidate.id
     const decision = decisionsById.get(cid)
     if (!decision || decision.accept !== true) {
       continue
     }
-    const serverUnit = typeof candidate.unit === 'string' ? candidate.unit.trim() : ''
-    if (!serverUnit) {
+    if (typeof candidate.unit !== 'string' || !candidate.unit.trim()) {
       return blocked('MISSING_UNIT', `草稿候选 ${cid} 缺少单位`)
     }
+    if (candidate.unit !== candidate.unit.trim()) {
+      return blocked('UNIT_MISMATCH', `草稿候选 ${cid} 单位包含非法首尾空白`)
+    }
+    const serverUnit = candidate.unit
     if (!PERCENT_UNIT_TOKENS.has(serverUnit) && serverUnit !== 'SD') {
       return blocked('UNIT_MISMATCH', `草稿候选 ${cid} 原始单位 ${serverUnit} 不受支持`)
     }
     if (decision.unit !== undefined && decision.unit !== null) {
-      if (typeof decision.unit !== 'string' || !decision.unit.trim() || decision.unit.trim() !== serverUnit) {
+      if (!isCleanToken(decision.unit) || decision.unit !== serverUnit) {
         return blocked('UNIT_MISMATCH', `草稿候选 ${cid} 请求单位与草稿原始单位不一致`)
       }
     }
@@ -419,9 +521,10 @@ export function resolveAcceptedDraftPreviewRules(
 }
 
 /**
- * Grade a single synthetic observation using the exact same entry points as main:
- * - Percentage rule (KRI-01 / overdue_consent_rate) -> judgeOverdueConsentRate
- * - SD rule -> checkOutlier (bidirectional |value| >= threshold)
+ * Grade a single synthetic observation using dedicated CtQ entry points:
+ * - Fixed 3 percentage rules (KRI-01 overdue_consent_rate, KRI-02 query_overdue_pct,
+ *   KRI-03 visit_out_of_window_pct) -> judgeCtqPercentageRule (upper-bound inclusive >=, [0, 100])
+ * - SD rules -> checkOutlier (bidirectional |value| >= threshold)
  * Never calls ThresholdContext.checkApprovedMetric.
  */
 export function gradePreviewObservation(
@@ -450,14 +553,13 @@ export function gradePreviewObservation(
   }
 
   if (rule.unit === '%') {
-    if (rule.candidateId !== OVERDUE_CONSENT_CANDIDATE || rule.metric !== OVERDUE_CONSENT_METRIC) {
-      return { ok: false, code: 'UNSUPPORTED_PERCENT_RULE' }
-    }
-    const judged = judgeOverdueConsentRate(
+    const judged = judgeCtqPercentageRule(
       value,
       {
         candidateId: rule.candidateId,
-        unit: PERCENT_UNIT,
+        metric: rule.metric,
+        rbmCategoryId: rule.rbmCategoryId,
+        unit: '%',
         warningThreshold: rule.warningThreshold,
         actionThreshold: rule.actionThreshold,
       },
@@ -468,7 +570,11 @@ export function gradePreviewObservation(
   }
 
   if (rule.unit === 'SD') {
-    if (rule.candidateId === OVERDUE_CONSENT_CANDIDATE || rule.metric === OVERDUE_CONSENT_METRIC) {
+    if (
+      (PERCENT_SPEC_BY_ID[rule.candidateId] !== undefined
+        && !isTrustedSdException(rule.candidateId, studyId, rule.rbmCategoryId, rule.metric, null, true))
+      || PERCENT_SPEC_BY_METRIC.has(rule.metric)
+    ) {
       return { ok: false, code: 'UNIT_MISMATCH' }
     }
     if (!RBM_CATEGORIES.has(rule.rbmCategoryId)) {
@@ -514,52 +620,88 @@ function validateRuleList(
     if (item.kind && item.kind !== 'kri') {
       continue
     }
-    const candidateId = typeof item.candidateId === 'string' ? item.candidateId.trim() : ''
-    if (!candidateId) {
+    if (typeof item.candidateId !== 'string' || !item.candidateId.trim()) {
       return blocked('MISSING_CANDIDATE_ID', `${roleLabel}规则缺少候选编号`)
     }
+    if (item.candidateId !== item.candidateId.trim()) {
+      return blocked('MISSING_CANDIDATE_ID', `${roleLabel}规则候选编号不能包含首尾空白字符`)
+    }
+    const candidateId = item.candidateId
     if (byId.has(candidateId)) {
       return blocked('DUPLICATE_RULE', `${roleLabel}重复包含规则 ${candidateId}`)
     }
-    const rawUnit = typeof item.unit === 'string' ? item.unit.trim() : ''
-    if (!rawUnit) {
+    if (typeof item.unit !== 'string' || !item.unit.trim()) {
       return blocked('MISSING_UNIT', `${roleLabel}规则 ${candidateId} 缺少单位`)
     }
-    const rawMetric = typeof item.metric === 'string' && item.metric.trim() ? item.metric.trim() : null
-    const rawTitle = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : candidateId
-    const rawCategory =
-      typeof item.rbmCategoryId === 'string' && item.rbmCategoryId.trim() ? item.rbmCategoryId.trim() : null
+    if (item.unit !== item.unit.trim()) {
+      return blocked('UNIT_MISMATCH', `${roleLabel}规则 ${candidateId} 单位包含首尾空白字符`)
+    }
+    const rawUnit = item.unit
 
-    const isPercentMetric =
-      candidateId === OVERDUE_CONSENT_CANDIDATE
-      || rawMetric === OVERDUE_CONSENT_METRIC
-      || PERCENT_TITLES.has(rawTitle)
+    let rawMetric: string | null = null
+    if (item.metric !== undefined && item.metric !== null) {
+      if (!isCleanToken(item.metric)) {
+        return blocked('METRIC_MISMATCH', `${roleLabel}规则 ${candidateId} 指标标识格式无效`)
+      }
+      rawMetric = item.metric
+    }
+
+    const rawTitle = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : candidateId
+
+    let rawCategory: string | null = null
+    if (item.rbmCategoryId !== undefined && item.rbmCategoryId !== null) {
+      if (!isCleanToken(item.rbmCategoryId)) {
+        return blocked('UNKNOWN_CATEGORY', `${roleLabel}规则 ${candidateId} 阈值类别格式无效`)
+      }
+      rawCategory = item.rbmCategoryId
+    }
+
+    const unitIsPercent =
+      PERCENT_UNIT_TOKENS.has(rawUnit)
+      || rawUnit.toLowerCase() === 'percent'
+      || rawUnit.toLowerCase() === 'pct'
+    const metricSpec = rawMetric ? PERCENT_SPEC_BY_METRIC.get(rawMetric) : undefined
+    const titleSpec = PERCENT_SPEC_BY_TITLE.get(rawTitle)
+    const isPercentAttempt =
+      unitIsPercent
+      || metricSpec !== undefined
+      || titleSpec !== undefined
+      || isFixedPercentCandidateContext(candidateId, studyId, rawCategory, rawMetric, rawTitle, rawUnit)
 
     let canonicalUnit: SupportedPreviewUnit
     let canonicalMetric: string
     let canonicalCategory: string
     let canonicalTitle: string
 
-    if (isPercentMetric || PERCENT_UNIT_TOKENS.has(rawUnit) || rawUnit.toLowerCase() === 'percent') {
-      if (candidateId !== OVERDUE_CONSENT_CANDIDATE) {
-        return blocked('UNSUPPORTED_PERCENT_RULE', `拒绝未获批百分比或混用指标 ${candidateId}`)
+    if (isPercentAttempt) {
+      const spec = PERCENT_SPEC_BY_ID[candidateId]
+      if (!spec) {
+        return blocked(
+          'UNSUPPORTED_PERCENT_RULE',
+          `仅支持固定 3 条获批合成百分比规则（overdue_consent_rate / query_overdue_pct / visit_out_of_window_pct），拒绝未获批百分比指标 ${candidateId}`,
+        )
       }
-      if (rawMetric !== null && rawMetric !== OVERDUE_CONSENT_METRIC) {
-        return blocked('METRIC_MISMATCH', `KRI-01 指标标识须为 ${OVERDUE_CONSENT_METRIC}`)
+      if (rawMetric !== null && rawMetric !== spec.metric) {
+        const errCode = PERCENT_SPEC_BY_METRIC.has(rawMetric) ? 'METRIC_MISMATCH' : 'UNSUPPORTED_PERCENT_RULE'
+        return blocked(errCode, `指标 ${candidateId} 标识须为 ${spec.metric}，拒绝 ${rawMetric}`)
+      }
+      const allowedTitles = new Set<string>([...spec.titles, candidateId, ...spec.allowedCategories])
+      if (!allowedTitles.has(rawTitle)) {
+        return blocked(
+          'UNSUPPORTED_PERCENT_RULE',
+          `百分比指标 ${candidateId}（${spec.metric}）标题与固定授权定义不匹配：${rawTitle}`,
+        )
       }
       if (!PERCENT_UNIT_TOKENS.has(rawUnit)) {
-        return blocked('UNIT_MISMATCH', `百分比指标 KRI-01 不能使用单位 ${rawUnit}`)
+        return blocked('UNIT_MISMATCH', `百分比指标 ${candidateId}（${spec.metric}）不能使用单位 ${rawUnit}`)
       }
-      if (studyId !== SYNTHETIC_OVERDUE_CONSENT.studyCode) {
-        return blocked('STUDY_MISMATCH', `百分比指标 KRI-01 仅适用于 ${SYNTHETIC_OVERDUE_CONSENT.studyCode}`)
-      }
-      if (rawCategory !== null && rawCategory !== 'INFORMED CONSENT') {
-        return blocked('CATEGORY_MISMATCH', 'KRI-01 须对应 INFORMED CONSENT')
+      if (rawCategory !== null && !spec.allowedCategories.includes(rawCategory)) {
+        return blocked('CATEGORY_MISMATCH', `百分比指标 ${candidateId}（${spec.metric}）与类别 ${rawCategory} 不匹配`)
       }
       canonicalUnit = '%'
-      canonicalMetric = OVERDUE_CONSENT_METRIC
-      canonicalCategory = 'INFORMED CONSENT'
-      canonicalTitle = rawTitle === candidateId ? '逾期签署比例' : rawTitle
+      canonicalMetric = spec.metric
+      canonicalCategory = rawCategory ?? spec.defaultCategory
+      canonicalTitle = spec.titles.includes(rawTitle) ? rawTitle : spec.defaultTitle
     } else {
       if (rawUnit !== 'SD') {
         return blocked('UNIT_MISMATCH', `规则 ${candidateId} 单位 ${rawUnit} 不受支持`)
@@ -587,6 +729,12 @@ function validateRuleList(
     ) {
       return blocked('INVALID_BOUNDS', `${roleLabel}规则 ${candidateId} 阈值界限非法`)
     }
+    if (canonicalUnit === '%' && (item.warningThreshold > 100 || item.actionThreshold > 100)) {
+      return blocked(
+        'INVALID_BOUNDS',
+        `${roleLabel}百分比规则 ${candidateId} 阈值界限须满足 0 <= warning < action <= 100`,
+      )
+    }
 
     byId.set(candidateId, {
       candidateId,
@@ -603,6 +751,56 @@ function validateRuleList(
     return blocked('EMPTY_RULES', `${roleLabel}没有可对比的 KRI 规则`)
   }
   return { ok: true, byId }
+}
+
+function validateInlineLineage(
+  baseVersion: PreviewVersionInput,
+  targetVersion: PreviewVersionInput,
+  baseVid: string,
+  targetVid: string,
+): CtqVersionPreviewOutcome | null {
+  const baseHasPrev = Object.prototype.hasOwnProperty.call(baseVersion, 'previousVersionId')
+  const targetHasPrev = Object.prototype.hasOwnProperty.call(targetVersion, 'previousVersionId')
+
+  if (baseHasPrev && baseVersion.previousVersionId !== undefined && baseVersion.previousVersionId !== null) {
+    if (!isCleanToken(baseVersion.previousVersionId)) {
+      return blocked('INVALID_VERSION_LINEAGE', '基线版本 previousVersionId 无效')
+    }
+    if (baseVersion.previousVersionId === baseVid) {
+      return blocked('UNREACHABLE_ROLLBACK_TARGET', '基线版本前驱不能指向自身')
+    }
+  }
+  if (targetHasPrev && targetVersion.previousVersionId !== undefined && targetVersion.previousVersionId !== null) {
+    if (!isCleanToken(targetVersion.previousVersionId)) {
+      return blocked('INVALID_VERSION_LINEAGE', '目标版本 previousVersionId 无效')
+    }
+    if (targetVersion.previousVersionId === targetVid) {
+      return blocked('INVALID_VERSION_LINEAGE', '目标版本前驱不能指向自身')
+    }
+  }
+  if ((baseHasPrev || targetHasPrev) && baseVid === targetVid) {
+    return blocked('UNREACHABLE_ROLLBACK_TARGET', '版本对比目标不能指向同一版本自身')
+  }
+  if (targetHasPrev && targetVersion.previousVersionId === baseVid) {
+    return null
+  }
+  const targetStatus = targetVersion.status ?? 'draft'
+  if (
+    baseHasPrev
+    && baseVersion.previousVersionId !== undefined
+    && (targetStatus === 'approved' || targetStatus === 'superseded' || targetStatus === 'rolled_back')
+  ) {
+    if (!baseVersion.previousVersionId) {
+      return blocked('NO_ROLLBACK_PREDECESSOR', `基线版本 ${baseVid} 没有可回滚的直接前驱版本`)
+    }
+    if (targetVid !== baseVersion.previousVersionId) {
+      return blocked(
+        'UNREACHABLE_ROLLBACK_TARGET',
+        `回滚预演仅支持直接前驱版本 ${baseVersion.previousVersionId}，拒绝非直接前驱目标 ${targetVid}`,
+      )
+    }
+  }
+  return null
 }
 
 /** Deterministic pure preview computation using the exact same contract as the backend. */
@@ -645,24 +843,29 @@ export function computeCtqVersionPreview(input: {
   const baseStudyRaw = input.baseVersion?.studyId ?? input.baseVersion?.studyCode
   const targetStudyRaw = resolvedTargetVersion.studyId ?? resolvedTargetVersion.studyCode
   if (!isSynId(baseStudyRaw) || !isSynId(targetStudyRaw)) {
-    return blocked('NON_SYNTHETIC_STUDY', '基线版本与目标版本必须使用 SYN-* 合成研究号')
+    return blocked('NON_SYNTHETIC_STUDY', '基线版本与目标版本必须使用合法无空白填充的 SYN-* 合成研究号')
   }
-  const baseStudy = baseStudyRaw.trim()
-  const targetStudy = targetStudyRaw.trim()
+  const baseStudy = baseStudyRaw
+  const targetStudy = targetStudyRaw
   if (baseStudy !== targetStudy) {
     return blocked('STUDY_MISMATCH', '基线版本与目标版本研究号不一致')
   }
   if (input.studyId !== undefined) {
-    if (!isSynId(input.studyId) || input.studyId.trim() !== baseStudy) {
-      return blocked('STUDY_MISMATCH', '请求研究号与版本研究号不一致或非 SYN-*')
+    if (!isSynId(input.studyId) || input.studyId !== baseStudy) {
+      return blocked('STUDY_MISMATCH', '请求研究号与版本研究号不一致或非合法 SYN-*')
     }
   }
   const studyId = baseStudy
 
-  const baseVid = typeof input.baseVersion.versionId === 'string' ? input.baseVersion.versionId.trim() : ''
-  const targetVid = typeof resolvedTargetVersion.versionId === 'string' ? resolvedTargetVersion.versionId.trim() : ''
-  if (!baseVid || !targetVid) {
-    return blocked('MISSING_VERSION_ID', '对比版本缺少版本编号')
+  if (!isCleanToken(input.baseVersion.versionId) || !isCleanToken(resolvedTargetVersion.versionId)) {
+    return blocked('MISSING_VERSION_ID', '对比版本缺少合法版本编号或包含首尾空白')
+  }
+  const baseVid = input.baseVersion.versionId
+  const targetVid = resolvedTargetVersion.versionId
+
+  if (!input.targetDraft) {
+    const lineageErr = validateInlineLineage(input.baseVersion, resolvedTargetVersion, baseVid, targetVid)
+    if (lineageErr) return lineageErr
   }
 
   const baseRawRules =
@@ -713,21 +916,31 @@ export function computeCtqVersionPreview(input: {
 
   for (const obs of input.observations) {
     if (!obs || typeof obs !== 'object' || !isSynId(obs.siteId)) {
-      return blocked('NON_SYNTHETIC_SITE', '中心编号必须为 SYN-* 合成中心')
+      return blocked('NON_SYNTHETIC_SITE', '中心编号必须为合法无空白填充的 SYN-* 合成中心')
     }
-    const siteId = obs.siteId.trim()
+    const siteId = obs.siteId
     if (obs.studyId !== undefined) {
-      if (!isSynId(obs.studyId) || obs.studyId.trim() !== studyId) {
+      if (!isSynId(obs.studyId) || obs.studyId !== studyId) {
         return blocked('STUDY_MISMATCH', `中心 ${siteId} 研究号不匹配`)
       }
     }
 
+    if (obs.candidateId !== undefined && obs.candidateId !== null && !isCleanToken(obs.candidateId)) {
+      return blocked('UNKNOWN_OBSERVATION_RULE', `中心 ${siteId} 候选编号格式无效`)
+    }
+    if (obs.metric !== undefined && obs.metric !== null && !isCleanToken(obs.metric)) {
+      return blocked('METRIC_MISMATCH', `中心 ${siteId} 指标标识格式无效`)
+    }
+
     let rule: ValidatedLocalRule | undefined
-    if (typeof obs.candidateId === 'string' && obs.candidateId.trim()) {
-      rule = baseValidated.byId.get(obs.candidateId.trim())
+    if (typeof obs.candidateId === 'string') {
+      rule = baseValidated.byId.get(obs.candidateId)
       if (!rule) return blocked('UNKNOWN_OBSERVATION_RULE', `中心 ${siteId} 引用未知指标`)
-    } else if (typeof obs.metric === 'string' && obs.metric.trim()) {
-      rule = Array.from(baseValidated.byId.values()).find((item) => item.metric === obs.metric!.trim())
+      if (typeof obs.metric === 'string' && obs.metric !== rule.metric) {
+        return blocked('METRIC_MISMATCH', `中心 ${siteId} 指标标识与规则 ${rule.candidateId} 不一致`)
+      }
+    } else if (typeof obs.metric === 'string') {
+      rule = Array.from(baseValidated.byId.values()).find((item) => item.metric === obs.metric)
       if (!rule) return blocked('UNKNOWN_OBSERVATION_RULE', `中心 ${siteId} 指标无法匹配`)
     } else if (singleRule) {
       rule = singleRule
@@ -735,18 +948,21 @@ export function computeCtqVersionPreview(input: {
       return blocked('AMBIGUOUS_OBSERVATION_RULE', `中心 ${siteId} 未指明对比指标`)
     }
 
-    const rawObsUnit = typeof obs.unit === 'string' ? obs.unit.trim() : ''
-    if (!rawObsUnit) {
+    if (typeof obs.unit !== 'string' || !obs.unit.trim()) {
       return blocked('MISSING_UNIT', `中心 ${siteId} 观测缺少单位`)
     }
+    if (obs.unit !== obs.unit.trim()) {
+      return blocked('UNIT_MISMATCH', `中心 ${siteId} 观测单位包含首尾空白字符`)
+    }
+    const rawObsUnit = obs.unit
     if (rule.unit === '%' && !PERCENT_UNIT_TOKENS.has(rawObsUnit)) {
       return blocked('UNIT_MISMATCH', `中心 ${siteId} 观测单位与百分比规则不匹配`)
     }
     if (rule.unit === 'SD' && rawObsUnit !== 'SD') {
       return blocked('UNIT_MISMATCH', `中心 ${siteId} 观测单位与 SD 规则不匹配`)
     }
-    if (!isFiniteNumber(obs.value) || (rule.unit === '%' && obs.value < 0)) {
-      return blocked('INVALID_OBSERVATION_VALUE', `中心 ${siteId} 观测数值无效`)
+    if (!isFiniteNumber(obs.value) || (rule.unit === '%' && (obs.value < 0 || obs.value > 100))) {
+      return blocked('INVALID_OBSERVATION_VALUE', `中心 ${siteId} 观测数值无效或超出 [0, 100]`)
     }
     const used = seenSites.get(rule.candidateId)!
     if (used.has(siteId)) {
@@ -904,7 +1120,7 @@ export function computeCtqVersionPreview(input: {
   }
 }
 
-/** Re-validate a backend preview payload with frontend's own judgeOverdueConsentRate / checkOutlier. */
+/** Re-validate a backend preview payload with frontend's own judgeCtqPercentageRule / checkOutlier. */
 export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return blocked('INVALID_RESPONSE', '预演响应结构无效')
@@ -922,23 +1138,18 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
     || typeof body.disclaimer !== 'string'
     || body.disclaimer.trim().length === 0
     || !isSynId(body.studyId)
-    || body.studyId !== body.studyId.trim()
     || !body.baseVersion
     || typeof body.baseVersion !== 'object'
-    || typeof body.baseVersion.versionId !== 'string'
-    || body.baseVersion.versionId.trim().length === 0
+    || !isCleanToken(body.baseVersion.versionId)
     || typeof body.baseVersion.label !== 'string'
     || body.baseVersion.label.trim().length === 0
-    || typeof body.baseVersion.status !== 'string'
-    || body.baseVersion.status.trim().length === 0
+    || !isCleanToken(body.baseVersion.status)
     || !body.targetVersion
     || typeof body.targetVersion !== 'object'
-    || typeof body.targetVersion.versionId !== 'string'
-    || body.targetVersion.versionId.trim().length === 0
+    || !isCleanToken(body.targetVersion.versionId)
     || typeof body.targetVersion.label !== 'string'
     || body.targetVersion.label.trim().length === 0
-    || typeof body.targetVersion.status !== 'string'
-    || body.targetVersion.status.trim().length === 0
+    || !isCleanToken(body.targetVersion.status)
     || body.baseVersion.studyId !== body.studyId
     || body.targetVersion.studyId !== body.studyId
     || !Array.isArray(body.ruleComparisons)
@@ -963,13 +1174,9 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
       return blocked('UNIT_MISMATCH', '返回规则包含不受支持的单位')
     }
     if (
-      typeof rule.candidateId !== 'string'
-      || rule.candidateId.trim().length === 0
-      || rule.candidateId !== rule.candidateId.trim()
+      !isCleanToken(rule.candidateId)
       || seenCandidateIds.has(rule.candidateId)
-      || typeof rule.metric !== 'string'
-      || rule.metric.trim().length === 0
-      || rule.metric !== rule.metric.trim()
+      || !isCleanToken(rule.metric)
       || typeof rule.title !== 'string'
       || rule.title.trim().length === 0
       || typeof rule.rbmCategoryId !== 'string'
@@ -983,19 +1190,28 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
 
     const isPercentIdentity =
       rule.unit === '%'
-      || rule.candidateId === OVERDUE_CONSENT_CANDIDATE
-      || rule.metric === OVERDUE_CONSENT_METRIC
-      || PERCENT_TITLES.has(rule.title.trim())
+      || isFixedPercentCandidateContext(
+        rule.candidateId,
+        studyId,
+        rule.rbmCategoryId,
+        rule.metric,
+        rule.title.trim(),
+        rule.unit,
+        true,
+      )
+      || PERCENT_SPEC_BY_METRIC.has(rule.metric)
+      || PERCENT_SPEC_BY_TITLE.has(rule.title.trim())
 
     if (isPercentIdentity) {
+      const spec = PERCENT_SPEC_BY_ID[rule.candidateId]
       if (
-        rule.unit !== '%'
-        || rule.candidateId !== OVERDUE_CONSENT_CANDIDATE
-        || rule.metric !== OVERDUE_CONSENT_METRIC
-        || rule.rbmCategoryId !== 'INFORMED CONSENT'
-        || studyId !== SYNTHETIC_OVERDUE_CONSENT.studyCode
+        !spec
+        || rule.unit !== '%'
+        || rule.metric !== spec.metric
+        || !spec.allowedCategories.includes(rule.rbmCategoryId)
+        || !spec.titles.includes(rule.title.trim())
       ) {
-        return blocked('UNIT_MISMATCH', '百分比规则标识、研究或单位不匹配')
+        return blocked('UNIT_MISMATCH', '百分比规则标识、类别或单位不匹配')
       }
     }
 
@@ -1016,6 +1232,12 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
       || rule.targetBounds.warningThreshold < 0
       || rule.targetBounds.actionThreshold < 0
       || rule.targetBounds.warningThreshold >= rule.targetBounds.actionThreshold
+      || (rule.unit === '%' && (
+        rule.baseBounds.warningThreshold > 100
+        || rule.baseBounds.actionThreshold > 100
+        || rule.targetBounds.warningThreshold > 100
+        || rule.targetBounds.actionThreshold > 100
+      ))
       || !Array.isArray(rule.siteImpacts)
       || rule.siteImpacts.length === 0
     ) {
@@ -1044,14 +1266,13 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
         !site
         || typeof site !== 'object'
         || !isSynId(site.siteId)
-        || site.siteId !== site.siteId.trim()
         || seenSites.has(site.siteId)
         || typeof site.siteName !== 'string'
         || site.siteName.trim().length === 0
         || site.studyId !== studyId
         || site.unit !== rule.unit
         || !isFiniteNumber(site.value)
-        || (rule.unit === '%' && site.value < 0)
+        || (rule.unit === '%' && (site.value < 0 || site.value > 100))
       ) {
         return blocked('STUDY_OR_UNIT_MISMATCH', '中心观测单位、数值或研究号不匹配')
       }
@@ -1248,8 +1469,8 @@ export function validatePreviewRequestPayload(
     ) {
       return blocked('INVALID_MODE_PAYLOAD', '场景预演模式严禁混传版本编号、内联版本或草稿参数')
     }
-    if (typeof record.scenarioId !== 'string' || !record.scenarioId.trim()) {
-      return blocked('MISSING_SCENARIO_ID', '场景预演模式必须提供非空 scenarioId')
+    if (!isCleanToken(record.scenarioId)) {
+      return blocked('MISSING_SCENARIO_ID', '场景预演模式必须提供合法无首尾空白的 scenarioId')
     }
     return { ok: true, mode: 'scenario' }
   }
@@ -1279,8 +1500,11 @@ export function validatePreviewRequestPayload(
       return blocked('AMBIGUOUS_VERSION_SPEC', '草稿预演不能同时指定 targetDraftId 与 draftId')
     }
     const rawDraftId = hasField('targetDraftId') ? record.targetDraftId : record.draftId
-    if (typeof rawDraftId !== 'string' || !rawDraftId.trim()) {
-      return blocked('MISSING_DRAFT_ID', '草稿预演模式必须指定待审草稿编号')
+    if (!isCleanToken(rawDraftId)) {
+      return blocked('MISSING_DRAFT_ID', '草稿预演模式必须指定合法无首尾空白的待审草稿编号')
+    }
+    if (hasField('baseVersionId') && !isCleanToken(record.baseVersionId)) {
+      return blocked('MISSING_VERSION_ID', '草稿预演基线版本编号无效或包含首尾空白')
     }
     if (!hasField('draftDecisions') || !Array.isArray(record.draftDecisions)) {
       return blocked('INVALID_DECISIONS', '草稿预演模式必须提供草稿决定列表')
@@ -1291,8 +1515,11 @@ export function validatePreviewRequestPayload(
   if (['scenarioId', 'targetDraftId', 'draftId', 'draftDecisions', 'baseVersion', 'targetVersion'].some(hasField)) {
     return blocked('INVALID_ROLLBACK_REQUEST', '回滚预演严禁混传草稿参数、内联版本或场景编号')
   }
-  if (typeof record.targetVersionId !== 'string' || !record.targetVersionId.trim()) {
-    return blocked('MISSING_VERSION_ID', '回滚预演缺少回滚目标版本编号')
+  if (!isCleanToken(record.targetVersionId)) {
+    return blocked('MISSING_VERSION_ID', '回滚预演缺少合法无首尾空白的回滚目标版本编号')
+  }
+  if (hasField('baseVersionId') && !isCleanToken(record.baseVersionId)) {
+    return blocked('MISSING_VERSION_ID', '回滚预演基线版本编号无效或包含首尾空白')
   }
   return { ok: true, mode: 'rollback' }
 }
@@ -1324,13 +1551,12 @@ function verifyDraftRequestAgainstOutcome(
     if (
       !item
       || typeof item !== 'object'
-      || typeof item.candidateId !== 'string'
-      || !item.candidateId.trim()
+      || !isCleanToken(item.candidateId)
       || typeof (item as { accept: unknown }).accept !== 'boolean'
     ) {
       return blocked('INVALID_DECISIONS', '草稿预演决定项格式无效')
     }
-    const cid = item.candidateId.trim()
+    const cid = item.candidateId
     if (seenIds.has(cid)) {
       return blocked('DUPLICATE_DECISION', `草稿同一候选 ${cid} 不能重复决定`)
     }

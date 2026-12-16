@@ -206,7 +206,8 @@ export default function CtqVersionPreviewPanel({
         <div className="flex flex-col gap-1">
           <h2 className="text-h3">版本变更只读影响预演</h2>
           <p className="text-small">
-            仅支持既有单一百分比规则（KRI-01 / overdue_consent_rate）与既有 SD 规则，不自动修改生效版本。
+            支持固定 3 条合成百分比规则（KRI-01 overdue_consent_rate、KRI-02 query_overdue_pct、KRI-03
+            visit_out_of_window_pct）与既有 SD 规则同屏只读对比，不自动修改生效版本。
           </p>
         </div>
         {!isOpen ? (
@@ -336,12 +337,21 @@ export default function CtqVersionPreviewPanel({
                 研究 {outcome.data.studyId} · 基线 {outcome.data.baseVersion.versionId} → 目标{' '}
                 {outcome.data.targetVersion.versionId} · 只读预演（autoApplied=false）
               </p>
+              <p className="text-small font-medium" data-overall-summary="true">
+                全局汇总：共 {outcome.data.overallSummary.totalRules} 条对比规则 ·{' '}
+                {outcome.data.overallSummary.totalSiteEvaluations} 项合成中心评估 · 分级迁移{' '}
+                {outcome.data.overallSummary.changedEvaluations} 项（收紧升级{' '}
+                {outcome.data.overallSummary.escalatedEvaluations} · 放宽降级{' '}
+                {outcome.data.overallSummary.deescalatedEvaluations} · 不变{' '}
+                {outcome.data.overallSummary.unchangedEvaluations}）
+              </p>
 
               {outcome.data.ruleComparisons.map((rule) => (
                 <article
                   key={rule.candidateId}
                   aria-label={`规则预演 ${rule.candidateId}`}
                   data-preview-rule={rule.candidateId}
+                  data-preview-metric={rule.metric}
                   data-rule-unit={rule.unit}
                   className="border rounded-lg p-3 flex flex-col gap-3"
                   style={{ borderColor: 'var(--color-border)' }}
@@ -379,6 +389,7 @@ export default function CtqVersionPreviewPanel({
                           <tr
                             key={site.siteId}
                             data-preview-site={site.siteId}
+                            data-preview-rule-site={`${rule.candidateId}:${site.siteId}`}
                             data-site-unit={site.unit}
                             data-base-level={site.baseLevel}
                             data-target-level={site.targetLevel}
