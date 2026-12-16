@@ -61,28 +61,66 @@ const PERCENT_SPEC_BY_TITLE = new Map<string, AuthorizedCtqPercentRuleSpec>(
     spec.titles.map((title) => [title, spec] as const),
   ),
 )
-const PERCENT_RULE_STUDY = 'SYN-FICTION-MIST-001'
+const SD_KRI02_STUDY = 'SYN-FICTION-SD-001'
+const SD_KRI02_CATEGORY = 'SAFETY REPORTING'
+const SD_KRI02_METRIC = 'safety_reporting_zscore'
+const SD_KRI02_TITLE = '安全性报告偏离 Z 分数'
+const SD_KRI03_STUDY = 'SYN-FICTION-SD-002'
+const SD_KRI03_CATEGORY = 'VISIT SCHEDULE'
+const SD_KRI03_TITLE = '访视超窗偏离 Z 分数'
 
-/**
- * KRI-02 / SAFETY REPORTING in SYN-FICTION-SD-001, and KRI-03 / VISIT SCHEDULE
- * with its own SD title in SYN-FICTION-SD-002, stay SD rules.
- * Inside SYN-FICTION-MIST-001, and when the title is only the candidate id
- * inside a percentage category, KRI-02 and KRI-03 are percentage identities.
- */
+function synthesizedSdMetric(category: string): string {
+  return `sd_${category.toLowerCase().replace(/\s+/g, '_')}`
+}
+
+/** KRI-01 has no SD exception. KRI-02/KRI-03 match only their one built-in SD study. */
+function isTrustedSdException(
+  candidateId: string,
+  studyId: string,
+  category: string | null | undefined,
+  metric: string | null | undefined,
+  title: string | null,
+  allowSynthesizedMetric: boolean,
+): boolean {
+  if (!category) return false
+  let sourceMetric: string | null
+  let allowedTitles: Set<string>
+  let expectedCategory: string
+  if (candidateId === QUERY_OVERDUE_CANDIDATE && studyId === SD_KRI02_STUDY) {
+    sourceMetric = SD_KRI02_METRIC
+    allowedTitles = new Set([SD_KRI02_TITLE, candidateId])
+    expectedCategory = SD_KRI02_CATEGORY
+  } else if (candidateId === VISIT_OUT_OF_WINDOW_CANDIDATE && studyId === SD_KRI03_STUDY) {
+    sourceMetric = null
+    allowedTitles = new Set([SD_KRI03_TITLE, candidateId])
+    expectedCategory = SD_KRI03_CATEGORY
+  } else {
+    return false
+  }
+  if (category !== expectedCategory) return false
+  if (title != null && !allowedTitles.has(title)) return false
+  if (metric == null || metric === '') return !allowSynthesizedMetric
+  if (sourceMetric != null && metric === sourceMetric) return true
+  return allowSynthesizedMetric && metric === synthesizedSdMetric(category)
+}
+
 function isFixedPercentCandidateContext(
   candidateId: string,
   studyId: string,
   category: string | null | undefined,
   metric: string | null | undefined,
   title: string,
+  unit: string,
+  allowSynthesizedMetric = false,
 ): boolean {
-  const spec = PERCENT_SPEC_BY_ID[candidateId]
-  if (!spec) return false
-  if (candidateId === OVERDUE_CONSENT_CANDIDATE) return true
-  if (studyId === PERCENT_RULE_STUDY) return true
-  // A synthesized SD metric such as sd_visit_schedule must not hide an omitted title.
-  void metric
-  return title === candidateId && category != null && spec.allowedCategories.includes(category)
+  if (!PERCENT_SPEC_BY_ID[candidateId]) return false
+  if (
+    unit === 'SD'
+    && isTrustedSdException(candidateId, studyId, category, metric, title, allowSynthesizedMetric)
+  ) {
+    return false
+  }
+  return true
 }
 
 export type PreviewGradeLevel = OutlierLevel
@@ -533,8 +571,8 @@ export function gradePreviewObservation(
 
   if (rule.unit === 'SD') {
     if (
-      rule.candidateId === OVERDUE_CONSENT_CANDIDATE
-      || (studyId === PERCENT_RULE_STUDY && PERCENT_SPEC_BY_ID[rule.candidateId] !== undefined)
+      (PERCENT_SPEC_BY_ID[rule.candidateId] !== undefined
+        && !isTrustedSdException(rule.candidateId, studyId, rule.rbmCategoryId, rule.metric, null, true))
       || PERCENT_SPEC_BY_METRIC.has(rule.metric)
     ) {
       return { ok: false, code: 'UNIT_MISMATCH' }
@@ -628,7 +666,7 @@ function validateRuleList(
       unitIsPercent
       || metricSpec !== undefined
       || titleSpec !== undefined
-      || isFixedPercentCandidateContext(candidateId, studyId, rawCategory, rawMetric, rawTitle)
+      || isFixedPercentCandidateContext(candidateId, studyId, rawCategory, rawMetric, rawTitle, rawUnit)
 
     let canonicalUnit: SupportedPreviewUnit
     let canonicalMetric: string
@@ -1158,6 +1196,8 @@ export function verifyPreviewPayload(raw: unknown): CtqVersionPreviewOutcome {
         rule.rbmCategoryId,
         rule.metric,
         rule.title.trim(),
+        rule.unit,
+        true,
       )
       || PERCENT_SPEC_BY_METRIC.has(rule.metric)
       || PERCENT_SPEC_BY_TITLE.has(rule.title.trim())

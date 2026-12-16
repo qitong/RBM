@@ -926,4 +926,72 @@ describe('CtQ version impact preview black-box end-to-end (/ctq-plan + FastAPI)'
     disguisedPayload.ruleComparisons[0].title = 'KRI-02'
     expect(verifyPreviewPayload(disguisedPayload).ok).toBe(false)
   }, 20000)
+
+  it('Round 2 black-box: forged SD title or metric on KRI-02/KRI-03 is HTTP 422 outside the trusted allowlist', async () => {
+    await boot()
+
+    function inline(studyId: string, rule: Record<string, unknown>, obsUnit: string) {
+      const siteId = studyId.includes('SD-00') ? 'SYN-SITE-SD-01' : 'SYN-SITE-01'
+      return {
+        mode: 'inline',
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{ siteId, studyId, candidateId: rule.candidateId, value: 2, unit: obsUnit }],
+      }
+    }
+
+    const forged: Array<[string, string, Record<string, unknown>, string]> = [
+      ['other_kri02', 'SYN-OTHER-001', { candidateId: 'KRI-02', rbmCategoryId: 'OTHER', metric: 'custom_sd_metric', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['other_kri03', 'SYN-OTHER-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['other_kri02_copied', 'SYN-OTHER-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd001_forged_metric', 'SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd001_forged_title', 'SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd001_kri03', 'SYN-FICTION-SD-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_forged_metric', 'SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_forged_title', 'SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+      ['sd002_kri02_visit', 'SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'VISIT SCHEDULE', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'],
+    ]
+    for (const [label, studyId, rule, obsUnit] of forged) {
+      const res = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline(studyId, rule, obsUnit))
+      expect(res.status, label).toBe(422)
+      expect(res.json.ok, label).toBe(false)
+      expect(res.json.blockingLabel, label).toBe(BLOCKING_PREVIEW_LABEL)
+      expect(String(res.json.message), label).toContain('无法对比（单位或研究不匹配）')
+      const local = computeCtqVersionPreview({
+        studyId,
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{
+          siteId: studyId.includes('SD-00') ? 'SYN-SITE-SD-01' : 'SYN-SITE-01',
+          studyId,
+          candidateId: String(rule.candidateId),
+          value: 2,
+          unit: obsUnit,
+        }],
+      })
+      expect(local.ok, label).toBe(false)
+    }
+
+    const trusted = {
+      candidateId: 'KRI-03',
+      title: '访视超窗偏离 Z 分数',
+      rbmCategoryId: 'VISIT SCHEDULE',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      unit: 'SD',
+    }
+    const ok = await sendRaw(port, 'POST', '/api/ctq/version-preview', inline('SYN-FICTION-SD-002', trusted, 'SD'))
+    expect(ok.status).toBe(200)
+    expect(ok.json.ok).toBe(true)
+    expect((ok.json.ruleComparisons as Array<{ unit: string; candidateId: string }>)[0]).toMatchObject({
+      candidateId: 'KRI-03',
+      unit: 'SD',
+    })
+    expect(verifyPreviewPayload(ok.json).ok).toBe(true)
+    const forgedPayload = structuredClone(ok.json) as CtqVersionPreviewResult
+    forgedPayload.ruleComparisons[0].title = '虚构 SD 指标'
+    forgedPayload.ruleComparisons[0].metric = 'custom_sd_metric'
+    expect(verifyPreviewPayload(forgedPayload).ok).toBe(false)
+  }, 20000)
 })

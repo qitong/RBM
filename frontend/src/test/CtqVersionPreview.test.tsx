@@ -1281,4 +1281,56 @@ describe('CtqVersionPreview logic and /ctq-plan panel', () => {
       blockingLabel: BLOCKING_PREVIEW_LABEL,
     })
   })
+
+  it('Round 2: forged SD titles and metrics cannot move KRI-02/KRI-03 onto the generic SD branch', () => {
+    function preview(studyId: string, rule: Record<string, unknown>, obsUnit: string) {
+      const siteId = studyId.includes('SD-00') ? 'SYN-SITE-SD-01' : 'SYN-SITE-01'
+      return computeCtqVersionPreview({
+        studyId,
+        baseVersion: { versionId: 'v-base', studyId, rules: [rule] },
+        targetVersion: { versionId: 'v-target', studyId, rules: [rule] },
+        observations: [{ siteId, studyId, candidateId: String(rule.candidateId), value: 2, unit: obsUnit }],
+      })
+    }
+
+    const forged = [
+      preview('SYN-OTHER-001', { candidateId: 'KRI-02', rbmCategoryId: 'OTHER', metric: 'custom_sd_metric', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-OTHER-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-OTHER-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'custom_sd_metric', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-001', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '虚构 SD 指标', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-001', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-02', rbmCategoryId: 'SAFETY REPORTING', metric: 'safety_reporting_zscore', title: '安全性报告偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'VISIT SCHEDULE', metric: 'custom_sd_metric', title: '访视超窗偏离 Z 分数', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-SD-002', { candidateId: 'KRI-03', rbmCategoryId: 'OTHER', warningThreshold: 2, actionThreshold: 3, unit: 'SD' }, 'SD'),
+      preview('SYN-FICTION-MIST-001', { candidateId: 'KRI-02', metric: 'custom_pct_metric', rbmCategoryId: 'OTHER', warningThreshold: 8, actionThreshold: 15, unit: '%' }, '%'),
+    ]
+    for (const outcome of forged) {
+      expect(outcome).toMatchObject({ ok: false, kind: 'blocked', blockingLabel: BLOCKING_PREVIEW_LABEL })
+    }
+
+    const trusted = preview('SYN-FICTION-SD-002', {
+      candidateId: 'KRI-03',
+      title: '访视超窗偏离 Z 分数',
+      rbmCategoryId: 'VISIT SCHEDULE',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      unit: 'SD',
+    }, 'SD')
+    expect(trusted.ok).toBe(true)
+    if (!trusted.ok) return
+    expect(trusted.data.ruleComparisons[0].unit).toBe('SD')
+    expect(verifyPreviewPayload(trusted.data).ok).toBe(true)
+
+    const forgedTitle = structuredClone(trusted.data)
+    forgedTitle.ruleComparisons[0].title = '虚构 SD 指标'
+    forgedTitle.ruleComparisons[0].metric = 'custom_sd_metric'
+    expect(verifyPreviewPayload(forgedTitle).ok).toBe(false)
+
+    const forgedStudy = structuredClone(trusted.data)
+    forgedStudy.studyId = 'SYN-OTHER-001'
+    forgedStudy.baseVersion.studyId = 'SYN-OTHER-001'
+    forgedStudy.targetVersion.studyId = 'SYN-OTHER-001'
+    expect(verifyPreviewPayload(forgedStudy).ok).toBe(false)
+  })
 })

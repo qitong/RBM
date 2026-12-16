@@ -11,10 +11,11 @@ Scope (RBM-1221-F2, Option A):
 - Fails closed with "无法对比（单位或研究不匹配）" (HTTP 422) on missing/padded/mismatched unit,
   SD/% mixing, unsupported percentage rules, study mismatch, non-SYN-* or whitespace-padded IDs,
   non-direct-predecessor rollback targets, or invalid/overflowing bounds and values.
-- KRI-01 is always a percentage identity. KRI-02 and KRI-03 are percentage identities in
-  SYN-FICTION-MIST-001, and when their title is omitted inside a percentage category, so
-  they cannot be disguised as SD. SYN-FICTION-SD-001 KRI-02 under SAFETY REPORTING, and
-  SYN-FICTION-SD-002 KRI-03 under VISIT SCHEDULE with its own SD title, remain SD rules.
+- KRI-01, KRI-02, and KRI-03 are reserved percentage candidate ids in every SYN-* study.
+  An SD exception exists only for the exact built-in pairs: SYN-FICTION-SD-001 KRI-02
+  under SAFETY REPORTING, and SYN-FICTION-SD-002 KRI-03 under VISIT SCHEDULE, and only
+  with the trusted SD title or a bare candidate id and, when metric is present, the
+  trusted SD metric. A forged title or metric cannot enter the generic SD branch.
 - Never mutates CtQ active pointers, version history, on-disk plan store, or RBQM state.
 """
 
@@ -1194,32 +1195,80 @@ def _finite_number(value: Any) -> float | None:
     return 0.0 if val == 0.0 else val
 
 
+_SD_KRI02_STUDY = "SYN-FICTION-SD-001"
+_SD_KRI02_CATEGORY = "SAFETY REPORTING"
+_SD_KRI02_METRIC = "safety_reporting_zscore"
+_SD_KRI02_TITLE = "安全性报告偏离 Z 分数"
+
+_SD_KRI03_STUDY = "SYN-FICTION-SD-002"
+_SD_KRI03_CATEGORY = "VISIT SCHEDULE"
+_SD_KRI03_TITLE = "访视超窗偏离 Z 分数"
+
+
+def _synthesized_sd_metric(category: str) -> str:
+    return f"sd_{category.lower().replace(' ', '_')}"
+
+
+def _matches_trusted_sd_exception(
+    candidate_id: str,
+    study_id: str,
+    category: str | None,
+    metric: str | None,
+    title: str | None,
+    *,
+    allow_synthesized_metric: bool,
+) -> bool:
+    """True only for the two built-in SD rules that reuse a percentage candidate id.
+
+    KRI-01 has no SD exception. Any other study, category, forged title, or forged
+    metric keeps KRI-02 and KRI-03 on the percentage-identity path.
+    """
+    if category is None:
+        return False
+    if candidate_id == QUERY_OVERDUE_CANDIDATE and study_id == _SD_KRI02_STUDY:
+        source_metric: str | None = _SD_KRI02_METRIC
+        allowed_titles = {_SD_KRI02_TITLE, candidate_id}
+        expected_category = _SD_KRI02_CATEGORY
+    elif candidate_id == VISIT_OUT_OF_WINDOW_CANDIDATE and study_id == _SD_KRI03_STUDY:
+        source_metric = None
+        allowed_titles = {_SD_KRI03_TITLE, candidate_id}
+        expected_category = _SD_KRI03_CATEGORY
+    else:
+        return False
+    if category != expected_category:
+        return False
+    if title is not None and title not in allowed_titles:
+        return False
+    if metric is None:
+        return not allow_synthesized_metric
+    if source_metric is not None and metric == source_metric:
+        return True
+    return allow_synthesized_metric and metric == _synthesized_sd_metric(category)
+
+
 def _is_fixed_percent_candidate(
     candidate_id: str,
     study_id: str,
     category: str | None,
     metric: str | None,
     title: str,
+    *,
+    unit_token: str,
+    allow_synthesized_metric: bool = False,
 ) -> bool:
-    """True when this candidate id is a fixed percentage rule in the current context.
-
-    KRI-02 under SYN-FICTION-SD-001 / SAFETY REPORTING, and KRI-03 under
-    SYN-FICTION-SD-002 / VISIT SCHEDULE with its own SD title, stay on the SD path.
-    KRI-02 and KRI-03 are percentage identities in SYN-FICTION-MIST-001. They are
-    also percentage identities when the title is omitted (it falls back to the
-    candidate id, including after SD canonicalization) inside their percentage
-    categories, so a bare candidate id cannot be disguised as SD.
-    """
-    spec = AUTHORIZED_PERCENT_RULES.get(candidate_id)
-    if spec is None:
+    """Reserved percentage ids stay percentage rules unless they match a trusted SD exception."""
+    if candidate_id not in AUTHORIZED_PERCENT_RULES:
         return False
-    if candidate_id == SUPPORTED_PERCENT_CANDIDATE:
-        return True
-    if study_id == SUPPORTED_PERCENT_STUDY:
-        return True
-    # A synthesized SD metric such as sd_visit_schedule must not hide an omitted title.
-    _ = metric
-    return title == candidate_id and category is not None and category in spec["allowedCategories"]
+    if unit_token == "SD" and _matches_trusted_sd_exception(
+        candidate_id,
+        study_id,
+        category,
+        metric,
+        title,
+        allow_synthesized_metric=allow_synthesized_metric,
+    ):
+        return False
+    return True
 
 
 def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> dict[str, dict[str, Any]]:
@@ -1268,7 +1317,14 @@ def _validate_version_rules(raw_rules: Any, study_id: str, role_label: str) -> d
             unit_is_percent
             or metric_spec is not None
             or title_spec is not None
-            or _is_fixed_percent_candidate(candidate_id, study_id, cat_str, metric_str, title_str)
+            or _is_fixed_percent_candidate(
+                candidate_id,
+                study_id,
+                cat_str,
+                metric_str,
+                title_str,
+                unit_token=unit_token,
+            )
         )
 
         if is_percent_attempt:
