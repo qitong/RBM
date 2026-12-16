@@ -11,16 +11,19 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
+from datetime import datetime, timezone
 from typing import Any
 
 from src.rbqm.review_pack import (
     EVIDENCE_GAP_CATALOG,
     REVIEW_CANDIDATE_STATUSES,
     REVIEW_SUMMARY_WATERMARK,
+    SUMMARY_ARCHIVE_WATERMARK,
     collect_known_synthetic_studies,
     collect_synthetic_review_entries,
     is_synthetic_id,
     is_synthetic_record,
+    markdown_scalar,
 )
 from src.rbqm.service import RbqmError
 
@@ -222,3 +225,107 @@ def build_review_summary(
         "openGapChecklist": open_gap_checklist,
         "unopenableItems": unopenable_items,
     })
+
+
+def _md_line(key: str, value: object) -> str:
+    return f"- {key}: {markdown_scalar(value)}"
+
+
+def render_review_summary_markdown(summary: dict[str, Any], *, exported_at: str | None = None) -> str:
+    """Deterministic study-level unresolved evidence-gap checklist Markdown archive."""
+    timestamp = exported_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    totals = summary["totals"]
+    study_filter = summary.get("studyFilter")
+    lines: list[str] = [
+        f"# {SUMMARY_ARCHIVE_WATERMARK}",
+        "",
+        "## 归档元数据",
+        _md_line("isSynthetic", summary.get("isSynthetic", True)),
+        _md_line("autoInferenceDisabled", summary.get("autoInferenceDisabled", True)),
+        _md_line("siteScoringDisabled", summary.get("siteScoringDisabled", True)),
+        _md_line("exportedAt", timestamp),
+        _md_line("generatedAt", summary.get("generatedAt")),
+        _md_line("studyFilter", study_filter if study_filter else "ALL"),
+        "",
+        "## 汇总计数",
+        _md_line("openableCount", totals["openableCount"]),
+        _md_line("completeCount", totals["completeEvidenceCount"]),
+        _md_line("withGapCount", totals["withEvidenceGapsCount"]),
+        _md_line("untraceableCount", totals["untraceableThresholdCount"]),
+        _md_line("unopenableCount", totals["unopenableCount"]),
+        "",
+        "## 缺口类别分布",
+    ]
+    for row in summary["gapDistribution"]:
+        subject_ids = ", ".join(row["subjectIds"])
+        lines.append(
+            "- gap: "
+            f"code={row['code']} · "
+            f"label={row['label']} · "
+            f"subjectCount={row['subjectCount']} · "
+            f"subjectIds={subject_ids}"
+        )
+    lines.extend(["", "## 中心客观计数"])
+    if summary["siteBreakdown"]:
+        for row in summary["siteBreakdown"]:
+            lines.append(
+                "- site: "
+                f"studyId={markdown_scalar(row['studyId'])} · "
+                f"siteId={markdown_scalar(row['siteId'])} · "
+                f"scopeLabel={markdown_scalar(row['scopeLabel'])} · "
+                f"openableCount={row['openableCount']} · "
+                f"completeCount={row['completeEvidenceCount']} · "
+                f"withGapCount={row['withEvidenceGapsCount']} · "
+                f"untraceableCount={row['untraceableThresholdCount']} · "
+                f"unopenableCount={row['unopenableCount']}"
+            )
+    else:
+        lines.append("- siteCount: 0")
+    lines.extend(["", "## 未闭环证据缺口清单"])
+    checklist = summary["openGapChecklist"]
+    if not checklist:
+        lines.append("- openGapChecklistCount: 0")
+    for item in checklist:
+        lines.extend([
+            f"### {item['subjectId']}",
+            _md_line("subjectId", item["subjectId"]),
+            _md_line("subjectType", item["subjectKind"]),
+            _md_line("studyId", item["studyId"]),
+            _md_line("siteId", item["siteId"]),
+            _md_line("metricId", item["metric"]),
+            _md_line("category", item["scope"]),
+            _md_line("traceable", item["traceable"] is True),
+        ])
+        if item.get("traceable") is True:
+            if item.get("thresholdId"):
+                lines.append(_md_line("thresholdId", item.get("thresholdId")))
+            lines.extend([
+                _md_line("configVersion", item.get("configVersion")),
+                _md_line("unit", item.get("unit")),
+                _md_line("warningThreshold", item.get("warningThreshold")),
+                _md_line("actionThreshold", item.get("actionThreshold")),
+            ])
+        else:
+            lines.append("- 无法溯源")
+        lines.append(
+            _md_line("status", f"{item.get('candidateStatus')} / {item.get('humanDecision')}")
+        )
+        gaps = item["evidenceGaps"]
+        lines.append(_md_line("evidenceGapCount", len(gaps)))
+        for gap in gaps:
+            lines.append(f"- gap: {gap['code']} · {gap['label']}")
+    lines.extend(["", "## 不可打开复盘提示"])
+    unopenable = summary["unopenableItems"]
+    if not unopenable:
+        lines.append("- unopenableItemCount: 0")
+    for item in unopenable:
+        lines.extend([
+            f"### {item['subjectId']}",
+            _md_line("subjectId", item["subjectId"]),
+            _md_line("subjectType", item["subjectKind"]),
+            _md_line("studyId", item["studyId"]),
+            _md_line("siteId", item["siteId"]),
+            _md_line("reasonCode", item["reasonCode"]),
+            _md_line("reasonLabel", item["reasonLabel"]),
+        ])
+    return "\n".join(lines) + "\n"

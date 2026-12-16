@@ -3,11 +3,16 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, renderHook, waitFor, fireEvent, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReviewPack from '../components/ReviewPack'
+import { ApiError } from '../api/client'
 import {
+  SINGLE_REVIEW_ARCHIVE_WATERMARK,
   SYNTHETIC_REVIEW_WATERMARK,
+  assertExportSubjectId,
+  assertLiteralExportFormat,
   fetchReviewExport,
   isReviewExportPackage,
   isReviewSummaryItem,
+  renderReviewMarkdown,
   useReviewList,
   useReviewPack,
   type ReviewExportPackage,
@@ -420,7 +425,7 @@ describe('ReviewPack', () => {
     expect(result.current.data).toBeUndefined()
   })
 
-  it('filters openable SYN-* reviews by multi-study, site, and evidence gap without Markdown export', async () => {
+  it('filters openable SYN-* reviews by multi-study, site, and evidence gap', async () => {
     const summaryRow = (overrides: Partial<ReviewSummaryItem> & { subjectId: string }): ReviewSummaryItem => {
       const base: ReviewSummaryItem = {
         subjectId: overrides.subjectId,
@@ -531,7 +536,8 @@ describe('ReviewPack', () => {
     render(<Harness><ReviewPack /></Harness>)
     expect(await screen.findByLabelText('可复盘记录只读筛选')).toBeInTheDocument()
     expect(document.querySelector('[data-filtered-review="RSK-KRI-101"]')).toBeNull()
-    expect(document.body.textContent?.toLowerCase()).not.toContain('markdown')
+    expect(screen.getByRole('button', { name: '导出缺口清单 Markdown' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('已导出 Markdown 摘要')
 
     fireEvent.change(screen.getByLabelText('研究筛选'), {
       target: { value: 'SYN-STUDY-001,SYN-FICTION-MIST-001' },
@@ -766,7 +772,7 @@ describe('ReviewPack', () => {
     render(<Harness><ReviewPack onExported={exportedHook} /></Harness>)
     fireEvent.click(await screen.findByRole('button', { name: '打开复盘 RSK-KRI-HIST' }))
     expect(await screen.findByRole('button', { name: '导出结构化 JSON' })).toBeInTheDocument()
-    expect(screen.queryByText(/markdown/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '导出 Markdown 摘要' })).toBeInTheDocument()
     expect(printSpy).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: '导出结构化 JSON' }))
@@ -1071,5 +1077,132 @@ describe('ReviewPack', () => {
     printSpy.mockRestore()
     anchorClickSpy.mockRestore()
     createObjectUrlSpy.mockRestore()
+  })
+
+  it('downloads a markdown archive from format=markdown and fails closed without a local file on 422', async () => {
+    const blobs: Blob[] = []
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      blobs.push(value as Blob)
+      return 'blob:review-md'
+    })
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const markdownHook = vi.fn()
+    const histReview = {
+      subjectId: 'RSK-KRI-HIST',
+      subjectKind: 'risk' as const,
+      studyId: 'SYN-STUDY-001',
+      candidateId: null,
+      readOnly: true as const,
+      traceable: true,
+      configVersion: 'v1',
+      unit: 'SD',
+      warningThreshold: 2,
+      actionThreshold: 3,
+      thresholdId: 'THR-KRI-ICF-V1',
+      exceedanceCount: 1,
+      candidateStatus: '未确认',
+      humanDecision: '未确认',
+      generatedAt: '2026-10-05T00:00:00Z',
+      studyQtlIds: ['RSK-QTL-001'],
+      rcaEvidence: evidence({
+        triggerFact: {
+          ...evidence().triggerFact,
+          siteId: 'SYN-SITE-201',
+          configVersion: 'v1',
+          unit: 'SD',
+          warningThreshold: 2,
+          actionThreshold: 3,
+          thresholdId: 'THR-KRI-ICF-V1',
+        },
+        auditTrail: [{
+          id: 'AUD-0004',
+          eventType: 'TRANSITION',
+          actor: '合成质量员甲',
+          timestamp: '2026-10-20T00:00:00Z',
+          fromStatus: 'Effectiveness_Check',
+          toStatus: 'Closed',
+          note: '历史合成例子已关闭。',
+        }],
+        humanAssessment: {
+          sourceLabel: '人工录入研判',
+          rootCause: { entered: true, value: '合成根因：旧版知情同意书仍在使用。', displayText: '人工录入研判：合成根因：旧版知情同意书仍在使用。' },
+          actionSummary: { entered: true, value: '合成中心更换现行版本并复训。', displayText: '人工录入研判：合成中心更换现行版本并复训。' },
+          effectivenessNote: { entered: true, value: '合成复核：随后两次访视未再使用旧版。', displayText: '人工录入研判：合成复核：随后两次访视未再使用旧版。' },
+        },
+        evidenceGaps: [],
+      }),
+    }
+    const exportedAt = '2026-12-16T06:00:00Z'
+    const markdown = renderReviewMarkdown({ ...histReview, isSynthetic: true, autoInferenceDisabled: true, exportedAt })
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/export?format=markdown')) {
+        return jsonResponse({
+          ok: true,
+          isSynthetic: true,
+          dataSourceMode: 'synthetic',
+          readOnly: true,
+          autoInferenceDisabled: true,
+          siteScoringDisabled: true,
+          format: 'markdown',
+          filename: 'rbqm-review-RSK-KRI-HIST.md',
+          contentType: 'text/markdown; charset=utf-8',
+          exportedAt,
+          subjectId: 'RSK-KRI-HIST',
+          markdown,
+        })
+      }
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-HIST')) return jsonResponse(envelope(histReview))
+      if (url.startsWith('/api/rbqm/reviews')) return jsonResponse(envelope([]))
+      if (url.includes('/api/rbqm/study-candidates')) return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: [] }))
+      if (url.includes('/api/rbqm/risks')) {
+        return jsonResponse(envelope([
+          risk('RSK-KRI-HIST', { siteId: 'SYN-SITE-201', exceedanceCount: 1, generatedAt: histReview.generatedAt }),
+        ]))
+      }
+      if (url.includes('/api/rbqm/review-summary')) return jsonResponse(envelope(null))
+      return jsonResponse(envelope(null))
+    })
+
+    expect(() => assertLiteralExportFormat('MARKDOWN')).toThrowError(ApiError)
+    expect(() => assertLiteralExportFormat('')).toThrowError(ApiError)
+    expect(() => assertLiteralExportFormat('   ')).toThrowError(ApiError)
+    expect(() => assertExportSubjectId(' RSK-KRI-HIST')).toThrowError(ApiError)
+
+    render(<Harness><ReviewPack onMarkdownExported={markdownHook} /></Harness>)
+    fireEvent.click(await screen.findByRole('button', { name: '打开复盘 RSK-KRI-HIST' }))
+    fireEvent.click(await screen.findByRole('button', { name: '导出 Markdown 摘要' }))
+    await waitFor(() => expect(markdownHook).toHaveBeenCalledTimes(1))
+    expect(markdownHook.mock.calls[0][0].filename).toBe('rbqm-review-RSK-KRI-HIST.md')
+    expect(blobs).toHaveLength(1)
+    expect(blobs[0].type).toBe('text/markdown; charset=utf-8')
+    expect(await blobs[0].text()).toContain(SINGLE_REVIEW_ARCHIVE_WATERMARK)
+    expect(await blobs[0].text()).toContain('thresholdId: THR-KRI-ICF-V1')
+    expect(screen.getByText('已导出 Markdown 摘要：rbqm-review-RSK-KRI-HIST.md')).toBeInTheDocument()
+
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/export')) {
+        return Promise.resolve(new Response(
+          JSON.stringify({ ok: false, code: 'REVIEW_NOT_OPENABLE', message: '这条记录没有记下越界次数和生成时间，未导出复盘包。' }),
+          { status: 422 },
+        ))
+      }
+      if (url.includes('/api/rbqm/reviews/RSK-KRI-HIST')) return jsonResponse(envelope(histReview))
+      if (url.includes('/api/rbqm/study-candidates')) return jsonResponse(envelope({ pending: [], studyLevel: [], studyQtlIds: [] }))
+      if (url.includes('/api/rbqm/risks')) {
+        return jsonResponse(envelope([
+          risk('RSK-KRI-HIST', { siteId: 'SYN-SITE-201', exceedanceCount: 1, generatedAt: histReview.generatedAt }),
+        ]))
+      }
+      return jsonResponse(envelope(null))
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导出 Markdown 摘要' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('REVIEW_NOT_OPENABLE')
+    expect(blobs).toHaveLength(1)
+
+    createObjectUrlSpy.mockRestore()
+    revokeObjectUrlSpy.mockRestore()
   })
 })

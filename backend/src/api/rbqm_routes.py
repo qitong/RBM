@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
@@ -6,8 +7,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from src.rbqm.resource_optimizer import evaluate_resource_optimizer
+from src.rbqm.review_pack import render_review_markdown
+from src.rbqm.review_summary import render_review_summary_markdown
 from src.rbqm.service import RbqmError, envelope, get_store
 from src.rbqm.synthetic import DISCLAIMER
+
+_EXPORT_FORMATS = frozenset({"json", "markdown"})
+_SUMMARY_QUERY_KEYS = frozenset({"studyId", "format"})
+_EXPORT_QUERY_KEYS = frozenset({"format"})
 
 router = APIRouter()
 
@@ -57,6 +64,56 @@ class ExceedancesIn(BaseModel):
 
 class ConfirmCandidateIn(BaseModel):
     operator: str
+
+
+def _raw_query_items(request: Request, *, code: str, message: str) -> list[tuple[str, str]]:
+    raw_query = request.url.query
+    items = list(request.query_params.multi_items())
+    if raw_query:
+        segments = raw_query.split("&")
+        if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
+            raise RbqmError(422, code, message)
+    return items
+
+
+def _reject_unknown_query_keys(items: list[tuple[str, str]], allowed: frozenset[str], message: str) -> None:
+    for key, _val in items:
+        if key not in allowed:
+            raise RbqmError(422, "UNKNOWN_QUERY_PARAM", message)
+
+
+def _selected_export_format(request: Request) -> str:
+    formats = request.query_params.getlist("format")
+    if len(formats) > 1:
+        raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
+    if len(formats) == 0:
+        return "json"
+    selected = formats[0]
+    if selected not in _EXPORT_FORMATS:
+        raise RbqmError(
+            422,
+            "INVALID_EXPORT_FORMAT",
+            "format 仅支持字面量 json 或 markdown，非法参数已拒绝。",
+        )
+    return selected
+
+
+def _reject_dirty_subject_id(subject_id: str) -> None:
+    if (
+        not isinstance(subject_id, str)
+        or subject_id == ""
+        or subject_id != subject_id.strip()
+        or any(ch.isspace() for ch in subject_id)
+    ):
+        raise RbqmError(422, "INVALID_SUBJECT_ID", "复盘导出主体编号含空白或为空，请求已拒绝。")
+
+
+def _safe_export_token(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+
+def _utc_export_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _fail(error: RbqmError) -> JSONResponse:
@@ -148,24 +205,18 @@ def comparison():
 @router.get("/api/rbqm/review-summary")
 def review_summary(request: Request, studyId: str | None = None):
     _ = studyId
-    raw_query = request.url.query
-    items = list(request.query_params.multi_items())
     try:
-        if raw_query:
-            segments = raw_query.split("&")
-            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
-                raise RbqmError(
-                    422,
-                    "INVALID_REVIEW_SUMMARY_QUERY",
-                    "复盘汇总查询参数格式非法，已拒绝请求。",
-                )
-        for key, _val in items:
-            if key != "studyId":
-                raise RbqmError(
-                    422,
-                    "UNKNOWN_QUERY_PARAM",
-                    "复盘汇总仅支持可选单值 studyId 参数，未知查询参数已拒绝。",
-                )
+        items = _raw_query_items(
+            request,
+            code="INVALID_REVIEW_SUMMARY_QUERY",
+            message="复盘汇总查询参数格式非法，已拒绝请求。",
+        )
+        _reject_unknown_query_keys(
+            items,
+            _SUMMARY_QUERY_KEYS,
+            "复盘汇总仅支持可选单值 studyId 与可选单值 format 参数，未知查询参数已拒绝。",
+        )
+        selected_format = _selected_export_format(request)
         study_values = request.query_params.getlist("studyId")
         if len(study_values) > 1:
             raise RbqmError(
@@ -174,7 +225,31 @@ def review_summary(request: Request, studyId: str | None = None):
                 "复盘汇总不支持重复传入多个 studyId 参数，请求已拒绝。",
             )
         selected_study = study_values[0] if len(study_values) == 1 else None
-        return envelope(get_store().review_summary(study_id=selected_study))
+        summary = get_store().review_summary(study_id=selected_study)
+        if selected_format == "json":
+            return envelope(summary)
+        exported_at = _utc_export_stamp()
+        scope = summary.get("studyFilter") or "ALL"
+        filename = f"rbm-synthetic-review-gap-checklist-{_safe_export_token(str(scope))}.md"
+        markdown = render_review_summary_markdown(summary, exported_at=exported_at)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "isSynthetic": True,
+                "dataSourceMode": "synthetic",
+                "readOnly": True,
+                "autoInferenceDisabled": True,
+                "siteScoringDisabled": True,
+                "format": "markdown",
+                "filename": filename,
+                "contentType": "text/markdown; charset=utf-8",
+                "exportedAt": exported_at,
+                "studyFilter": scope,
+                "markdown": markdown,
+            },
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
     except RbqmError as error:
         return _fail(error)
 
@@ -257,18 +332,51 @@ def list_reviews(
 
 
 @router.get("/api/rbqm/reviews/{subject_id}/export")
-def export_review_pack(subject_id: str):
+def export_review_pack(subject_id: str, request: Request):
     try:
+        items = _raw_query_items(
+            request,
+            code="INVALID_REVIEW_EXPORT_QUERY",
+            message="复盘导出查询参数格式非法，已拒绝请求。",
+        )
+        _reject_unknown_query_keys(
+            items,
+            _EXPORT_QUERY_KEYS,
+            "复盘导出仅支持可选单值 format 参数，未知查询参数已拒绝。",
+        )
+        selected_format = _selected_export_format(request)
+        _reject_dirty_subject_id(subject_id)
         exported = get_store().export_review_pack(subject_id)
     except RbqmError as error:
         return _fail(error)
-    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(exported["subjectId"]))
+    safe_name = _safe_export_token(str(exported["subjectId"]))
+    if selected_format == "json":
+        return JSONResponse(
+            status_code=200,
+            content=exported,
+            headers={
+                "Content-Disposition": f'attachment; filename="rbqm-review-{safe_name}.json"',
+            },
+        )
+    filename = f"rbqm-review-{safe_name}.md"
+    markdown = render_review_markdown(exported)
     return JSONResponse(
         status_code=200,
-        content=exported,
-        headers={
-            "Content-Disposition": f'attachment; filename="rbqm-review-{safe_name}.json"',
+        content={
+            "ok": True,
+            "isSynthetic": True,
+            "dataSourceMode": "synthetic",
+            "readOnly": True,
+            "autoInferenceDisabled": True,
+            "siteScoringDisabled": True,
+            "format": "markdown",
+            "filename": filename,
+            "contentType": "text/markdown; charset=utf-8",
+            "exportedAt": exported["exportedAt"],
+            "subjectId": exported["subjectId"],
+            "markdown": markdown,
         },
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

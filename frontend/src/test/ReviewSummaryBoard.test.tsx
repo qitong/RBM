@@ -3,6 +3,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
+import {
+  assertLiteralExportFormat,
+  fetchReviewSummaryMarkdown,
+  renderReviewSummaryMarkdown,
+} from '../api/hooks'
 import offlineSnapshot from '../../public/api/rbqm-offline.json'
 import ReviewSummaryBoard from '../components/ReviewSummaryBoard'
 import ReviewPack from '../components/ReviewPack'
@@ -167,7 +172,8 @@ describe('ReviewSummaryBoard', () => {
     expect(container.textContent).not.toContain('未记录')
     expect(container.textContent).not.toContain('已确认')
     expect(container.textContent).not.toContain('已升级')
-    expect(container.textContent?.toLowerCase()).not.toContain('markdown')
+    expect(screen.getByRole('button', { name: '导出缺口清单 Markdown' })).toBeInTheDocument()
+    expect(container.textContent).not.toContain('已导出缺口清单 Markdown')
 
     // Switch to SYN-STUDY-001 and verify recomputation
     fireEvent.change(screen.getByLabelText('汇总研究范围'), {
@@ -704,5 +710,132 @@ describe('ReviewSummaryBoard', () => {
       expect(result.current.error).toMatchObject({ status: 422 })
       expect(result.current.data).toBeUndefined()
     }
+  })
+
+  it('downloads study gap markdown from the live format=markdown route and fails closed without a blob on HTTP 422', async () => {
+    const blobs: Blob[] = []
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      blobs.push(value as Blob)
+      return 'blob:summary-md'
+    })
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const exported: Array<{ filename: string }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        if (parsed.pathname !== '/api/rbqm/review-summary') {
+          return new Response(JSON.stringify(makeEnvelope(null)), { status: 200 })
+        }
+        const format = parsed.searchParams.get('format')
+        const studyId = parsed.searchParams.has('studyId') ? parsed.searchParams.get('studyId') : null
+        if (format === 'markdown') {
+          if (studyId === 'SYN-STUDY-001' && parsed.searchParams.getAll('format').length > 1) {
+            return new Response(JSON.stringify({ ok: false, code: 'DUPLICATE_FORMAT', message: '不支持重复传入多个 format 参数，请求已拒绝。' }), { status: 422 })
+          }
+          const data = evaluateReviewSummaryStatic(studyId)
+          const exportedAt = '2026-12-16T06:00:00Z'
+          const markdown = renderReviewSummaryMarkdown(data, exportedAt)
+          const scope = studyId ?? 'ALL'
+          return new Response(JSON.stringify({
+            ok: true,
+            isSynthetic: true,
+            dataSourceMode: 'synthetic',
+            readOnly: true,
+            autoInferenceDisabled: true,
+            siteScoringDisabled: true,
+            format: 'markdown',
+            filename: `rbm-synthetic-review-gap-checklist-${scope}.md`,
+            contentType: 'text/markdown; charset=utf-8',
+            exportedAt,
+            studyFilter: scope,
+            markdown,
+          }), { status: 200 })
+        }
+        if (format === 'MARKDOWN') {
+          return new Response(JSON.stringify({
+            ok: false,
+            code: 'INVALID_EXPORT_FORMAT',
+            message: 'format 仅支持字面量 json 或 markdown，非法参数已拒绝。',
+          }), { status: 422 })
+        }
+        return summaryHttpResponse(studyId)
+      }),
+    )
+
+    render(
+      <Harness>
+        <ReviewSummaryBoard onSummaryMarkdownExported={(item) => exported.push(item)} />
+      </Harness>,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-card-openableCount')).toHaveAttribute('data-metric-value', '4')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导出缺口清单 Markdown' }))
+    await waitFor(() => expect(exported).toHaveLength(1))
+    expect(exported[0].filename).toBe('rbm-synthetic-review-gap-checklist-ALL.md')
+    expect(blobs).toHaveLength(1)
+    expect(blobs[0].type).toBe('text/markdown; charset=utf-8')
+    const text = await blobs[0].text()
+    expect(text).toContain('完全合成复盘汇总与未闭环 RCA 证据缺口清单（SYN-* 演示数据，非真实临床或患者记录，不含自动根因推断或中心质量评分排名）')
+    expect(text).toContain('studyFilter: ALL')
+    expect(text).toContain('- openableCount: 4')
+    expect(text).toContain('无法溯源')
+    expect(text).toContain('### RSK-KRI-101')
+    expect(text).toContain('reasonCode: REVIEW_NOT_OPENABLE')
+    const missing = text.slice(text.indexOf('### RSK-KRI-MISSING'), text.indexOf('### RSK-KRI-WRONG-STUDY'))
+    expect(missing).not.toContain('thresholdId')
+    expect(missing).not.toContain('unit:')
+    expect(screen.getByText('已导出缺口清单 Markdown：rbm-synthetic-review-gap-checklist-ALL.md（范围：ALL）')).toBeInTheDocument()
+
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const raw = String(input)
+      const parsed = new URL(raw, 'http://localhost')
+      if (parsed.searchParams.get('format') === 'markdown') {
+        return new Response(JSON.stringify({ ok: false, code: 'INVALID_EXPORT_FORMAT', message: 'format 仅支持字面量 json 或 markdown，非法参数已拒绝。' }), { status: 500 })
+      }
+      return summaryHttpResponse(null)
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导出缺口清单 Markdown' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('review-summary-export-error')).toHaveTextContent('INVALID_EXPORT_FORMAT')
+    })
+    expect(blobs).toHaveLength(1)
+    expect(screen.queryByTestId('review-summary-offline-badge')).not.toBeInTheDocument()
+
+    expect(() => assertLiteralExportFormat('md')).toThrowError(ApiError)
+    await expect(fetchReviewSummaryMarkdown('')).rejects.toMatchObject({ status: 422 })
+    await expect(fetchReviewSummaryMarkdown('   ')).rejects.toMatchObject({ status: 422 })
+    await expect(fetchReviewSummaryMarkdown('REAL-STUDY-01')).rejects.toMatchObject({ status: 422 })
+
+    createUrlSpy.mockRestore()
+    revokeUrlSpy.mockRestore()
+  })
+
+  it('builds matching offline markdown when VITE_RBQM_STATIC_FALLBACK=1 and does not coerce a bad study id', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      blobs.push(value as Blob)
+      return 'blob:offline-md'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('static host offline')))
+    const exported: Array<{ filename: string; payload: { markdown: string; exportedAt: string } }> = []
+    render(
+      <Harness>
+        <ReviewSummaryBoard onSummaryMarkdownExported={(item) => exported.push(item)} />
+      </Harness>,
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('review-summary-offline-badge')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导出缺口清单 Markdown' }))
+    await waitFor(() => expect(exported).toHaveLength(1))
+    const liveShape = renderReviewSummaryMarkdown(evaluateReviewSummaryStatic(null), exported[0].payload.exportedAt)
+    expect(exported[0].payload.markdown).toBe(liveShape)
+    expect(await blobs[0].text()).toBe(liveShape)
+    expect(exported[0].filename).toBe('rbm-synthetic-review-gap-checklist-ALL.md')
   })
 })

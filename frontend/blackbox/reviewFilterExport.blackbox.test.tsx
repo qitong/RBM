@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReviewPack from '../src/components/ReviewPack'
-import { SYNTHETIC_REVIEW_WATERMARK, type ReviewExportPackage } from '../src/api/hooks'
+import { SYNTHETIC_REVIEW_WATERMARK, type ReviewExportPackage, type ReviewMarkdownExport } from '../src/api/hooks'
+import { renderReviewMarkdown } from '../src/rbqm/reviewMarkdown'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
 const BACKEND = path.join(REPO, 'backend')
@@ -152,6 +153,7 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     expect(snapshotBefore.studyQtlIds).toEqual(['RSK-QTL-001'])
 
     const exports: Array<{ filename: string; payload: ReviewExportPackage }> = []
+    const markdownExports: Array<{ filename: string; payload: ReviewMarkdownExport }> = []
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:rbqm-bb')
     const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     if (typeof window.print !== 'function') {
@@ -186,9 +188,10 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
       })
     })
 
-    render(<Harness><ReviewPack onExported={(item) => exports.push(item)} /></Harness>)
+    render(<Harness><ReviewPack onExported={(item) => exports.push(item)} onMarkdownExported={(item) => markdownExports.push(item)} /></Harness>)
     expect(await screen.findByLabelText('可复盘记录只读筛选')).toBeInTheDocument()
-    expect(document.body.textContent?.toLowerCase()).not.toContain('markdown')
+    expect(screen.getByRole('button', { name: '导出缺口清单 Markdown' })).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('已导出 Markdown 摘要')
     expect(document.querySelector('[data-filtered-review="RSK-KRI-101"]')).toBeNull()
 
     // Positive 1: Multi-study (SYN-STUDY-001 + SYN-FICTION-MIST-001) + hasEvidenceGap=true / false
@@ -235,6 +238,21 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
       '人工录入研判：合成根因：旧版知情同意书仍在使用。',
     )
     expect(exports[0].payload.rcaEvidence.evidenceGaps).toEqual([])
+
+    fireEvent.click(screen.getByRole('button', { name: '导出 Markdown 摘要' }))
+    await waitFor(() => expect(markdownExports).toHaveLength(1))
+    expect(markdownExports[0].filename).toBe('rbqm-review-RSK-KRI-HIST.md')
+    expect(markdownExports[0].payload.contentType).toBe('text/markdown; charset=utf-8')
+    expect(markdownExports[0].payload.markdown).toContain('完全合成监查复盘归档摘要（SYN-* 演示数据，非真实临床或患者记录，不含自动根因推断或中心质量评分排名）')
+    expect(markdownExports[0].payload.markdown).toContain('thresholdId: THR-KRI-ICF-V1')
+    expect(markdownExports[0].payload.markdown).toContain('### 触发与历史阈值溯源')
+    expect(markdownExports[0].payload.markdown).toContain('### 人工根因记录')
+    expect(markdownExports[0].payload.markdown).toContain('### CAPA / 处置与任务')
+    expect(markdownExports[0].payload.markdown).toContain('### 有效性验证与审计留痕')
+    expect(renderReviewMarkdown({
+      ...exports[0].payload,
+      exportedAt: markdownExports[0].payload.exportedAt,
+    })).toBe(markdownExports[0].payload.markdown)
 
     // Print trigger path 1: first click on "打印只读复盘视图" in an already-open review detail pane
     fireEvent.click(screen.getByRole('button', { name: '打印只读复盘视图' }))
@@ -366,6 +384,27 @@ describe('synthetic review pack read-only filter, JSON export, and print view bl
     const nonSynFilter = await send(port, 'GET', '/api/rbqm/reviews?studyId=REAL-STUDY-01')
     expect(nonSynFilter.status).toBe(422)
     expect(nonSynFilter.json.code).toBe('NON_SYNTHETIC_STUDY')
+
+    for (const subjectId of ['RSK-KRI-HIST', 'RSK-KRI-MISSING', 'RSK-KRI-WRONG-STUDY']) {
+      const markdownExport = await send(port, 'GET', `/api/rbqm/reviews/${subjectId}/export?format=markdown`)
+      const jsonExport = await send(port, 'GET', `/api/rbqm/reviews/${subjectId}/export?format=json`)
+      expect(markdownExport.status).toBe(200)
+      expect(jsonExport.status).toBe(200)
+      const rendered = renderReviewMarkdown({
+        ...(jsonExport.json as ReviewExportPackage),
+        exportedAt: String(markdownExport.json.exportedAt),
+      })
+      expect(rendered).toBe(markdownExport.json.markdown)
+      if (subjectId !== 'RSK-KRI-HIST') {
+        expect(String(markdownExport.json.markdown)).toContain('无法溯源')
+        expect(String(markdownExport.json.markdown)).not.toContain('thresholdId')
+        expect(String(markdownExport.json.markdown)).not.toContain('warningThreshold')
+      }
+    }
+    expect((await send(port, 'GET', '/api/rbqm/reviews/RSK-KRI-101/export?format=markdown')).json.code).toBe('REVIEW_NOT_OPENABLE')
+    expect((await send(port, 'GET', '/api/rbqm/reviews/RSK-KRI-HIST/export?format=MARKDOWN')).status).toBe(422)
+    expect((await send(port, 'GET', '/api/rbqm/reviews/RSK-KRI-HIST/export?format=json&format=markdown')).status).toBe(422)
+    expect((await send(port, 'GET', '/api/rbqm/reviews/%20RSK-KRI-HIST/export?format=markdown')).status).toBe(422)
 
     expect(document.body.textContent).not.toContain('未记录')
 
