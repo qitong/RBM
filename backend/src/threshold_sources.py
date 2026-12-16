@@ -7,9 +7,12 @@ store is never copied into the other.
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import Any
 
 from src.rbqm.bound_threshold import resolve_bound_threshold
+from src.rbqm.synthetic import initial_state
 
 CTQ_SOURCE = "CtQ 计划文件"
 RBQM_SOURCE = "RBQM 阈值版本"
@@ -138,3 +141,399 @@ def read_threshold_sources(
         "ctqPlanFile": ctq_plan_column(risk, ctq_versions),
         "rbqmThresholdVersion": rbqm_version_column(risk, rbqm_versions),
     }
+
+
+# Units are compared as raw strings. "百分比" and "%" are different units and
+# classify as UNIT_MISMATCH. Numbers are never compared across unequal units,
+# and numeric strings are not coerced into numbers.
+AUDIT_WATERMARK = "完全合成跨源阈值只读核对清单（CtQ 计划文件与 RBQM 阈值版本物理分离、不合并、不自动择一、不写回）"
+UNIT_MATCH_POLICY = "literal"
+DIFF_CATEGORIES = (
+    "MATCHED",
+    "THRESHOLD_MISMATCH",
+    "UNIT_MISMATCH",
+    "CTQ_ONLY",
+    "RBQM_ONLY",
+)
+DIFF_LABELS = {
+    "MATCHED": "数值与单位一致",
+    "THRESHOLD_MISMATCH": "界限数值不一致",
+    "UNIT_MISMATCH": "单位不一致",
+    "CTQ_ONLY": "仅 CtQ 存在",
+    "RBQM_ONLY": "仅 RBQM 存在",
+}
+DIFF_FILTERS = frozenset({*DIFF_CATEGORIES, "ALL"})
+AUDIT_QUERY_KEYS = frozenset({"studyId", "diffCategory", "export"})
+_STUDY_ID = re.compile(r"^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$")
+
+
+class AuditQueryError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class AuditQuery:
+    study_id: str
+    diff_category: str
+    export: bool
+
+
+def _collect_recognized(state: dict[str, Any]) -> tuple[str, ...]:
+    found: set[str] = set()
+
+    def add(value: object) -> None:
+        if isinstance(value, str) and _STUDY_ID.fullmatch(value):
+            found.add(value)
+
+    study = state.get("study")
+    if isinstance(study, dict):
+        add(study.get("studyId"))
+    for key in ("risks", "versions", "studyCandidates"):
+        rows = state.get(key) or []
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict):
+                add(row.get("studyId"))
+    return tuple(sorted(found))
+
+
+RECOGNIZED_SYNTHETIC_STUDIES = _collect_recognized(initial_state())
+
+
+def parse_audit_query(raw: bytes, *, export_route: bool) -> AuditQuery:
+    """Validate the raw query string before any URL decoding.
+
+    Percent-encoding and '+' stay illegal. Unknown keys, duplicate keys,
+    blank values, a non-SYN study, an unregistered SYN study, and a
+    diffCategory outside the literal set all fail closed.
+    """
+    if not isinstance(raw, (bytes, bytearray)):
+        raise AuditQueryError("INVALID_AUDIT_QUERY", "跨源核对查询参数格式非法，已拒绝请求。")
+    try:
+        text = bytes(raw).decode("ascii")
+    except UnicodeDecodeError:
+        raise AuditQueryError("INVALID_AUDIT_QUERY", "跨源核对查询参数格式非法，已拒绝请求。") from None
+    if any(char in text for char in "%+") or any(char.isspace() for char in text):
+        raise AuditQueryError("INVALID_AUDIT_QUERY", "跨源核对查询参数格式非法，已拒绝请求。")
+
+    values: dict[str, str] = {}
+    if text:
+        for part in text.split("&"):
+            if not part or "=" not in part:
+                raise AuditQueryError("INVALID_AUDIT_QUERY", "跨源核对查询参数格式非法，已拒绝请求。")
+            key, value = part.split("=", 1)
+            if not key or not value:
+                raise AuditQueryError("INVALID_AUDIT_QUERY", "跨源核对查询参数格式非法，已拒绝请求。")
+            if key in values:
+                raise AuditQueryError("DUPLICATE_QUERY_PARAM", "跨源核对查询参数不允许重复，已拒绝请求。")
+            if key not in AUDIT_QUERY_KEYS:
+                raise AuditQueryError("UNKNOWN_QUERY_PARAM", "跨源核对查询包含未知参数，已拒绝请求。")
+            values[key] = value
+
+    if "studyId" not in values:
+        raise AuditQueryError("MISSING_STUDY_ID", "跨源核对必须提供单个 studyId，已拒绝请求。")
+    study_id = values["studyId"]
+    if _STUDY_ID.fullmatch(study_id) is None:
+        raise AuditQueryError("INVALID_STUDY_ID", "studyId 必须是 SYN-* 合成研究编号，已拒绝请求。")
+    if study_id not in RECOGNIZED_SYNTHETIC_STUDIES:
+        raise AuditQueryError("UNKNOWN_SYNTHETIC_STUDY", "studyId 不在已登记的合成研究集合中，已拒绝请求。")
+
+    if "diffCategory" in values:
+        diff_category = values["diffCategory"]
+        if diff_category not in DIFF_FILTERS:
+            raise AuditQueryError(
+                "INVALID_DIFF_CATEGORY",
+                "diffCategory 必须是 ALL、MATCHED、THRESHOLD_MISMATCH、UNIT_MISMATCH、CTQ_ONLY 或 RBQM_ONLY，已拒绝请求。",
+            )
+    else:
+        diff_category = "ALL"
+
+    export_value = values.get("export")
+    if export_route:
+        if export_value is not None and export_value != "true":
+            raise AuditQueryError("INVALID_EXPORT_FLAG", "export 只允许字面量 true，已拒绝请求。")
+        exporting = True
+    elif export_value is None:
+        exporting = False
+    elif export_value == "true":
+        exporting = True
+    else:
+        raise AuditQueryError("INVALID_EXPORT_FLAG", "export 只允许字面量 true，已拒绝请求。")
+    return AuditQuery(study_id, diff_category, exporting)
+
+
+def _limits(item: dict[str, Any]) -> tuple[int | float, int | float, str] | None:
+    warning = item.get("warningThreshold")
+    action = item.get("actionThreshold")
+    unit = item.get("unit")
+    if isinstance(warning, bool) or isinstance(action, bool):
+        return None
+    if not isinstance(warning, (int, float)) or not isinstance(action, (int, float)):
+        return None
+    if not isinstance(unit, str) or unit == "":
+        return None
+    return warning, action, unit
+
+
+def _text(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _ctq_rows(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(plan, dict):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in plan.get("legacyThresholdMap") or []:
+        if not isinstance(item, dict) or item.get("source") != "approved_kri":
+            continue
+        parsed = _limits(item)
+        if parsed is None:
+            continue
+        warning, action, unit = parsed
+        rows.append({
+            "scope": "site_kri",
+            "category": _text(item.get("rbmCategoryId")),
+            "metric": _text(item.get("metric")),
+            "candidateId": _text(item.get("candidateId")),
+            "thresholdId": None,
+            "unit": unit,
+            "warning": warning,
+            "action": action,
+        })
+    for item in plan.get("studyQtls") or []:
+        if not isinstance(item, dict):
+            continue
+        parsed = _limits(item)
+        if parsed is None:
+            continue
+        warning, action, unit = parsed
+        rows.append({
+            "scope": "study_qtl",
+            "category": _text(item.get("rbmCategoryId")),
+            "metric": _text(item.get("metric")),
+            "candidateId": _text(item.get("candidateId")),
+            "thresholdId": None,
+            "unit": unit,
+            "warning": warning,
+            "action": action,
+        })
+    return rows
+
+
+def _rbqm_rows(version: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(version, dict):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in version.get("rules") or []:
+        if not isinstance(item, dict):
+            continue
+        parsed = _limits(item)
+        if parsed is None:
+            continue
+        warning, action, unit = parsed
+        scope = item.get("scope")
+        if scope not in ("site_kri", "study_qtl"):
+            scope = "unscoped"
+        rows.append({
+            "scope": scope,
+            "category": _text(item.get("dimension")) or _text(item.get("rbmCategoryId")),
+            "metric": _text(item.get("metric")),
+            "candidateId": _text(item.get("candidateId")),
+            "thresholdId": _text(item.get("thresholdId")),
+            "unit": unit,
+            "warning": warning,
+            "action": action,
+        })
+    return rows
+
+
+def _canonical_key(row: dict[str, Any], index: int) -> str:
+    scope = row["scope"]
+    if scope == "site_kri" and row["category"]:
+        return f"site_kri|{row['category']}"
+    if scope == "study_qtl" and row["metric"]:
+        return f"study_qtl|{row['metric']}"
+    if row["candidateId"]:
+        return f"{scope}|candidate:{row['candidateId']}"
+    if row["thresholdId"]:
+        return f"{scope}|threshold:{row['thresholdId']}"
+    return f"{scope}|row:{index}"
+
+
+def _identity(row: dict[str, Any]) -> str:
+    for key in ("candidateId", "thresholdId", "metric"):
+        value = row.get(key)
+        if isinstance(value, str) and value and "#" not in value:
+            return value
+    return ""
+
+
+def _index_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Keep every complete rule. Duplicate keys are split, never picked or dropped."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    order: list[str] = []
+    for index, row in enumerate(rows):
+        key = _canonical_key(row, index)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+    indexed: dict[str, dict[str, Any]] = {}
+    for key in order:
+        found = grouped[key]
+        if len(found) == 1:
+            indexed[key] = found[0]
+            continue
+        used: dict[str, int] = {}
+        for index, row in enumerate(found):
+            ident = _identity(row)
+            base = f"{key}#{ident}" if ident else f"{key}#{index}"
+            seen = used.get(base, 0)
+            used[base] = seen + 1
+            final = base if seen == 0 else f"{base}#{seen}"
+            indexed[final] = row
+    return indexed
+
+
+def _audit_gap() -> dict[str, Any]:
+    return {"present": False, "gap": GAP_LABEL}
+
+
+def _ctq_side(plan: dict[str, Any] | None, row: dict[str, Any] | None) -> dict[str, Any]:
+    if row is None or plan is None:
+        return _audit_gap()
+    return {
+        "present": True,
+        "versionId": plan.get("versionId"),
+        "studyCode": plan.get("studyCode"),
+        "unit": row["unit"],
+        "warningThreshold": row["warning"],
+        "actionThreshold": row["action"],
+        "rbmCategoryId": row["category"],
+        "metric": row["metric"],
+        "candidateId": row["candidateId"],
+    }
+
+
+def _rbqm_side(version: dict[str, Any] | None, row: dict[str, Any] | None) -> dict[str, Any]:
+    if row is None or version is None:
+        return _audit_gap()
+    return {
+        "present": True,
+        "configVersion": version.get("configVersion"),
+        "studyId": version.get("studyId"),
+        "unit": row["unit"],
+        "warningThreshold": row["warning"],
+        "actionThreshold": row["action"],
+        "dimension": row["category"],
+        "metric": row["metric"],
+        "thresholdId": row["thresholdId"],
+        "candidateId": row["candidateId"],
+    }
+
+
+def _classify(ctq_row: dict[str, Any] | None, rbqm_row: dict[str, Any] | None) -> str:
+    if ctq_row is not None and rbqm_row is not None:
+        if ctq_row["unit"] != rbqm_row["unit"]:
+            return "UNIT_MISMATCH"
+        if ctq_row["warning"] == rbqm_row["warning"] and ctq_row["action"] == rbqm_row["action"]:
+            return "MATCHED"
+        return "THRESHOLD_MISMATCH"
+    if ctq_row is not None:
+        return "CTQ_ONLY"
+    return "RBQM_ONLY"
+
+
+def _summary(items: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {category: 0 for category in DIFF_CATEGORIES}
+    for item in items:
+        counts[item["diffCategory"]] += 1
+    return {
+        "totalItems": len(items),
+        "matchedCount": counts["MATCHED"],
+        "thresholdMismatchCount": counts["THRESHOLD_MISMATCH"],
+        "unitMismatchCount": counts["UNIT_MISMATCH"],
+        "ctqOnlyCount": counts["CTQ_ONLY"],
+        "rbqmOnlyCount": counts["RBQM_ONLY"],
+    }
+
+
+def build_threshold_source_audit(
+    study_id: str,
+    ctq_plan: dict[str, Any] | None,
+    rbqm_version: dict[str, Any] | None,
+    *,
+    diff_category: str = "ALL",
+    exported_at: str | None = None,
+) -> dict[str, Any]:
+    """Classify one study's active CtQ plan against its latest RBQM version.
+
+    A missing side stays a gap. Another study's plan or version is not a
+    substitute, and nothing is merged or chosen.
+    """
+    if diff_category not in DIFF_FILTERS:
+        raise AuditQueryError(
+            "INVALID_DIFF_CATEGORY",
+            "diffCategory 必须是 ALL、MATCHED、THRESHOLD_MISMATCH、UNIT_MISMATCH、CTQ_ONLY 或 RBQM_ONLY，已拒绝请求。",
+        )
+    plan = ctq_plan if isinstance(ctq_plan, dict) and ctq_plan.get("studyCode") == study_id else None
+    if plan is not None and (plan.get("status") != "approved" or plan.get("approvalStatus") != "approved"):
+        plan = None
+    version = rbqm_version if isinstance(rbqm_version, dict) and rbqm_version.get("studyId") == study_id else None
+    ctq_indexed = _index_rows(_ctq_rows(plan))
+    rbqm_indexed = _index_rows(_rbqm_rows(version))
+    items: list[dict[str, Any]] = []
+    for key in sorted(set(ctq_indexed) | set(rbqm_indexed)):
+        ctq_row = ctq_indexed.get(key)
+        rbqm_row = rbqm_indexed.get(key)
+        category = _classify(ctq_row, rbqm_row)
+        base = key.split("#", 1)[0]
+        indicator = base.split("|", 1)[1] if "|" in base else base
+        items.append({
+            "canonicalKey": key,
+            "indicator": indicator,
+            "diffCategory": category,
+            "diffLabel": DIFF_LABELS[category],
+            "ctq": _ctq_side(plan, ctq_row),
+            "rbqm": _rbqm_side(version, rbqm_row),
+        })
+    summary = _summary(items)
+    filtered = items if diff_category == "ALL" else [item for item in items if item["diffCategory"] == diff_category]
+    document: dict[str, Any] = {
+        "isSynthetic": True,
+        "dataSourceMode": "synthetic",
+        "readOnly": True,
+        "physicalSeparationMaintained": True,
+        "autoSelected": False,
+        "autoReconcileDisabled": True,
+        "fallbackActive": False,
+        "unitMatchPolicy": UNIT_MATCH_POLICY,
+        "watermark": AUDIT_WATERMARK,
+        "studyId": study_id,
+        "availableStudies": list(RECOGNIZED_SYNTHETIC_STUDIES),
+        "diffCategory": diff_category,
+        "ctqSourceMeta": {
+            "present": plan is not None,
+            "versionId": None if plan is None else plan.get("versionId"),
+            "studyCode": None if plan is None else plan.get("studyCode"),
+            "ruleCount": 0 if plan is None else len(ctq_indexed),
+        },
+        "rbqmSourceMeta": {
+            "present": version is not None,
+            "configVersion": None if version is None else version.get("configVersion"),
+            "studyId": None if version is None else version.get("studyId"),
+            "ruleCount": 0 if version is None else len(rbqm_indexed),
+        },
+        "summaryCounts": summary,
+        "filteredCount": len(filtered),
+        "items": filtered,
+    }
+    if exported_at is not None:
+        document["exportedAt"] = exported_at
+    return document

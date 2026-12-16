@@ -1,0 +1,245 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdtempSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createServer } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
+import { useState, type ReactNode } from 'react'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ThresholdProvider } from '../src/context/ThresholdContext'
+import ThresholdConfig from '../src/components/ThresholdConfig'
+
+const REPO = path.resolve(import.meta.dirname, '../..')
+const BACKEND = path.join(REPO, 'backend')
+const nativeFetch = globalThis.fetch.bind(globalThis)
+const FIVE_PROTOCOL = `研究编号：SYN-STUDY-001
+研究名称：合成跨源核对
+版本：0.0-synth
+
+关键数据｜CD-01｜知情同意｜虚构同意签署日期｜须在任何研究步骤之前签署虚构同意
+关键数据｜CD-02｜安全性报告｜虚构不适获知时间｜须在获知后 24 小时内记录
+关键数据｜CD-03｜试验用药｜紫雾叶茶饮用次数｜每日 1 杯，漏服超过 2 次记为依从偏离
+关键数据｜CD-04｜访视与检查｜虚构访视完成时间｜须按计划完成虚构访视
+CtQ｜CP-01｜CONSENT｜虚构同意签署时限｜CD-01｜须在随机前 7 日内完成签署
+CtQ｜CP-02｜SAFETY｜虚构安全时限｜CD-02｜须在获知后记录
+CtQ｜CP-03｜IMP｜紫雾叶杯次记录｜CD-03｜漏服超过 2 次记为依从偏离
+CtQ｜CP-04｜PROCEDURE｜虚构访视时限｜CD-04｜须按计划完成
+KRI｜KRI-11｜CP-01｜一致指标｜中心指标说明｜建议预警 2｜建议行动 3｜SD｜INFORMED CONSENT
+KRI｜KRI-12｜CP-02｜数值不一致｜中心指标说明｜建议预警 5｜建议行动 8｜SD｜SAFETY REPORTING
+KRI｜KRI-13｜CP-03｜单位不一致｜中心指标说明｜建议预警 4｜建议行动 9｜百分比｜INVESTIGATIONAL PRODUCT
+KRI｜KRI-14｜CP-04｜仅CtQ｜中心指标说明｜建议预警 1｜建议行动 2｜百分比｜PROCEDURES TESTS
+`
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      server.close(() => resolve(port))
+    })
+    server.on('error', reject)
+  })
+}
+
+async function startApi(): Promise<{ port: number; proc: ChildProcess }> {
+  const port = await freePort()
+  const store = path.join(mkdtempSync(path.join(tmpdir(), 'rbm-bb-')), 'plan.json')
+  const venvPython = path.join(BACKEND, '.venv', 'bin', 'python')
+  const python = existsSync(venvPython) ? venvPython : 'python3'
+  const proc = spawn(
+    python,
+    ['-m', 'uvicorn', 'src.api.main:app', '--host', '127.0.0.1', '--port', String(port)],
+    { cwd: BACKEND, env: { ...process.env, RBM_CTQ_STORE: store }, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  let log = ''
+  proc.stdout?.on('data', (chunk) => { log += chunk.toString() })
+  proc.stderr?.on('data', (chunk) => { log += chunk.toString() })
+  const started = Date.now()
+  while (Date.now() - started < 15000) {
+    if (proc.exitCode !== null) throw new Error(`API exited ${proc.exitCode}: ${log}`)
+    try {
+      const res = await nativeFetch(`http://127.0.0.1:${port}/api/health`)
+      if (res.ok) return { port, proc }
+    } catch {
+      await delay(100)
+    }
+  }
+  proc.kill()
+  throw new Error(`API did not start: ${log}`)
+}
+
+function rawGet(port: number, pathname: string): Promise<{ status: number; body: string; headers: Record<string, string> }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path: pathname, method: 'GET' }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk) => chunks.push(chunk as Buffer))
+      res.on('end', () => {
+        const headers: Record<string, string> = {}
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (typeof value === 'string') headers[key] = value
+        }
+        resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), headers })
+      })
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+async function send(port: number, method: string, pathname: string, body?: unknown) {
+  const res = await nativeFetch(`http://127.0.0.1:${port}${pathname}`, {
+    method,
+    headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  const json = text ? JSON.parse(text) as Record<string, unknown> : {}
+  if (!res.ok) throw new Error(`${method} ${pathname} -> ${res.status} ${text}`)
+  return json
+}
+
+function Harness({ children }: { children: ReactNode }) {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+  return (
+    <QueryClientProvider client={client}>
+      <ThresholdProvider>{children}</ThresholdProvider>
+    </QueryClientProvider>
+  )
+}
+
+async function approveFive(port: number) {
+  const extracted = await send(port, 'POST', '/api/ctq/extract', { protocolText: FIVE_PROTOCOL })
+  const candidates = extracted.candidates as Array<{ id: string; kind: string; suggestedWarning: number; suggestedAction: number }>
+  const draftId = extracted.draftId
+  await send(port, 'POST', `/api/ctq/drafts/${draftId}/approve`, {
+    operator: '审阅员-合成甲',
+    decisions: candidates.filter((item) => item.kind === 'kri').map((item) => ({
+      candidateId: item.id,
+      accept: true,
+      warningThreshold: item.suggestedWarning,
+      actionThreshold: item.suggestedAction,
+      monitoringMethod: 'CENTRAL_REVIEW',
+    })),
+  })
+  await send(port, 'POST', '/api/rbqm/thresholds', {
+    operator: '合成质量员甲',
+    rules: [
+      { scope: 'site_kri', ctqId: 'CTQ-ICF', metric: 'matched_indicator', dimension: 'INFORMED CONSENT', unit: 'SD', warningThreshold: 2, actionThreshold: 3, weight: 0.25, rationale: '合成一致' },
+      { scope: 'site_kri', ctqId: 'CTQ-SAFETY', metric: 'numeric_indicator', dimension: 'SAFETY REPORTING', unit: 'SD', warningThreshold: 2, actionThreshold: 3, weight: 0.25, rationale: '合成数值不一致' },
+      { scope: 'site_kri', ctqId: 'CTQ-IMP', metric: 'unit_indicator', dimension: 'INVESTIGATIONAL PRODUCT', unit: 'SD', warningThreshold: 4, actionThreshold: 9, weight: 0.25, rationale: '合成单位不一致' },
+      { scope: 'site_kri', ctqId: 'CTQ-VISIT', metric: 'rbqm_only_indicator', dimension: 'VISIT SCHEDULE', unit: 'SD', warningThreshold: 1.5, actionThreshold: 2.5, weight: 0.25, rationale: '合成仅 RBQM' },
+    ],
+  })
+}
+
+describe('cross-store threshold audit checklist', () => {
+  let port = 0
+  let proc: ChildProcess | null = null
+
+  beforeAll(() => {
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = raw.startsWith('http') ? raw : `http://127.0.0.1:${port}${raw}`
+      return nativeFetch(url, init)
+    })
+  })
+
+  afterAll(() => {
+    proc?.kill()
+    vi.unstubAllGlobals()
+  })
+
+  it('classifies the current plan against the latest version and leaves both stores unchanged', async () => {
+    const started = await startApi()
+    port = started.port
+    proc = started.proc
+    render(<Harness><ThresholdConfig /></Harness>)
+    const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('v-mist-2'))
+    expect(region).toHaveTextContent('仅 RBQM 存在 1')
+    expect(region).not.toHaveTextContent('v-mist-1')
+    expect(region).not.toHaveTextContent('推荐')
+    expect(within(region).getAllByRole('button')).toHaveLength(1)
+
+    fireEvent.change(within(region).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-002' } })
+    await waitFor(() => expect(region).toHaveTextContent('全部 0'))
+    expect(region).toHaveTextContent('当前筛选没有核对项')
+    expect(region).not.toHaveTextContent('2.0')
+
+    fireEvent.change(within(region).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    await waitFor(() => expect(region).toHaveTextContent('仅 RBQM 存在 2'))
+    expect(region).toHaveTextContent('proportion')
+
+    await approveFive(port)
+    fireEvent.change(within(region).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-009' } })
+    await waitFor(() => expect(region).toHaveTextContent('8'))
+    fireEvent.change(within(region).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    await waitFor(() => expect(region).toHaveTextContent('全部 5'))
+    expect(region.querySelector('[data-diff-category="MATCHED"]')).toBeTruthy()
+    expect(region.querySelector('[data-diff-category="THRESHOLD_MISMATCH"]')).toBeTruthy()
+    expect(region.querySelector('[data-diff-category="UNIT_MISMATCH"]')).toBeTruthy()
+    expect(region.querySelector('[data-diff-category="CTQ_ONLY"]')).toBeTruthy()
+    expect(region.querySelector('[data-diff-category="RBQM_ONLY"]')).toBeTruthy()
+    const unitRow = region.querySelector('[data-canonical-key="site_kri|INVESTIGATIONAL PRODUCT"]') as HTMLElement
+    expect(unitRow).toHaveTextContent('百分比')
+    expect(unitRow).toHaveTextContent('SD')
+
+    const beforeThresholds = await rawGet(port, '/api/rbqm/thresholds')
+    const beforeVersions = await rawGet(port, '/api/ctq/versions')
+    const beforeRisks = await rawGet(port, '/api/rbqm/risks')
+
+    fireEvent.change(within(region).getByRole('combobox', { name: '差异类别' }), { target: { value: 'CTQ_ONLY' } })
+    await waitFor(() => expect(region.querySelectorAll('tbody tr')).toHaveLength(1))
+    expect(region).toHaveTextContent('全部 5')
+    expect(region).toHaveTextContent('当前筛选 1 条')
+
+    const captured: string[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      void (blob as Blob).text().then((text) => captured.push(text))
+      return 'blob:audit'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 JSON' }))
+    await waitFor(() => expect(captured.length).toBe(1))
+    const downloaded = JSON.parse(captured[0]) as { summaryCounts: { totalItems: number; ctqOnlyCount: number }; items: unknown[]; exportedAt: string; autoReconcileDisabled: boolean }
+    expect(downloaded.summaryCounts.totalItems).toBe(5)
+    expect(downloaded.summaryCounts.ctqOnlyCount).toBe(1)
+    expect(downloaded.items).toHaveLength(1)
+    expect(downloaded.exportedAt.endsWith('Z')).toBe(true)
+    expect(downloaded.autoReconcileDisabled).toBe(true)
+
+    const exported = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY')
+    expect(exported.status).toBe(200)
+    expect(exported.headers['content-disposition']).toBe('attachment; filename="rbqm-threshold-source-audit-SYN-STUDY-001.json"')
+    const serverExport = JSON.parse(exported.body) as { summaryCounts: { totalItems: number }; items: Array<{ diffCategory: string }>; exportedAt: string }
+    expect(serverExport.summaryCounts.totalItems).toBe(5)
+    expect(serverExport.items).toHaveLength(1)
+    expect(serverExport.items[0].diffCategory).toBe('CTQ_ONLY')
+    expect(serverExport.exportedAt.endsWith('Z')).toBe(true)
+
+    for (const probe of [
+      '/api/rbqm/threshold-sources/audit-checklist?studyId=REAL-001',
+      '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-OPT-001',
+      '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-001&diffCategory=matched',
+      '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-001&studyId=SYN-STUDY-001',
+      '/api/rbqm/threshold-sources/audit-checklist?studyId=%53YN-STUDY-001',
+      '/api/rbqm/threshold-sources/audit-checklist?%73tudyId=SYN-STUDY-001',
+      '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-001&diffCategory=%4dATCHED',
+      '/api/rbqm/threshold-sources/audit-checklist/export?studyId=+SYN-STUDY-001',
+    ]) {
+      const failed = await rawGet(port, probe)
+      expect(failed.status).toBe(422)
+      expect(failed.body).not.toContain('Traceback')
+    }
+
+    expect((await rawGet(port, '/api/rbqm/thresholds')).body).toBe(beforeThresholds.body)
+    expect((await rawGet(port, '/api/ctq/versions')).body).toBe(beforeVersions.body)
+    expect((await rawGet(port, '/api/rbqm/risks')).body).toBe(beforeRisks.body)
+    cleanup()
+  }, 30000)
+})
