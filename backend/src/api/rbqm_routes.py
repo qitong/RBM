@@ -6,6 +6,12 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from src.rbqm.budget_brief import (
+    budget_brief_filename,
+    build_budget_brief,
+    parse_budget_brief_query,
+    render_budget_brief_markdown,
+)
 from src.rbqm.capa_evidence import (
     READINESS_CODES,
     capa_evidence_filename,
@@ -521,6 +527,25 @@ def confirm_study_candidate(candidate_id: str, body: ConfirmCandidateIn):
     except RbqmError as error:
         return _fail(error)
     return envelope(confirmed)
+
+
+@router.get("/api/rbqm/resource-optimizer/budget-brief")
+def resource_optimizer_budget_brief(request: Request):
+    try:
+        selected_format, spec = parse_budget_brief_query(_scope_query_string(request))
+        document = build_budget_brief(spec)
+        if selected_format == "json":
+            return envelope(document)
+        exported_at = _utc_export_stamp()
+        filename = budget_brief_filename(str(document["studyId"]))
+        markdown = render_budget_brief_markdown(document, exported_at=exported_at)
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except RbqmError as error:
+        return _fail(error)
 
 
 @router.get("/api/rbqm/resource-optimizer")

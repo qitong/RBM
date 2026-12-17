@@ -10,6 +10,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ResourceOptimizer from '../src/components/ResourceOptimizer'
 import {
+  evaluateBudgetBriefStatic,
+  renderBudgetBriefMarkdown,
+} from '../src/rbqm/budgetBriefStatic'
+import {
   OPTIMIZER_BANNER_DISCLAIMER,
   evaluateResourceOptimizerStatic,
 } from '../src/rbqm/resourceOptimizerStatic'
@@ -193,6 +197,24 @@ describe('resource optimizer blackbox integration against live FastAPI', () => {
     const nonSyn = await send(port, 'GET', '/api/rbqm/resource-optimizer?studyId=REAL-CLINICAL-01&maxSignals=46')
     expect(nonSyn.status).toBe(422)
     expect(nonSyn.json.code).toBe('SYNTHETIC_BENCHMARK_REQUIRED')
+
+    const briefQuery = 'studyId=SYN-STUDY-OPT-001&budgets=18,26,46'
+    const brief = await send(port, 'GET', `/api/rbqm/resource-optimizer/budget-brief?${briefQuery}`)
+    expect(brief.status).toBe(200)
+    const staticBrief = evaluateBudgetBriefStatic(briefQuery)
+    expect(brief.json.data).toEqual(staticBrief)
+    for (const tier of staticBrief.tiers) {
+      expect(tier.evaluation).toEqual(evaluateResourceOptimizerStatic('SYN-STUDY-OPT-001', tier.maxSignals))
+    }
+    const markdownRes = await nativeFetch(
+      `http://127.0.0.1:${port}/api/rbqm/resource-optimizer/budget-brief?${briefQuery}&format=markdown`,
+    )
+    expect(markdownRes.status).toBe(200)
+    const markdown = await markdownRes.text()
+    const exportedAt = markdown.split('\n')[2]?.replace('- exportedAt: ', '') ?? ''
+    expect(markdown).toBe(renderBudgetBriefMarkdown(staticBrief, exportedAt))
+    expect(markdown).toContain('预算不可行')
+    expect(markdown).toContain('完全合成商务规划演示，非临床或监管最优，试算不写回任何已绑定阈值')
 
     // Verify zero mutation across all CtQ & RBQM stores
     expect((await send(port, 'GET', '/api/ctq/active')).json).toEqual(ctqActiveBefore.json)

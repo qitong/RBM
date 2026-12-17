@@ -12,6 +12,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { ApiError } from '../api/client'
+import BudgetBriefPanel from './BudgetBriefPanel'
 import {
   useResourceOptimizer,
   type OptimizerIndicatorSelection,
@@ -414,6 +415,8 @@ export default function ResourceOptimizer() {
           })}
         </div>
       </section>
+
+      <BudgetBriefPanel />
 
       {/* Loading State */}
       {query.isLoading && (
