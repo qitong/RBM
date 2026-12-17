@@ -19,8 +19,8 @@ export interface CtqArchiveLineageItem {
 
 export interface CtqArchiveDecision {
   candidateId: string
-  decision: 'adopted' | 'rejected'
-  decisionLabel: '采纳' | '驳回'
+  decision: 'adopted' | 'rejected' | 'undecided' | 'unrecorded'
+  decisionLabel: '采纳' | '驳回' | '未决定' | '未记录'
   kind: string
   title: string
   unit: string | null
@@ -134,11 +134,11 @@ export function isCtqPlanArchiveDocument(
   if (!sawAdopted) return false
   for (const item of value.decisions) {
     if (!isObject(item) || typeof item.candidateId !== 'string') return false
-    if (item.decision !== 'adopted' && item.decision !== 'rejected') return false
+    if (item.decision !== 'adopted' && item.decision !== 'rejected' && item.decision !== 'undecided' && item.decision !== 'unrecorded') return false
     if (typeof item.sdPresetLabel !== 'string' || typeof item.decisionLabel !== 'string') return false
     if (typeof item.appliesToSdPreset !== 'boolean') return false
     if (item.appliesToSdPreset === true && item.unit !== 'SD') return false
-    if (item.decision === 'rejected' && item.appliesToSdPreset !== false) return false
+    if (item.decision !== 'adopted' && item.appliesToSdPreset !== false) return false
     if (!value.markdown.includes(item.candidateId)) return false
     if (!value.markdown.includes(item.sdPresetLabel)) return false
     if (typeof item.unit === 'string' && !value.markdown.includes(`unit ${item.unit}`)) return false
@@ -150,6 +150,10 @@ export function isCtqPlanArchiveDocument(
   for (const event of value.approvalEvents) {
     if (!isObject(event) || typeof event.eventId !== 'string' || typeof event.at !== 'string') return false
     if (!value.markdown.includes(event.eventId)) return false
+    for (const key of ['reason', 'fromVersionId', 'toVersionId', 'previousVersionId', 'activeVersionId'] as const) {
+      const field = event[key]
+      if (typeof field === 'string' && field !== '' && !value.markdown.includes(`${key} ${field}`)) return false
+    }
   }
   return true
 }

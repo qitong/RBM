@@ -1,12 +1,11 @@
 import re
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from src.ctq.archive import (
     build_ctq_archive,
-    markdown_response,
     parse_archive_query,
     safe_archive_token,
 )
@@ -178,11 +177,11 @@ def export_approved_plan(version_id: str, request: Request):
             content=document,
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
-    exported = markdown_response(document)
-    return JSONResponse(
-        status_code=200,
-        content=exported,
-        headers={"Content-Disposition": f'attachment; filename="{exported["filename"]}"'},
+    filename = f"ctq-plan-{token}.md"
+    return Response(
+        content=document["markdown"],
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

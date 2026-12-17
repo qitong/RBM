@@ -141,6 +141,7 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
     by_id = {item["id"]: item for item in draft["candidates"]}
     seen: set[str] = set()
     accepted_rules: list[dict] = []
+    recorded_decisions: list[dict] = []
     categories: set[str] = set()
 
     for decision in decisions:
@@ -151,7 +152,12 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
         candidate = by_id.get(candidate_id)
         if candidate is None:
             raise PlanError(422, "UNKNOWN_CANDIDATE", "决定引用了草稿中不存在的候选")
-        if not decision.get("accept"):
+        accepted = bool(decision.get("accept"))
+        recorded_decisions.append({
+            "candidateId": candidate_id,
+            "decision": "adopted" if accepted else "rejected",
+        })
+        if not accepted:
             continue
         accepted_rules.append(_accepted_rule(candidate, decision, categories))
 
@@ -173,6 +179,7 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
         "approvedAt": now,
         "previousVersionId": previous_id,
         "rules": accepted_rules,
+        "candidateDecisions": recorded_decisions,
         "legacyThresholdMap": [
             {
                 "rbmCategoryId": rule["rbmCategoryId"],
@@ -458,7 +465,7 @@ def _public_candidate(item: dict) -> dict:
 
 
 def _public_version(version: dict) -> dict:
-    hidden = {"studyCode", "studyTitle"}
+    hidden = {"studyCode", "studyTitle", "candidateDecisions"}
     return {key: value for key, value in version.items() if key not in hidden} | {
         "studyCode": version["studyCode"],
         "studyTitle": version["studyTitle"],

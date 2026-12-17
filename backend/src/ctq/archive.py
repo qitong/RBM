@@ -203,41 +203,10 @@ def render_ctq_archive_markdown(document: dict[str, Any]) -> str:
     events = document.get("approvalEvents") or []
     if events:
         for event in events:
-            lines.append(
-                "- event: "
-                f"{_scalar(event.get('eventId'))} · "
-                f"{_scalar(event.get('type'))} · "
-                f"{_scalar(event.get('at'))} · "
-                f"{_scalar(event.get('operator'))} · "
-                f"versionId {_scalar(event.get('versionId'))} · "
-                f"draftId {_scalar(event.get('draftId'))} · "
-                f"fromVersionId {_scalar(event.get('fromVersionId'))} · "
-                f"toVersionId {_scalar(event.get('toVersionId'))}"
-            )
+            lines.append(_event_markdown(event))
     else:
         lines.append("- eventCount: 0")
     return "\n".join(lines) + "\n"
-
-
-def markdown_response(document: dict[str, Any]) -> dict[str, Any]:
-    filename = str(document["filename"]).removesuffix(".json") + ".md"
-    return {
-        "ok": True,
-        "isSynthetic": True,
-        "synArtifact": SYN_ARTIFACT,
-        "dataSourceMode": "synthetic",
-        "readOnly": True,
-        "writesBack": False,
-        "fallbackActive": False,
-        "format": "markdown",
-        "filename": filename,
-        "contentType": "text/markdown; charset=utf-8",
-        "exportedAt": document["exportedAt"],
-        "versionId": document["versionId"],
-        "studyCode": document["studyCode"],
-        "watermark": CTQ_PLAN_ARCHIVE_WATERMARK,
-        "markdown": document["markdown"],
-    }
 
 
 def safe_archive_token(value: str) -> str:
@@ -314,30 +283,78 @@ def _sd_preset_ids(version: dict[str, Any]) -> set[str]:
     return preset_ids
 
 
-def _decision_row(candidate_id: str, adopted: dict[str, Any] | None, source: dict[str, Any], preset: bool) -> dict[str, Any]:
-    applies = bool(adopted is not None and preset)
+_DECISION_LABELS = {
+    "adopted": "采纳",
+    "rejected": "驳回",
+    "undecided": "未决定",
+    "unrecorded": "未记录",
+}
+
+
+def _recorded_decisions(version: dict[str, Any]) -> dict[str, str] | None:
+    records = version.get("candidateDecisions")
+    if not isinstance(records, list):
+        return None
+    recorded: dict[str, str] = {}
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        candidate_id = item.get("candidateId")
+        decision = item.get("decision")
+        if isinstance(candidate_id, str) and decision in ("adopted", "rejected"):
+            recorded[candidate_id] = decision
+    return recorded
+
+
+def _decision_status(candidate_id: str, rule: dict[str, Any] | None, recorded: dict[str, str] | None) -> tuple[str, dict[str, Any] | None]:
+    if recorded is None:
+        if rule is not None:
+            return "adopted", rule
+        return "unrecorded", None
+    status = recorded.get(candidate_id)
+    if status == "rejected":
+        return "rejected", None
+    if status == "adopted" and rule is not None:
+        return "adopted", rule
+    if rule is not None:
+        return "adopted", rule
+    if status is None:
+        return "undecided", None
+    return "unrecorded", None
+
+
+def _decision_row(
+    candidate_id: str,
+    status: str,
+    adopted: dict[str, Any] | None,
+    source: dict[str, Any],
+    preset: bool,
+) -> dict[str, Any]:
+    applies = bool(status == "adopted" and preset)
     unit = adopted.get("unit") if adopted is not None else source.get("unit")
+    shown = adopted if adopted is not None else source
     return {
         "candidateId": candidate_id,
-        "decision": "adopted" if adopted is not None else "rejected",
-        "decisionLabel": "采纳" if adopted is not None else "驳回",
-        "kind": (adopted or source).get("kind") or source.get("kind"),
-        "title": (adopted or source).get("title"),
+        "decision": status,
+        "decisionLabel": _DECISION_LABELS[status],
+        "kind": shown.get("kind"),
+        "title": shown.get("title"),
         "unit": unit,
         "warningThreshold": None if adopted is None else adopted.get("warningThreshold"),
         "actionThreshold": None if adopted is None else adopted.get("actionThreshold"),
         "monitoringMethod": None if adopted is None else adopted.get("monitoringMethod"),
         "appliesToSdPreset": applies,
         "sdPresetLabel": "写入 SD 预设" if applies else "不写入 SD 预设",
-        "quote": (adopted or source).get("quote"),
-        "line": (adopted or source).get("line"),
-        "rbmCategoryId": (adopted or source).get("rbmCategoryId"),
+        "quote": shown.get("quote"),
+        "line": shown.get("line"),
+        "rbmCategoryId": shown.get("rbmCategoryId"),
     }
 
 
 def _decisions(version: dict[str, Any], draft: dict[str, Any]) -> list[dict[str, Any]]:
     rules = {rule.get("candidateId"): rule for rule in version.get("rules") or []}
     preset_ids = _sd_preset_ids(version)
+    recorded = _recorded_decisions(version)
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for candidate in draft.get("candidates") or []:
@@ -345,17 +362,30 @@ def _decisions(version: dict[str, Any], draft: dict[str, Any]) -> list[dict[str,
         if not isinstance(candidate_id, str):
             continue
         seen.add(candidate_id)
-        adopted = rules.get(candidate_id)
-        rows.append(_decision_row(candidate_id, adopted, candidate, candidate_id in preset_ids))
+        status, adopted = _decision_status(candidate_id, rules.get(candidate_id), recorded)
+        rows.append(_decision_row(candidate_id, status, adopted, candidate, candidate_id in preset_ids))
     for candidate_id, rule in rules.items():
         if not isinstance(candidate_id, str) or candidate_id in seen:
             continue
-        rows.append(_decision_row(candidate_id, rule, rule, candidate_id in preset_ids))
+        status, adopted = _decision_status(candidate_id, rule, recorded)
+        rows.append(_decision_row(candidate_id, status, adopted, rule, candidate_id in preset_ids))
     return rows
 
 
 def _event_row(event: dict[str, Any]) -> dict[str, Any]:
     return {key: event.get(key) for key in _EVENT_KEYS}
+
+
+def _event_markdown(event: dict[str, Any]) -> str:
+    fields = " · ".join(f"{key} {_scalar(event.get(key))}" for key in _EVENT_KEYS if key not in {"eventId", "type", "at", "operator"})
+    return (
+        "- event: "
+        f"{_scalar(event.get('eventId'))} · "
+        f"{_scalar(event.get('type'))} · "
+        f"{_scalar(event.get('at'))} · "
+        f"{_scalar(event.get('operator'))} · "
+        f"{fields}"
+    )
 
 
 def _scalar(value: object) -> str:

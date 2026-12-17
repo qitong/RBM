@@ -139,7 +139,7 @@ def test_positive_mist_current_and_historical_archives_match_and_do_not_write(mo
     historical_body = historical.json()
     current_md = client.get(f"/api/ctq/versions/{second_id}/export?format=markdown")
     assert current_md.status_code == 200, current_md.text
-    current_md_body = current_md.json()
+    assert current_md.text.startswith("# ")
 
     assert current_body["watermark"] == CTQ_PLAN_ARCHIVE_WATERMARK
     assert current_body["isSynthetic"] is True
@@ -210,15 +210,28 @@ def test_positive_mist_current_and_historical_archives_match_and_do_not_write(mo
         for event in body["approvalEvents"]:
             assert event["eventId"] in markdown
             assert event["at"].endswith("+00:00")
+            for key in (
+                "studyCode",
+                "draftId",
+                "versionId",
+                "previousVersionId",
+                "fromVersionId",
+                "toVersionId",
+                "activeVersionId",
+                "reason",
+                "sourceHash",
+            ):
+                value = event.get(key)
+                if isinstance(value, str) and value:
+                    assert f"{key} {value}" in markdown
         assert any(event["type"] == "approve" and event["versionId"] == body["versionId"] for event in body["approvalEvents"])
         assert any(event["type"] == "extract" and event["draftId"] == body["sourceDraftId"] for event in body["approvalEvents"])
 
-    assert current_md_body["format"] == "markdown"
-    assert current_md_body["contentType"] == "text/markdown; charset=utf-8"
-    assert current_md_body["filename"] == "ctq-plan-MP-0002.md"
-    assert current_md_body["watermark"] == CTQ_PLAN_ARCHIVE_WATERMARK
-    assert "markdown" not in current_md.headers["content-type"].lower() or "application/json" in current_md.headers["content-type"]
-    assert _without_stamp(current_body) == _without_stamp(current_md_body)
+    assert current_md.headers["content-type"].startswith("text/markdown")
+    assert "application/json" not in current_md.headers["content-type"]
+    assert 'filename="ctq-plan-MP-0002.md"' in current_md.headers["content-disposition"]
+    assert current_md.text == current_body["markdown"]
+    assert CTQ_PLAN_ARCHIVE_WATERMARK in current_md.text
     again = client.get(f"/api/ctq/versions/{second_id}/export?format=json")
     assert _without_stamp(again.json()) == _without_stamp(current_body)
 
@@ -232,11 +245,12 @@ def test_positive_sd_study_marks_the_original_sd_unit(monkeypatch):
     monkeypatch.setattr("src.ctq.service._save", lambda: (_ for _ in ()).throw(AssertionError("saved")))
     exported = client.get(f"/api/ctq/versions/{version_id}/export?format=markdown&studyCode=SYN-FICTION-SD-001")
     assert exported.status_code == 200, exported.text
-    body = exported.json()
-    assert body["studyCode"] == "SYN-FICTION-SD-001"
-    assert "unit SD" in body["markdown"]
-    assert "写入 SD 预设" in body["markdown"]
-    assert "百分比" not in body["markdown"].split("## 候选采纳与驳回", 1)[1].split("KRI-02", 1)[0]
+    assert exported.headers["content-type"].startswith("text/markdown")
+    markdown = exported.text
+    assert "studyCode: SYN-FICTION-SD-001" in markdown
+    assert "unit SD" in markdown
+    assert "写入 SD 预设" in markdown
+    assert "百分比" not in markdown.split("## 候选采纳与驳回", 1)[1].split("KRI-02", 1)[0]
     _same_freeze(before)
 
 
@@ -306,4 +320,133 @@ def test_missing_source_draft_fails_closed_without_saving(monkeypatch):
     response = client.get(f"/api/ctq/versions/{version_id}/export")
     assert response.status_code == 422
     assert response.json()["code"] == "ARCHIVE_SOURCE_DRAFT_MISSING"
+    _same_freeze(before)
+
+
+def _approve_selected(protocol: str, decisions: list[dict]) -> dict:
+    extracted = client.post("/api/ctq/extract", json={"protocolText": protocol})
+    assert extracted.status_code == 200, extracted.text
+    draft = extracted.json()
+    approved = client.post(f"/api/ctq/drafts/{draft['draftId']}/approve", json={
+        "operator": "审阅员-合成丁",
+        "decisions": decisions,
+    })
+    assert approved.status_code == 200, approved.text
+    assert "candidateDecisions" not in approved.json()["version"]
+    return approved.json()
+
+
+def test_partial_request_distinguishes_omitted_candidates_from_explicit_rejects(monkeypatch):
+    partial = _approve_selected(SD_PROTOCOL, [{
+        "candidateId": "KRI-02",
+        "accept": True,
+        "warningThreshold": 2,
+        "actionThreshold": 3,
+        "monitoringMethod": "CENTRAL_REVIEW",
+    }])
+    explicit = _approve_selected(SD_PROTOCOL, [
+        {
+            "candidateId": "KRI-02",
+            "accept": True,
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+            "monitoringMethod": "CENTRAL_REVIEW",
+        },
+        {"candidateId": "CD-01", "accept": False},
+    ])
+    before = _freeze()
+    monkeypatch.setattr("src.ctq.service._save", lambda: (_ for _ in ()).throw(AssertionError("saved")))
+    exported = client.get(f"/api/ctq/versions/{partial['version']['versionId']}/export?format=json")
+    assert exported.status_code == 200, exported.text
+    decisions = _decision_map(exported.json())
+    assert decisions["KRI-02"]["decision"] == "adopted"
+    assert decisions["KRI-02"]["decisionLabel"] == "采纳"
+    assert decisions["CD-01"]["decision"] == "undecided"
+    assert decisions["CD-01"]["decisionLabel"] == "未决定"
+    assert decisions["CP-01"]["decision"] == "undecided"
+    assert decisions["CD-01"]["appliesToSdPreset"] is False
+    markdown = exported.json()["markdown"]
+    assert "CD-01 · undecided · 未决定" in markdown
+    assert "CP-01 · undecided · 未决定" in markdown
+    assert "CD-01 · rejected" not in markdown
+    assert "· 驳回 ·" not in markdown
+
+    explicit_body = client.get(f"/api/ctq/versions/{explicit['version']['versionId']}/export").json()
+    explicit_decisions = _decision_map(explicit_body)
+    assert explicit_decisions["CD-01"]["decision"] == "rejected"
+    assert explicit_decisions["CD-01"]["decisionLabel"] == "驳回"
+    assert explicit_decisions["CP-01"]["decision"] == "undecided"
+    assert explicit_decisions["CP-01"]["decisionLabel"] == "未决定"
+    assert "CD-01 · rejected · 驳回" in explicit_body["markdown"]
+    assert "CP-01 · undecided · 未决定" in explicit_body["markdown"]
+    _same_freeze(before)
+
+
+def test_historical_version_without_a_decision_table_is_unrecorded_not_rejected(monkeypatch):
+    approved = _approve_selected(SD_PROTOCOL, [
+        {
+            "candidateId": "KRI-02",
+            "accept": True,
+            "warningThreshold": 2,
+            "actionThreshold": 3,
+            "monitoringMethod": "CENTRAL_REVIEW",
+        },
+        {"candidateId": "CD-01", "accept": False},
+        {"candidateId": "CP-01", "accept": False},
+    ])
+    version_id = approved["version"]["versionId"]
+    from src.ctq import service as ctq_service
+
+    del ctq_service._STORE.versions[version_id]["candidateDecisions"]
+    before = _freeze()
+    monkeypatch.setattr("src.ctq.service._save", lambda: (_ for _ in ()).throw(AssertionError("saved")))
+    exported = client.get(f"/api/ctq/versions/{version_id}/export")
+    assert exported.status_code == 200, exported.text
+    decisions = _decision_map(exported.json())
+    assert decisions["KRI-02"]["decision"] == "adopted"
+    assert decisions["KRI-02"]["unit"] == "SD"
+    assert decisions["CD-01"]["decision"] == "unrecorded"
+    assert decisions["CD-01"]["decisionLabel"] == "未记录"
+    assert decisions["CP-01"]["decision"] == "unrecorded"
+    assert decisions["CD-01"]["decision"] != "rejected"
+    markdown = exported.json()["markdown"]
+    assert "CD-01 · unrecorded · 未记录" in markdown
+    assert "CP-01 · unrecorded · 未记录" in markdown
+    assert "· 驳回 ·" not in markdown
+    _same_freeze(before)
+
+
+def test_rollback_reason_and_related_versions_match_across_json_and_markdown(monkeypatch):
+    _approve(MIST_PROTOCOL, "审阅员-合成甲")
+    _draft, second = _approve(MIST_PROTOCOL, "审阅员-合成乙", {"KRI-04": {"warning": 2, "action": 4}})
+    rolled = client.post("/api/ctq/active/rollback", json={
+        "operator": "审阅员-合成丙",
+        "reason": "质量会议撤回第二版",
+        "studyCode": "SYN-FICTION-MIST-001",
+    })
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["rolledBackVersionId"] == second["version"]["versionId"]
+    before = _freeze()
+    monkeypatch.setattr("src.ctq.service._save", lambda: (_ for _ in ()).throw(AssertionError("saved")))
+
+    for version_id in ("MP-0002", "MP-0001"):
+        exported = client.get(f"/api/ctq/versions/{version_id}/export?format=json")
+        assert exported.status_code == 200, exported.text
+        assert exported.headers["content-type"].startswith("application/json")
+        body = exported.json()
+        markdown_file = client.get(f"/api/ctq/versions/{version_id}/export?format=markdown")
+        assert markdown_file.status_code == 200
+        assert markdown_file.headers["content-type"].startswith("text/markdown")
+        assert markdown_file.text == body["markdown"]
+        assert body["markdown"] == render_ctq_archive_markdown(body)
+        event = next(item for item in body["approvalEvents"] if item["type"] == "rollback")
+        assert event["reason"] == "质量会议撤回第二版"
+        assert event["fromVersionId"] == "MP-0002"
+        assert event["toVersionId"] == "MP-0001"
+        assert event["studyCode"] == "SYN-FICTION-MIST-001"
+        for key in ("reason", "fromVersionId", "toVersionId", "studyCode", "sourceHash"):
+            assert f"{key} {event[key]}" in body["markdown"]
+        assert "质量会议撤回第二版" in markdown_file.text
+    assert client.get("/api/ctq/versions/MP-0002/export").json()["status"] == "rolled_back"
+    assert client.get("/api/ctq/versions/MP-0001/export").json()["lineageRole"] == "current"
     _same_freeze(before)

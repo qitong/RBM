@@ -36,7 +36,7 @@ function archiveDocument(versionId: string, lineageRole: 'current' | 'historical
     '- decision: CD-01 · rejected · 驳回 · unit null · warning null · action null · appliesToSdPreset false · 不写入 SD 预设',
     '',
     '## 审批事件轨迹',
-    `- event: EV-${versionId === 'MP-0002' ? '0004' : '0002'} · approve · ${APPROVED_AT} · 审阅员-合成乙 · versionId ${versionId} · draftId DR-0002`,
+    `- event: EV-${versionId === 'MP-0002' ? '0004' : '0002'} · approve · ${APPROVED_AT} · 审阅员-合成乙 · versionId ${versionId} · draftId DR-0002 · previousVersionId ${versionId === 'MP-0002' ? 'MP-0001' : 'null'} · fromVersionId null · toVersionId null · activeVersionId null · reason null`,
     '',
   ].join('\n')
   return {

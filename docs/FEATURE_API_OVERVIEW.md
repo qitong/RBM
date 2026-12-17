@@ -62,7 +62,7 @@ CI：`pull_request` 和 push `main` 都跑后端 pytest，以及前端的安装�
 
 ### 归档已批准的合成监测计划
 
-用途：为一条已批准的 `SYN-*` CtQ 监测计划版本导出只读 JSON 与 Markdown，并在 `/ctq-plan` 打开同一份内容的只读打印视图。调用入口：`GET /api/ctq/versions/{versionId}/export`，可选字面量 `format=json` 或 `format=markdown`，以及可选且必须匹配该版本的 `studyCode`。主要输出：当前生效与历史已批准谱系、批准人、候选采纳或驳回、原始 `SD` 与 `百分比`/`%` 单位、是否写入 SD 预设、审批事件和 UTC 导出时间。失败状态：草稿、不存在的版本、非 `SYN-*`、研究不匹配、未知、重复或百分号编码查询返回 HTTP 422，不回退到别的版本。权限或前提：无鉴权，只读，不写回 CtQ 计划文件或 RBQM 阈值存储。证据：`backend/src/ctq/archive.py` 与 `frontend/src/ctq/CtqPlanArchive.tsx`。
+用途：为一条已批准的 `SYN-*` CtQ 监测计划版本导出只读 JSON 与 Markdown，并在 `/ctq-plan` 打开同一份内容的只读打印视图。调用入口：`GET /api/ctq/versions/{versionId}/export`，可选字面量 `format=json` 或 `format=markdown`，以及可选且必须匹配该版本的 `studyCode`。主要输出：当前生效与历史已批准谱系、批准人、明确采纳、明确驳回、部分请求中的未决定，以及缺少决定表的历史未记录、原始 `SD` 与 `百分比`/`%` 单位、是否写入 SD 预设、含回滚原因和关联版本的审批事件、UTC 导出时间。`format=json` 仍返回 JSON 文档；`format=markdown` 的正文是 Markdown，`Content-Type` 为 `text/markdown`。失败状态：草稿、不存在的版本、非 `SYN-*`、研究不匹配、未知、重复或百分号编码查询返回 HTTP 422，不回退到别的版本。权限或前提：无鉴权，只读，不写回 CtQ 计划文件或 RBQM 阈值存储。证据：`backend/src/ctq/archive.py` 与 `frontend/src/ctq/CtqPlanArchive.tsx`。
 
 ### 反复越界生成一条待确认研究级候选
 

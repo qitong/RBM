@@ -194,7 +194,7 @@ export default function CtqPlanArchive({ versions }: { versions: ArchiveVersionR
           <div className="flex flex-col gap-1 mt-3">
             {printDoc.approvalEvents.map((event) => (
               <p key={event.eventId} className="text-small">
-                事件 {event.eventId} · {event.type} · {event.at} · {event.operator ?? 'null'}
+                事件 {event.eventId} · {event.type} · {event.at} · {event.operator ?? 'null'} · versionId {event.versionId ?? 'null'} · previousVersionId {event.previousVersionId ?? 'null'} · fromVersionId {event.fromVersionId ?? 'null'} · toVersionId {event.toVersionId ?? 'null'} · activeVersionId {event.activeVersionId ?? 'null'} · reason {event.reason ?? 'null'}
               </p>
             ))}
           </div>
