@@ -334,6 +334,25 @@ class Store:
             study_filter=study_id,
         )
 
+    def capa_evidence_readiness(
+        self,
+        *,
+        study_id: str | None = None,
+        readiness: str | None = None,
+    ) -> dict[str, Any]:
+        from src.rbqm.capa_evidence import build_capa_evidence_readiness
+
+        return build_capa_evidence_readiness(
+            study=self._state.get("study"),
+            risks=self._state["risks"],
+            actions=self._state["actions"],
+            tasks=self._state["tasks"],
+            candidates=self._state["studyCandidates"],
+            missing_close_fields=self._missing_close_fields,
+            study_filter=study_id,
+            readiness_filter=readiness,
+        )
+
     def export_review_pack(self, subject_id: str) -> dict[str, Any]:
         from src.rbqm.review_pack import (
             REVIEW_CANDIDATE_STATUSES,

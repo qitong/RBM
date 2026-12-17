@@ -1,4 +1,4 @@
-import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal } from 'lucide-react'
+import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListChecks, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal } from 'lucide-react'
 import { NavLink, Route, Routes, Navigate, useLocation } from 'react-router-dom'
 import { ThresholdProvider } from './context/ThresholdContext'
 import GlobalDashboard from './components/GlobalDashboard'
@@ -11,6 +11,7 @@ import InvestigatorList from './components/InvestigatorList'
 import InvestigatorProfile from './components/InvestigatorProfile'
 import ForecastChart from './components/ForecastChart'
 import CapaEfficiency from './components/CapaEfficiency'
+import CapaEvidenceBoard from './components/CapaEvidenceBoard'
 import TaskCenter from './components/TaskCenter'
 import SubjectProfiles from './components/SubjectProfiles'
 import DataQuality from './components/DataQuality'
@@ -29,6 +30,7 @@ const TAB_TITLES: Record<string, string> = {
   '/correlation': 'PD \u00D7 Query \u76F8\u5173\u6027',
   '/investigators': '\u7814\u7A76\u8005\u753B\u50CF',
   '/capa': 'CAPA \u6548\u7387\u5206\u6790',
+  '/capa/evidence': 'CAPA \u95ed\u73af\u8bc1\u636e',
   '/tasks': '\u5de5\u5355\u4e2d\u5fc3',
   '/subjects': '\u53d7\u8bd5\u8005\u753b\u50cf',
   '/data-quality': '\u6570\u636e\u8d28\u91cf',
@@ -41,10 +43,11 @@ const TAB_TITLES: Record<string, string> = {
   '/resource-optimizer': '资源约束阈值寻优',
 }
 
-function NavItem({ to, icon: Icon, label }: { to: string; icon: React.ComponentType<{ size?: number }>; label: string }) {
+function NavItem({ to, icon: Icon, label, end }: { to: string; icon: React.ComponentType<{ size?: number }>; label: string; end?: boolean }) {
   return (
     <NavLink
       to={to}
+      end={end}
       className={({ isActive }) =>
         `nav-link flex items-center gap-3 w-full px-3 py-2 transition-all duration-200 ${
           isActive ? 'active' : ''
@@ -80,7 +83,8 @@ function App() {
             <NavItem to="/benchmark" icon={BarChart3} label="中心间横向对比" />
             <NavItem to="/correlation" icon={GitCompareArrows} label="PD × Query 相关性" />
             <NavItem to="/investigators" icon={Users} label="研究者画像" />
-            <NavItem to="/capa" icon={ClipboardCheck} label="CAPA 效率分析" />
+            <NavItem to="/capa" icon={ClipboardCheck} label="CAPA 效率分析" end />
+            <NavItem to="/capa/evidence" icon={ListChecks} label="CAPA 闭环证据" />
             <NavItem to="/tasks" icon={ListTodo} label="工单中心" />
             <NavItem to="/subjects" icon={UserRound} label="受试者画像" />
             <NavItem to="/data-quality" icon={DatabaseZap} label="数据质量" />
@@ -121,6 +125,7 @@ function App() {
               <Route path="/investigators/:invId" element={<InvestigatorProfile />} />
               <Route path="/forecast/:siteId" element={<ForecastChart />} />
               <Route path="/capa" element={<CapaEfficiency />} />
+              <Route path="/capa/evidence" element={<CapaEvidenceBoard />} />
               <Route path="/tasks" element={<TaskCenter />} />
               <Route path="/subjects" element={<SubjectProfiles />} />
               <Route path="/data-quality" element={<DataQuality />} />

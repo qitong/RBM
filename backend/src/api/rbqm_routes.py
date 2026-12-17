@@ -6,6 +6,11 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from src.rbqm.capa_evidence import (
+    READINESS_CODES,
+    capa_evidence_filename,
+    render_capa_evidence_markdown,
+)
 from src.rbqm.resource_optimizer import evaluate_resource_optimizer
 from src.rbqm.review_pack import render_review_markdown
 from src.rbqm.review_summary import render_review_summary_markdown
@@ -15,6 +20,7 @@ from src.rbqm.synthetic import DISCLAIMER
 _EXPORT_FORMATS = frozenset({"json", "markdown"})
 _SUMMARY_QUERY_KEYS = frozenset({"studyId", "format"})
 _EXPORT_QUERY_KEYS = frozenset({"format"})
+_CAPA_EVIDENCE_QUERY_KEYS = frozenset({"studyId", "readiness", "format"})
 
 router = APIRouter()
 
@@ -122,6 +128,59 @@ def _parse_literal_export_query(
     return seen.get("format", "json"), seen.get("studyId")
 
 
+def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str | None]:
+    """Literal studyId, readiness, and format. Encoded keys and values are rejected."""
+    raw_query = _scope_query_string(request)
+    if raw_query == "":
+        return "json", None, None
+    segments = raw_query.split("&")
+    if any(not seg or "=" not in seg for seg in segments):
+        raise RbqmError(422, "INVALID_CAPA_EVIDENCE_QUERY", "CAPA 闭环证据查询参数格式非法，已拒绝请求。")
+    seen: dict[str, str] = {}
+    for segment in segments:
+        key, value = segment.split("=", 1)
+        if "%" in key or "+" in key or key not in _CAPA_EVIDENCE_QUERY_KEYS:
+            raise RbqmError(
+                422,
+                "UNKNOWN_QUERY_PARAM",
+                "CAPA 闭环证据仅支持可选单值 studyId、readiness 与 format 参数，未知查询参数已拒绝。",
+            )
+        if key in seen:
+            if key == "format":
+                raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
+            if key == "studyId":
+                raise RbqmError(
+                    422,
+                    "MULTIPLE_STUDY_FILTERS",
+                    "CAPA 闭环证据不支持重复传入多个 studyId 参数，请求已拒绝。",
+                )
+            raise RbqmError(
+                422,
+                "DUPLICATE_READINESS",
+                "CAPA 闭环证据不支持重复传入多个 readiness 参数，请求已拒绝。",
+            )
+        if key == "format" and value not in _EXPORT_FORMATS:
+            raise RbqmError(
+                422,
+                "INVALID_EXPORT_FORMAT",
+                "format 仅支持字面量 json 或 markdown，非法参数已拒绝。",
+            )
+        if key == "studyId" and ("%" in value or "+" in value):
+            raise RbqmError(
+                422,
+                "NON_SYNTHETIC_STUDY",
+                "仅允许核查 SYN-* 完全合成研究或字面量 ALL，非合成或编码研究号已拒绝。",
+            )
+        if key == "readiness" and ("%" in value or "+" in value or value not in READINESS_CODES):
+            raise RbqmError(
+                422,
+                "INVALID_READINESS_FILTER",
+                "readiness 仅支持字面量就绪枚举，未知或编码筛选已拒绝。",
+            )
+        seen[key] = value
+    return seen.get("format", "json"), seen.get("studyId"), seen.get("readiness")
+
+
 def _reject_encoded_export_subject(request: Request, subject_id: str) -> None:
     raw = request.scope.get("raw_path", b"")
     text = raw.decode("latin-1") if isinstance(raw, bytes) else ""
@@ -214,6 +273,45 @@ def actions():
 @router.get("/api/rbqm/capa/efficiency")
 def efficiency():
     return envelope(get_store().efficiency())
+
+
+@router.get("/api/rbqm/capa/evidence-readiness")
+def capa_evidence_readiness(request: Request):
+    try:
+        selected_format, selected_study, selected_readiness = _parse_capa_evidence_query(request)
+        document = get_store().capa_evidence_readiness(
+            study_id=selected_study,
+            readiness=selected_readiness,
+        )
+        if selected_format == "json":
+            return envelope(document)
+        exported_at = _utc_export_stamp()
+        scope = str(document["studyFilter"])
+        filename = capa_evidence_filename(scope, document.get("readinessFilter"), "md")
+        markdown = render_capa_evidence_markdown(document, exported_at=exported_at)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "isSynthetic": True,
+                "dataSourceMode": "synthetic",
+                "readOnly": True,
+                "autoCloseDisabled": True,
+                "autoInferenceDisabled": True,
+                "siteScoringDisabled": True,
+                "humanDecisionRetained": True,
+                "format": "markdown",
+                "filename": filename,
+                "contentType": "text/markdown; charset=utf-8",
+                "exportedAt": exported_at,
+                "studyFilter": scope,
+                "readinessFilter": document.get("readinessFilter"),
+                "markdown": markdown,
+            },
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except RbqmError as error:
+        return _fail(error)
 
 
 @router.get("/api/rbqm/audit")

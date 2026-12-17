@@ -1,0 +1,294 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import { ApiError } from '../api/client'
+import { DataSourceProvider } from '../context/DataSourceContext'
+import App from '../App'
+import CapaEvidenceBoard from '../components/CapaEvidenceBoard'
+import offlineSnapshot from '../../public/api/rbqm-offline.json'
+import allMarkdown from './fixtures/capa-evidence-all.md?raw'
+import studyMarkdown from './fixtures/capa-evidence-study.md?raw'
+import readyMarkdown from './fixtures/capa-evidence-ready-empty.md?raw'
+import {
+  buildCapaEvidencePath,
+  buildCapaEvidenceReadiness,
+  capaEvidenceFilename,
+  evaluateCapaEvidenceStatic,
+  fetchCapaEvidence,
+  renderCapaEvidenceMarkdown,
+  type CapaEvidenceData,
+} from '../rbqm/capaEvidenceStatic'
+
+const datasets = offlineSnapshot.datasets as unknown as Record<string, CapaEvidenceData>
+
+function renderBoard() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <CapaEvidenceBoard />
+    </QueryClientProvider>,
+  )
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function installApi(options?: { fail?: boolean; status?: number }) {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (options?.fail) throw new Error('offline')
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const url = new URL(raw, 'http://localhost')
+    const studyId = url.searchParams.get('studyId')
+    const readiness = url.searchParams.get('readiness')
+    if (options?.status === 422 || studyId === 'SYN-NO-SUCH') {
+      return jsonResponse({
+        ok: false,
+        code: 'UNKNOWN_SYNTHETIC_STUDY',
+        message: '当前合成数据集中不存在该 SYN-* 研究记录，已拒绝返回空看板。',
+      }, 422)
+    }
+    const data = evaluateCapaEvidenceStatic(studyId, readiness)
+    if (url.searchParams.get('format') === 'markdown') {
+      const exportedAt = '2026-12-17T03:00:00Z'
+      return jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        readOnly: true,
+        autoCloseDisabled: true,
+        autoInferenceDisabled: true,
+        siteScoringDisabled: true,
+        humanDecisionRetained: true,
+        format: 'markdown',
+        filename: capaEvidenceFilename(data.studyFilter, data.readinessFilter, 'md'),
+        contentType: 'text/markdown; charset=utf-8',
+        exportedAt,
+        studyFilter: data.studyFilter,
+        readinessFilter: data.readinessFilter,
+        markdown: renderCapaEvidenceMarkdown(data, exportedAt),
+      })
+    }
+    return jsonResponse({
+      ok: true,
+      isSynthetic: true,
+      dataSourceMode: 'synthetic',
+      fallbackActive: false,
+      disclaimer: data.disclaimer,
+      data,
+    })
+  }))
+}
+
+beforeEach(() => {
+  delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('CAPA evidence static contract', () => {
+  it('matches the frozen API snapshot for ALL and SYN-STUDY-001', () => {
+    expect(evaluateCapaEvidenceStatic('ALL', null)).toEqual(datasets['/api/rbqm/capa/evidence-readiness'])
+    expect(evaluateCapaEvidenceStatic(null, null)).toEqual(datasets['/api/rbqm/capa/evidence-readiness?studyId=ALL'])
+    expect(evaluateCapaEvidenceStatic('SYN-STUDY-001', null)).toEqual(
+      datasets['/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001'],
+    )
+    const all = evaluateCapaEvidenceStatic('ALL', null)
+    expect(all.readOnly).toBe(true)
+    expect(all.autoCloseDisabled).toBe(true)
+    expect(all.autoInferenceDisabled).toBe(true)
+    expect(all.siteScoringDisabled).toBe(true)
+    expect(all.totals.multiGapCount).toBe(6)
+    expect(all.items.every((item) => item.readinessCodes.length === 3)).toBe(true)
+  })
+
+  it('renders the same markdown archive as the Python exporter', () => {
+    const stamp = '2026-12-17T03:00:00Z'
+    expect(renderCapaEvidenceMarkdown(evaluateCapaEvidenceStatic('ALL', null), stamp)).toBe(allMarkdown)
+    expect(renderCapaEvidenceMarkdown(evaluateCapaEvidenceStatic('SYN-STUDY-001', null), stamp)).toBe(studyMarkdown)
+    expect(renderCapaEvidenceMarkdown(
+      evaluateCapaEvidenceStatic('SYN-STUDY-001', 'ready_for_human_close'),
+      stamp,
+    )).toBe(readyMarkdown)
+  })
+
+  it('counts simultaneous gaps, a ready record, and linked CAPA without a dirty site', () => {
+    const board = buildCapaEvidenceReadiness(
+      [
+        {
+          id: 'RSK-MULTI',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          status: 'Under_RCA',
+          title: '多项缺失',
+          rootCause: '   ',
+          assignee: null,
+          effectivenessNote: '',
+          capaId: 'CAPA-MULTI',
+        },
+        {
+          id: 'RSK-READY',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          status: 'Effectiveness_Check',
+          title: '待人工关闭',
+          rootCause: '合成根因',
+          assignee: '合成CRA-甲',
+          effectivenessNote: '合成复核',
+          capaId: 'CAPA-READY',
+          taskId: 'TASK-READY',
+        },
+        {
+          id: 'RSK-CLOSED',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          status: 'Closed',
+          rootCause: '合成根因',
+          assignee: '合成CRA-甲',
+          effectivenessNote: '合成复核',
+        },
+      ],
+      [
+        { id: 'CAPA-READY', riskId: 'RSK-READY', siteId: 'SYN-SITE-101', summary: '待人工关闭' },
+        { id: 'CAPA-DIRTY', riskId: 'RSK-READY', siteId: 'REAL-SITE-1', summary: '真实试验机密文本不应泄露' },
+        { id: 'CAPA-MULTI', riskId: 'RSK-MULTI', siteId: 'SYN-SITE-101', summary: '仍缺多项' },
+      ],
+      [{ taskId: 'TASK-READY', relatedAlertId: 'RSK-READY', siteId: 'SYN-SITE-101', title: '人工任务' }],
+      'SYN-STUDY-001',
+      null,
+    )
+    expect(board.totals).toMatchObject({
+      openRiskCount: 2,
+      readyForHumanCloseCount: 1,
+      multiGapCount: 1,
+      linkedActionCount: 2,
+      linkedTaskCount: 1,
+    })
+    const ready = board.items.find((item) => item.riskId === 'RSK-READY')
+    expect(ready?.readinessCodes).toEqual(['ready_for_human_close'])
+    expect(ready?.actions.map((action) => action.id)).toEqual(['CAPA-READY'])
+    expect(JSON.stringify(board)).not.toContain('真实试验机密文本')
+    expect(board.items.some((item) => item.riskId === 'RSK-CLOSED')).toBe(false)
+    const filtered = buildCapaEvidenceReadiness(
+      [
+        {
+          id: 'RSK-MULTI',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          status: 'Detected',
+          rootCause: null,
+          assignee: null,
+          effectivenessNote: null,
+        },
+      ],
+      [],
+      [],
+      'ALL',
+      'ready_for_human_close',
+    )
+    expect(filtered.matchedCount).toBe(0)
+    expect(filtered.totals.openRiskCount).toBe(1)
+    expect(() => evaluateCapaEvidenceStatic('REAL-STUDY-1', null)).toThrow(ApiError)
+    expect(() => evaluateCapaEvidenceStatic('SYN-NO-SUCH', null)).toThrow(ApiError)
+    expect(() => buildCapaEvidencePath('ALL', 'not-a-status')).toThrow(ApiError)
+  })
+})
+
+describe('CapaEvidenceBoard', () => {
+  it('shows a loading state while the request is pending', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    renderBoard()
+    expect(screen.getByText('加载中…')).toBeInTheDocument()
+  })
+
+  it('shows an error and does not advertise offline mode when the request fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')))
+    renderBoard()
+    expect(await screen.findByTestId('capa-evidence-error')).toHaveTextContent('无法加载 CAPA 闭环证据看板')
+    expect(screen.queryByTestId('capa-evidence-offline-badge')).not.toBeInTheDocument()
+  })
+
+  it('renders ALL counts, simultaneous gaps, and no close or score action', async () => {
+    installApi()
+    renderBoard()
+    expect(await screen.findByTestId('capa-kpi-openRiskCount')).toHaveTextContent('6')
+    expect(screen.getByTestId('capa-kpi-multi')).toHaveTextContent('6')
+    expect(screen.getByTestId('capa-kpi-ready')).toHaveTextContent('0')
+    const items = screen.getByTestId('capa-evidence-items')
+    expect(within(items).getAllByText('RSK-KRI-101').length).toBeGreaterThan(0)
+    expect(within(items).getAllByText('缺人工根因、缺责任人/CAPA、缺有效性验证').length).toBe(6)
+    expect(screen.getAllByText('三项闭环证据齐备待人工复核关闭').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: /关闭|自动补|打分|批量/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('capa-evidence-synthetic-banner')).toHaveTextContent('保留人工决定')
+  })
+
+  it('filters by study and readiness, including an empty ready list', async () => {
+    installApi()
+    renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+    fireEvent.change(screen.getByTestId('capa-evidence-study'), { target: { value: 'SYN-STUDY-001' } })
+    await waitFor(() => expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('4'))
+    expect(screen.queryByTestId('capa-evidence-row-RSK-KRI-01')).not.toBeInTheDocument()
+    expect(screen.getByTestId('capa-evidence-row-RSK-QTL-001')).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'ready_for_human_close' } })
+    expect(await screen.findByTestId('capa-evidence-empty')).toBeInTheDocument()
+    expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('4')
+    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'missing_root_cause' } })
+    expect(await screen.findByTestId('capa-evidence-row-RSK-KRI-101')).toBeInTheDocument()
+  })
+
+  it('uses the explicit offline evaluator when VITE_RBQM_STATIC_FALLBACK=1 and keeps a 422', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    installApi({ fail: true })
+    renderBoard()
+    expect(await screen.findByTestId('capa-evidence-offline-badge')).toBeInTheDocument()
+    expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('6')
+    const offline = await fetchCapaEvidence('ALL', null)
+    expect(offline.fallbackActive).toBe(true)
+    expect(offline.data).toEqual(datasets['/api/rbqm/capa/evidence-readiness'])
+
+    installApi({ status: 422 })
+    await expect(fetchCapaEvidence('SYN-NO-SUCH', null)).rejects.toMatchObject({ status: 422 })
+  })
+
+  it('exports markdown that matches the archive renderer', async () => {
+    installApi()
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      blobs.push(value as Blob)
+      return 'blob:capa'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+    fireEvent.click(screen.getByRole('button', { name: '导出闭环待办 Markdown' }))
+    await waitFor(() => expect(blobs).toHaveLength(1))
+    expect(await blobs[0].text()).toBe(allMarkdown)
+    expect(screen.queryByTestId('capa-evidence-export-error')).not.toBeInTheDocument()
+  })
+})
+
+describe('CAPA evidence route', () => {
+  it('opens the board from the CAPA entry', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <DataSourceProvider>
+          <MemoryRouter initialEntries={['/capa/evidence']}>
+            <App />
+          </MemoryRouter>
+        </DataSourceProvider>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('CAPA 闭环证据')
+    expect(screen.getByText('加载中…')).toBeInTheDocument()
+  })
+})
