@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from src.rbqm.capa_evidence import (
@@ -289,25 +289,9 @@ def capa_evidence_readiness(request: Request):
         scope = str(document["studyFilter"])
         filename = capa_evidence_filename(scope, document.get("readinessFilter"), "md")
         markdown = render_capa_evidence_markdown(document, exported_at=exported_at)
-        return JSONResponse(
-            status_code=200,
-            content={
-                "ok": True,
-                "isSynthetic": True,
-                "dataSourceMode": "synthetic",
-                "readOnly": True,
-                "autoCloseDisabled": True,
-                "autoInferenceDisabled": True,
-                "siteScoringDisabled": True,
-                "humanDecisionRetained": True,
-                "format": "markdown",
-                "filename": filename,
-                "contentType": "text/markdown; charset=utf-8",
-                "exportedAt": exported_at,
-                "studyFilter": scope,
-                "readinessFilter": document.get("readinessFilter"),
-                "markdown": markdown,
-            },
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     except RbqmError as error:

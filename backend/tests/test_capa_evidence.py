@@ -112,6 +112,7 @@ def _inject_positive_and_partial(store) -> None:
             "siteId": "SYN-SITE-101",
             "scope": "site_kri",
             "title": "证据齐备仍待人工关闭",
+            "configVersion": "v1",
             "metric": "informed_consent_sd",
             "metricValue": 3.5,
             "status": "Effectiveness_Check",
@@ -171,6 +172,7 @@ def _inject_positive_and_partial(store) -> None:
         {
             "id": "CAPA-READY",
             "riskId": "RSK-CAPA-READY",
+            "studyId": STUDY_ID,
             "siteId": "SYN-SITE-101",
             "category": "知情同意",
             "openDate": "2026-11-20",
@@ -203,10 +205,11 @@ def _inject_positive_and_partial(store) -> None:
         },
     ])
     store._state["tasks"].append({
-        "taskId": "TASK-CAPA-READY",
-        "title": "合成待人工关闭任务",
-        "relatedAlertId": "RSK-CAPA-READY",
-        "siteId": "SYN-SITE-101",
+            "taskId": "TASK-CAPA-READY",
+            "title": "合成待人工关闭任务",
+            "relatedAlertId": "RSK-CAPA-READY",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
         "siteName": "SYN-SITE-101",
         "assignee": "合成CRA-甲",
         "category": "知情同意",
@@ -225,7 +228,8 @@ def test_all_and_study_boards_match_close_gate_and_risk_detail():
     assert board["generatedAt"] == "2026-11-18T03:00:00Z"
     assert board["totals"] == {
         "openRiskCount": 6,
-        "readyForHumanCloseCount": 0,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
         "missingRootCauseCount": 6,
         "missingOwnerCapaCount": 6,
         "missingEffectivenessCount": 6,
@@ -269,11 +273,19 @@ def test_all_and_study_boards_match_close_gate_and_risk_detail():
         for key in ("rootCause", "assignee", "effectivenessNote", "status", "studyId", "taskId", "capaId"):
             assert item[key] == detail[key]
         assert item["humanCloseRequired"] is True
+        assert item["evidenceComplete"] is False
+        assert item["closeAllowed"] is False
         assert item["actions"] == []
         assert item["tasks"] == []
     _assert_no_scores(board)
     labels = [row["label"] for row in board["categories"]]
-    assert labels == ["三项闭环证据齐备待人工复核关闭", "缺人工根因", "缺责任人/CAPA", "缺有效性验证"]
+    assert labels == [
+        "三项闭环证据齐备",
+        "当前状态允许人工关闭",
+        "缺人工根因",
+        "缺责任人/CAPA",
+        "缺有效性验证",
+    ]
 
 
 def test_positive_ready_partial_and_simultaneous_gaps_follow_the_close_gate():
@@ -287,7 +299,9 @@ def test_positive_ready_partial_and_simultaneous_gaps_follow_the_close_gate():
         next(risk for risk in store._state["risks"] if risk["id"] == "RSK-CAPA-READY"),
         {},
     ) == []
-    assert ready["readinessCodes"] == ["ready_for_human_close"]
+    assert ready["readinessCodes"] == ["evidence_complete", "close_allowed"]
+    assert ready["evidenceComplete"] is True
+    assert ready["closeAllowed"] is True
     assert ready["missingCloseFields"] == []
     assert ready["status"] == "Effectiveness_Check"
     assert [action["id"] for action in ready["actions"]] == ["CAPA-READY"]
@@ -296,9 +310,19 @@ def test_positive_ready_partial_and_simultaneous_gaps_follow_the_close_gate():
     assert "真实试验机密文本" not in json.dumps(ready, ensure_ascii=False)
 
     unlinked = by_id["RSK-CAPA-READY-NO-LINK"]
-    assert unlinked["readinessCodes"] == ["ready_for_human_close"]
+    assert unlinked["readinessCodes"] == ["evidence_complete"]
+    assert unlinked["evidenceComplete"] is True
+    assert unlinked["closeAllowed"] is False
     assert unlinked["actions"] == []
     assert unlinked["capaId"] is None
+    blocked = client.post(
+        "/api/rbqm/risks/RSK-CAPA-READY-NO-LINK/transitions",
+        json={"toStatus": "Closed", "operator": "reviewer"},
+    )
+    assert blocked.status_code == 422
+    assert blocked.json()["code"] == "ILLEGAL_TRANSITION"
+    assert blocked.json()["missing"] == []
+    assert client.get("/api/rbqm/risks/RSK-CAPA-READY-NO-LINK").json()["data"]["risk"]["status"] == "Detected"
 
     multi = by_id["RSK-CAPA-MULTI"]
     assert multi["missingCloseFields"] == ["rootCause", "assignee", "effectivenessNote"]
@@ -318,15 +342,23 @@ def test_positive_ready_partial_and_simultaneous_gaps_follow_the_close_gate():
     assert owner["readinessCodes"] == ["missing_owner_capa"]
     assert owner["rootCause"] == "合成根因：已录入。"
 
-    ready_only = _get("?studyId=SYN-STUDY-001&readiness=ready_for_human_close")
-    assert [item["riskId"] for item in ready_only["items"]] == [
+    complete_only = _get("?studyId=SYN-STUDY-001&readiness=evidence_complete")
+    assert [item["riskId"] for item in complete_only["items"]] == [
         "RSK-CAPA-READY",
         "RSK-CAPA-READY-NO-LINK",
     ]
-    assert ready_only["totals"]["readyForHumanCloseCount"] == 2
-    assert ready_only["totals"]["multiGapCount"] == 5
-    assert ready_only["matchedCount"] == 2
-    assert ready_only["readinessFilter"] == "ready_for_human_close"
+    assert complete_only["totals"]["evidenceCompleteCount"] == 2
+    assert complete_only["totals"]["closeAllowedCount"] == 1
+    assert complete_only["totals"]["multiGapCount"] == 5
+    close_only = _get("?studyId=SYN-STUDY-001&readiness=close_allowed")
+    assert [item["riskId"] for item in close_only["items"]] == ["RSK-CAPA-READY"]
+    allowed = client.post(
+        "/api/rbqm/risks/RSK-CAPA-READY/transitions",
+        json={"toStatus": "Closed", "operator": "reviewer"},
+    )
+    assert allowed.status_code == 200, allowed.text
+    after = _get("?studyId=SYN-STUDY-001&readiness=close_allowed")
+    assert "RSK-CAPA-READY" not in [item["riskId"] for item in after["items"]]
 
     root_only = _get("?readiness=missing_root_cause")
     root_ids = [item["riskId"] for item in root_only["items"]]
@@ -354,7 +386,7 @@ def test_queries_filters_and_exports_do_not_write_store_or_ctq_plan():
         "?studyId=SYN-STUDY-001&readiness=missing_root_cause",
         "?format=json",
         "?format=markdown",
-        "?studyId=SYN-STUDY-001&readiness=ready_for_human_close&format=markdown",
+        "?studyId=SYN-STUDY-001&readiness=close_allowed&format=markdown",
         "?studyId=REAL-STUDY-88",
         "?studyId=SYN-STUDY-009",
         "?readiness=not-a-status",
@@ -390,7 +422,8 @@ def test_invalid_study_readiness_and_encoded_queries_are_422():
         ("?studyId=SYN-NO-SUCH", "UNKNOWN_SYNTHETIC_STUDY"),
         ("?readiness=closed", "INVALID_READINESS_FILTER"),
         ("?readiness=", "INVALID_READINESS_FILTER"),
-        ("?readiness=ready_for_human_close&readiness=missing_root_cause", "DUPLICATE_READINESS"),
+        ("?readiness=ready_for_human_close", "INVALID_READINESS_FILTER"),
+        ("?readiness=evidence_complete&readiness=close_allowed", "DUPLICATE_READINESS"),
         ("?studyId=SYN-STUDY-001&studyId=ALL", "MULTIPLE_STUDY_FILTERS"),
         ("?format=markdown&format=json", "DUPLICATE_FORMAT"),
         ("?format=md", "INVALID_EXPORT_FORMAT"),
@@ -418,14 +451,20 @@ def test_invalid_study_readiness_and_encoded_queries_are_422():
 def test_markdown_archive_lists_gaps_without_closing_or_scoring():
     response = client.get("/api/rbqm/capa/evidence-readiness?format=markdown")
     assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["filename"] == capa_evidence_filename("ALL", None, "md")
-    assert body["contentType"] == "text/markdown; charset=utf-8"
-    assert body["autoCloseDisabled"] is True
-    assert body["studyFilter"] == "ALL"
-    assert body["readinessFilter"] is None
-    markdown = body["markdown"]
+    assert response.headers["content-type"].startswith("text/markdown")
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="{capa_evidence_filename("ALL", None, "md")}"'
+    )
+    markdown = response.text
     assert markdown.startswith(f"# {CAPA_EVIDENCE_ARCHIVE_WATERMARK}\n")
+    assert not markdown.startswith("{")
+    json_response = client.get("/api/rbqm/capa/evidence-readiness?format=json")
+    assert json_response.status_code == 200
+    assert json_response.headers["content-type"].startswith("application/json")
+    assert json_response.json()["ok"] is True
+    omitted = client.get("/api/rbqm/capa/evidence-readiness")
+    assert omitted.headers["content-type"].startswith("application/json")
+    assert omitted.json()["data"]["studyFilter"] == "ALL"
     assert "- autoCloseDisabled: true" in markdown
     assert "- openRiskCount: 6" in markdown
     assert "- multiGapCount: 6" in markdown
@@ -433,6 +472,11 @@ def test_markdown_archive_lists_gaps_without_closing_or_scoring():
     assert "label=缺人工根因" in markdown
     assert "### RSK-KRI-101" in markdown
     assert "### RSK-KRI-HIST" not in markdown
+    assert "- rootCause: null" in markdown
+    assert "- evidenceComplete: false" in markdown
+    assert "- closeAllowed: false" in markdown
+    assert "- actionCount: 0" in markdown
+    assert "- taskCount: 0" in markdown
     assert "- humanCloseRequired: true" in markdown
     assert "不自动关闭，不自动补根因，不对中心打分" in markdown
     assert "ranking" not in markdown.lower()
@@ -443,12 +487,13 @@ def test_markdown_archive_lists_gaps_without_closing_or_scoring():
         "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001&readiness=missing_effectiveness&format=markdown"
     )
     assert scoped.status_code == 200, scoped.text
-    scoped_body = scoped.json()
-    assert scoped_body["filename"] == capa_evidence_filename("SYN-STUDY-001", "missing_effectiveness", "md")
-    assert "studyFilter: SYN-STUDY-001" in scoped_body["markdown"]
-    assert "readinessFilter: missing_effectiveness" in scoped_body["markdown"]
-    assert "### RSK-KRI-01" not in scoped_body["markdown"]
-    assert "### RSK-QTL-001" in scoped_body["markdown"]
+    assert scoped.headers["content-disposition"] == (
+        f'attachment; filename="{capa_evidence_filename("SYN-STUDY-001", "missing_effectiveness", "md")}"'
+    )
+    assert "studyFilter: SYN-STUDY-001" in scoped.text
+    assert "readinessFilter: missing_effectiveness" in scoped.text
+    assert "### RSK-KRI-01" not in scoped.text
+    assert "### RSK-QTL-001" in scoped.text
 
 
 def test_non_synthetic_records_stay_out_of_the_board():
@@ -470,6 +515,100 @@ def test_non_synthetic_records_stay_out_of_the_board():
     assert "REAL-STUDY-88" not in raw
     assert "真实试验机密文本" not in raw
     assert "REAL-STUDY-88" not in board["availableStudies"]
+
+
+def test_cross_study_conflicts_and_unattributed_legacy_records_stay_out():
+    store = get_store()
+    risk = next(item for item in store._state["risks"] if item["id"] == "RSK-KRI-101")
+    risk["capaId"] = "CAPA-OTHER"
+    risk["taskId"] = "TASK-OTHER"
+    risk["rootCause"] = "synthetic owner cause"
+    risk["assignee"] = "synthetic owner"
+    risk["effectivenessNote"] = "synthetic verified"
+    store._state["actions"].append({
+        "id": "CAPA-OTHER",
+        "riskId": "RSK-OTHER",
+        "studyId": "SYN-STUDY-002",
+        "siteId": "SYN-SITE-402",
+        "status": "open",
+        "assignee": "other owner",
+        "summary": "other study secret",
+    })
+    store._state["tasks"].append({
+        "taskId": "TASK-OTHER",
+        "relatedAlertId": "RSK-OTHER",
+        "studyId": "SYN-STUDY-002",
+        "siteId": "SYN-SITE-402",
+        "title": "other study secret task",
+        "status": "To Do",
+        "assignee": "other owner",
+        "dueDate": "2026-12-02T00:00:00Z",
+    })
+    store._state["actions"].append({
+        "id": "CAPA-SITE-ONLY",
+        "riskId": None,
+        "siteId": "SYN-SITE-101",
+        "status": "open",
+        "summary": "legacy site only",
+    })
+    store._state["actions"].append({
+        "id": "CAPA-LEGACY",
+        "riskId": None,
+        "siteId": "SYN-SITE-105",
+        "status": "open",
+        "assignee": "合成CRA-乙",
+        "summary": "legacy attributed capa",
+    })
+    legacy_risk = next(item for item in store._state["risks"] if item["id"] == "RSK-KRI-105")
+    legacy_risk["capaId"] = "CAPA-LEGACY"
+    store._state["actions"].append({
+        "id": "CAPA-SITE-CONFLICT",
+        "riskId": "RSK-KRI-105",
+        "studyId": STUDY_ID,
+        "siteId": "SYN-SITE-402",
+        "status": "open",
+        "summary": "same study wrong site",
+    })
+
+    board = _get("?studyId=SYN-STUDY-001")
+    raw = json.dumps(board, ensure_ascii=False)
+    assert "other study secret" not in raw
+    assert "legacy site only" not in raw
+    assert "same study wrong site" not in raw
+    row = next(item for item in board["items"] if item["riskId"] == "RSK-KRI-101")
+    assert row["actions"] == []
+    assert row["tasks"] == []
+    assert row["readinessCodes"] == ["evidence_complete"]
+    assert row["closeAllowed"] is False
+    legacy = next(item for item in board["items"] if item["riskId"] == "RSK-KRI-105")
+    assert [action["id"] for action in legacy["actions"]] == ["CAPA-LEGACY"]
+    assert legacy["actions"][0]["summary"] == "legacy attributed capa"
+
+    other = _get("?studyId=SYN-STUDY-002")
+    assert "other study secret" not in json.dumps(other, ensure_ascii=False)
+
+
+def test_markdown_keeps_review_fields_that_json_contains():
+    store = get_store()
+    _inject_positive_and_partial(store)
+    document = _get("?studyId=SYN-STUDY-001&readiness=close_allowed")
+    response = client.get(
+        "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001&readiness=close_allowed&format=markdown"
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/markdown")
+    markdown = response.text
+    ready = document["items"][0]
+    assert ready["rootCause"] in markdown
+    assert ready["assignee"] in markdown
+    assert ready["effectivenessNote"] in markdown
+    action = ready["actions"][0]
+    task = ready["tasks"][0]
+    for token in (action["summary"], action["status"], action["assignee"], action["id"]):
+        assert token in markdown
+    for token in (task["title"], task["status"], task["assignee"], task["dueDate"], task["taskId"]):
+        assert token in markdown
+    assert "other study secret" not in markdown
 
 
 def test_offline_snapshot_matches_live_all_and_study_boards():

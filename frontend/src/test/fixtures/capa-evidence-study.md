@@ -14,7 +14,8 @@
 
 ## 汇总计数
 - openRiskCount: 4
-- readyForHumanCloseCount: 0
+- evidenceCompleteCount: 0
+- closeAllowedCount: 0
 - missingRootCauseCount: 4
 - missingOwnerCapaCount: 4
 - missingEffectivenessCount: 4
@@ -24,7 +25,8 @@
 - matchedCount: 4
 
 ## 就绪分类
-- category: code=ready_for_human_close · label=三项闭环证据齐备待人工复核关闭 · riskCount=0 · riskIds=
+- category: code=evidence_complete · label=三项闭环证据齐备 · riskCount=0 · riskIds=
+- category: code=close_allowed · label=当前状态允许人工关闭 · riskCount=0 · riskIds=
 - category: code=missing_root_cause · label=缺人工根因 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
 - category: code=missing_owner_capa · label=缺责任人/CAPA · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
 - category: code=missing_effectiveness · label=缺有效性验证 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
@@ -36,44 +38,72 @@
 - siteId: SYN-SITE-101
 - status: Detected
 - title: 知情同意签署合规性
+- rootCause: null
+- assignee: null
+- effectivenessNote: null
 - missingCloseFields: rootCause, assignee, effectivenessNote
 - readinessCodes: missing_root_cause, missing_owner_capa, missing_effectiveness
+- evidenceComplete: false
+- closeAllowed: false
 - capaIds: none
 - taskIds: none
 - humanCloseRequired: true
+- actionCount: 0
+- taskCount: 0
 ### RSK-KRI-105
 - riskId: RSK-KRI-105
 - studyId: SYN-STUDY-001
 - siteId: SYN-SITE-105
 - status: Detected
 - title: 知情同意低报信号
+- rootCause: null
+- assignee: null
+- effectivenessNote: null
 - missingCloseFields: rootCause, assignee, effectivenessNote
 - readinessCodes: missing_root_cause, missing_owner_capa, missing_effectiveness
+- evidenceComplete: false
+- closeAllowed: false
 - capaIds: none
 - taskIds: none
 - humanCloseRequired: true
+- actionCount: 0
+- taskCount: 0
 ### RSK-KRI-MISSING
 - riskId: RSK-KRI-MISSING
 - studyId: SYN-STUDY-001
 - siteId: SYN-SITE-401
 - status: Detected
 - title: 版本缺失的合成信号
+- rootCause: null
+- assignee: null
+- effectivenessNote: null
 - missingCloseFields: rootCause, assignee, effectivenessNote
 - readinessCodes: missing_root_cause, missing_owner_capa, missing_effectiveness
+- evidenceComplete: false
+- closeAllowed: false
 - capaIds: none
 - taskIds: none
 - humanCloseRequired: true
+- actionCount: 0
+- taskCount: 0
 ### RSK-QTL-001
 - riskId: RSK-QTL-001
 - studyId: SYN-STUDY-001
 - siteId: null
 - status: Detected
 - title: 重要方案偏离比例
+- rootCause: null
+- assignee: null
+- effectivenessNote: null
 - missingCloseFields: rootCause, assignee, effectivenessNote
 - readinessCodes: missing_root_cause, missing_owner_capa, missing_effectiveness
+- evidenceComplete: false
+- closeAllowed: false
 - capaIds: none
 - taskIds: none
 - humanCloseRequired: true
+- actionCount: 0
+- taskCount: 0
 
 ## 人工决定
 - decision: 关闭、根因与责任分派保留人工决定。本清单只读，不自动关闭，不自动补根因，不对中心打分。

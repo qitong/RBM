@@ -55,22 +55,13 @@ function installApi(options?: { fail?: boolean; status?: number }) {
     const data = evaluateCapaEvidenceStatic(studyId, readiness)
     if (url.searchParams.get('format') === 'markdown') {
       const exportedAt = '2026-12-17T03:00:00Z'
-      return jsonResponse({
-        ok: true,
-        isSynthetic: true,
-        dataSourceMode: 'synthetic',
-        readOnly: true,
-        autoCloseDisabled: true,
-        autoInferenceDisabled: true,
-        siteScoringDisabled: true,
-        humanDecisionRetained: true,
-        format: 'markdown',
-        filename: capaEvidenceFilename(data.studyFilter, data.readinessFilter, 'md'),
-        contentType: 'text/markdown; charset=utf-8',
-        exportedAt,
-        studyFilter: data.studyFilter,
-        readinessFilter: data.readinessFilter,
-        markdown: renderCapaEvidenceMarkdown(data, exportedAt),
+      const filename = capaEvidenceFilename(data.studyFilter, data.readinessFilter, 'md')
+      return new Response(renderCapaEvidenceMarkdown(data, exportedAt), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`,
+        },
       })
     }
     return jsonResponse({
@@ -114,7 +105,7 @@ describe('CAPA evidence static contract', () => {
     expect(renderCapaEvidenceMarkdown(evaluateCapaEvidenceStatic('ALL', null), stamp)).toBe(allMarkdown)
     expect(renderCapaEvidenceMarkdown(evaluateCapaEvidenceStatic('SYN-STUDY-001', null), stamp)).toBe(studyMarkdown)
     expect(renderCapaEvidenceMarkdown(
-      evaluateCapaEvidenceStatic('SYN-STUDY-001', 'ready_for_human_close'),
+      evaluateCapaEvidenceStatic('SYN-STUDY-001', 'close_allowed'),
       stamp,
     )).toBe(readyMarkdown)
   })
@@ -146,6 +137,18 @@ describe('CAPA evidence static contract', () => {
           taskId: 'TASK-READY',
         },
         {
+          id: 'RSK-EVIDENCE',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          status: 'Detected',
+          title: '证据齐但状态不允许关闭',
+          rootCause: '合成根因',
+          assignee: '合成CRA-甲',
+          effectivenessNote: '合成复核',
+          capaId: 'CAPA-OTHER',
+          taskId: 'TASK-OTHER',
+        },
+        {
           id: 'RSK-CLOSED',
           studyId: 'SYN-STUDY-001',
           siteId: 'SYN-SITE-101',
@@ -156,25 +159,45 @@ describe('CAPA evidence static contract', () => {
         },
       ],
       [
-        { id: 'CAPA-READY', riskId: 'RSK-READY', siteId: 'SYN-SITE-101', summary: '待人工关闭' },
+        { id: 'CAPA-READY', riskId: 'RSK-READY', studyId: 'SYN-STUDY-001', siteId: 'SYN-SITE-101', status: 'Open', assignee: '合成CRA-甲', summary: '待人工关闭' },
         { id: 'CAPA-DIRTY', riskId: 'RSK-READY', siteId: 'REAL-SITE-1', summary: '真实试验机密文本不应泄露' },
-        { id: 'CAPA-MULTI', riskId: 'RSK-MULTI', siteId: 'SYN-SITE-101', summary: '仍缺多项' },
+        { id: 'CAPA-MULTI', riskId: 'RSK-MULTI', studyId: 'SYN-STUDY-001', siteId: 'SYN-SITE-101', summary: '仍缺多项' },
+        { id: 'CAPA-OTHER', riskId: 'RSK-OTHER', studyId: 'SYN-STUDY-002', siteId: 'SYN-SITE-402', summary: 'other study secret' },
+        { id: 'CAPA-LEGACY', riskId: null, siteId: 'SYN-SITE-101', summary: 'legacy site only' },
       ],
-      [{ taskId: 'TASK-READY', relatedAlertId: 'RSK-READY', siteId: 'SYN-SITE-101', title: '人工任务' }],
+      [
+        { taskId: 'TASK-READY', relatedAlertId: 'RSK-READY', studyId: 'SYN-STUDY-001', siteId: 'SYN-SITE-101', title: '人工任务', status: 'Open', assignee: '合成CRA-甲', dueDate: '2026-12-20' },
+        { taskId: 'TASK-OTHER', relatedAlertId: 'RSK-OTHER', studyId: 'SYN-STUDY-002', siteId: 'SYN-SITE-402', title: 'other study secret' },
+      ],
       'SYN-STUDY-001',
       null,
     )
     expect(board.totals).toMatchObject({
-      openRiskCount: 2,
-      readyForHumanCloseCount: 1,
+      openRiskCount: 3,
+      evidenceCompleteCount: 2,
+      closeAllowedCount: 1,
       multiGapCount: 1,
       linkedActionCount: 2,
       linkedTaskCount: 1,
     })
     const ready = board.items.find((item) => item.riskId === 'RSK-READY')
-    expect(ready?.readinessCodes).toEqual(['ready_for_human_close'])
+    expect(ready?.readinessCodes).toEqual(['evidence_complete', 'close_allowed'])
+    expect(ready?.closeAllowed).toBe(true)
     expect(ready?.actions.map((action) => action.id)).toEqual(['CAPA-READY'])
+    const evidenceOnly = board.items.find((item) => item.riskId === 'RSK-EVIDENCE')
+    expect(evidenceOnly?.readinessCodes).toEqual(['evidence_complete'])
+    expect(evidenceOnly?.closeAllowed).toBe(false)
+    expect(evidenceOnly?.actions).toEqual([])
+    expect(evidenceOnly?.tasks).toEqual([])
+    const markdown = renderCapaEvidenceMarkdown(board, '2026-12-17T03:00:00Z')
+    expect(markdown).toContain('- rootCause: 合成根因')
+    expect(markdown).toContain('- assignee: 合成CRA-甲')
+    expect(markdown).toContain('summary=待人工关闭')
+    expect(markdown).toContain('title=人工任务')
+    expect(markdown).toContain('dueDate=2026-12-20')
     expect(JSON.stringify(board)).not.toContain('真实试验机密文本')
+    expect(JSON.stringify(board)).not.toContain('other study secret')
+    expect(JSON.stringify(board)).not.toContain('legacy site only')
     expect(board.items.some((item) => item.riskId === 'RSK-CLOSED')).toBe(false)
     const filtered = buildCapaEvidenceReadiness(
       [
@@ -191,7 +214,7 @@ describe('CAPA evidence static contract', () => {
       [],
       [],
       'ALL',
-      'ready_for_human_close',
+      'close_allowed',
     )
     expect(filtered.matchedCount).toBe(0)
     expect(filtered.totals.openRiskCount).toBe(1)
@@ -220,11 +243,13 @@ describe('CapaEvidenceBoard', () => {
     renderBoard()
     expect(await screen.findByTestId('capa-kpi-openRiskCount')).toHaveTextContent('6')
     expect(screen.getByTestId('capa-kpi-multi')).toHaveTextContent('6')
-    expect(screen.getByTestId('capa-kpi-ready')).toHaveTextContent('0')
+    expect(screen.getByTestId('capa-kpi-evidence')).toHaveTextContent('0')
+    expect(screen.getByTestId('capa-kpi-close')).toHaveTextContent('0')
     const items = screen.getByTestId('capa-evidence-items')
     expect(within(items).getAllByText('RSK-KRI-101').length).toBeGreaterThan(0)
     expect(within(items).getAllByText('缺人工根因、缺责任人/CAPA、缺有效性验证').length).toBe(6)
-    expect(screen.getAllByText('三项闭环证据齐备待人工复核关闭').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('三项闭环证据齐备').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('当前状态允许人工关闭').length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: /关闭|自动补|打分|批量/ })).not.toBeInTheDocument()
     expect(screen.getByTestId('capa-evidence-synthetic-banner')).toHaveTextContent('保留人工决定')
   })
@@ -237,7 +262,7 @@ describe('CapaEvidenceBoard', () => {
     await waitFor(() => expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('4'))
     expect(screen.queryByTestId('capa-evidence-row-RSK-KRI-01')).not.toBeInTheDocument()
     expect(screen.getByTestId('capa-evidence-row-RSK-QTL-001')).toBeInTheDocument()
-    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'ready_for_human_close' } })
+    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'close_allowed' } })
     expect(await screen.findByTestId('capa-evidence-empty')).toBeInTheDocument()
     expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('4')
     fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'missing_root_cause' } })

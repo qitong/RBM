@@ -157,7 +157,8 @@ export default function CapaEvidenceBoard() {
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Kpi testId="capa-kpi-openRiskCount" label="开放合成风险" value={board.totals.openRiskCount} />
-            <Kpi testId="capa-kpi-ready" label="三项齐备待人工关闭" value={board.totals.readyForHumanCloseCount} />
+            <Kpi testId="capa-kpi-evidence" label="三项证据齐备" value={board.totals.evidenceCompleteCount} />
+            <Kpi testId="capa-kpi-close" label="当前允许关闭" value={board.totals.closeAllowedCount} />
             <Kpi testId="capa-kpi-multi" label="多项证据同时缺失" value={board.totals.multiGapCount} />
             <Kpi testId="capa-kpi-links" label="关联 CAPA / 任务" value={`${board.totals.linkedActionCount} / ${board.totals.linkedTaskCount}`} />
           </div>

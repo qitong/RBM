@@ -13,9 +13,14 @@ export const CAPA_EVIDENCE_BANNER_TEXT =
 
 export const CAPA_READINESS_CATALOG = [
   {
-    code: 'ready_for_human_close',
-    label: '三项闭环证据齐备待人工复核关闭',
-    detail: 'rootCause、assignee、effectivenessNote 均已录入，仍须人工决定是否关闭。',
+    code: 'evidence_complete',
+    label: '三项闭环证据齐备',
+    detail: 'rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。',
+  },
+  {
+    code: 'close_allowed',
+    label: '当前状态允许人工关闭',
+    detail: '关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。',
   },
   {
     code: 'missing_root_cause',
@@ -49,6 +54,7 @@ const MARKDOWN_CONTENT_TYPE = 'text/markdown; charset=utf-8'
 const ACTION_KEYS = [
   'id',
   'riskId',
+  'studyId',
   'siteId',
   'category',
   'status',
@@ -63,6 +69,7 @@ const TASK_KEYS = [
   'taskId',
   'title',
   'relatedAlertId',
+  'studyId',
   'siteId',
   'siteName',
   'assignee',
@@ -76,6 +83,7 @@ const TASK_KEYS = [
 export interface CapaLinkedAction {
   id: string
   riskId: string | null
+  studyId: string | null
   siteId: string | null
   category: string | null
   status: string | null
@@ -90,6 +98,7 @@ export interface CapaLinkedTask {
   taskId: string
   title: string | null
   relatedAlertId: string | null
+  studyId: string | null
   siteId: string | null
   siteName: string | null
   assignee: string | null
@@ -117,6 +126,8 @@ export interface CapaEvidenceItem {
   missingCloseFields: string[]
   readinessCodes: string[]
   readinessLabels: string[]
+  evidenceComplete: boolean
+  closeAllowed: boolean
   humanCloseRequired: true
   actions: CapaLinkedAction[]
   tasks: CapaLinkedTask[]
@@ -132,7 +143,8 @@ export interface CapaEvidenceCategory {
 
 export interface CapaEvidenceTotals {
   openRiskCount: number
-  readyForHumanCloseCount: number
+  evidenceCompleteCount: number
+  closeAllowedCount: number
   missingRootCauseCount: number
   missingOwnerCapaCount: number
   missingEffectivenessCount: number
@@ -223,9 +235,33 @@ function missingCloseFields(risk: SeedRecord): string[] {
   return CLOSE_FIELDS.filter((key) => text(risk[key]) === '')
 }
 
-function readinessCodesForMissing(missing: string[]): string[] {
-  if (missing.length === 0) return ['ready_for_human_close']
+function readinessCodesForClose(missing: string[], closeAllowed: boolean): string[] {
+  if (missing.length === 0) {
+    return closeAllowed ? ['evidence_complete', 'close_allowed'] : ['evidence_complete']
+  }
   return CLOSE_FIELDS.filter((key) => missing.includes(key)).map((key) => FIELD_TO_CODE[key])
+}
+
+function attributed(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return null
+  return value
+}
+
+function linkConsistent(risk: SeedRecord, record: SeedRecord, reverseKey: string): boolean {
+  const reverse = attributed(record[reverseKey])
+  if (reverse !== null && reverse !== risk.id) return false
+  const studyId = record.studyId
+  if (studyId != null && (!isCleanSyntheticId(studyId) || studyId !== risk.studyId)) return false
+  const siteId = record.siteId
+  if (siteId != null) {
+    if (!isCleanSyntheticId(siteId)) return false
+    if (risk.siteId != null && siteId !== risk.siteId) return false
+  }
+  return true
+}
+
+function closeAllowedFor(status: unknown, missing: string[]): boolean {
+  return status === 'Effectiveness_Check' && missing.length === 0
 }
 
 function copyFields<T extends string>(record: SeedRecord, keys: readonly T[]): Record<T, unknown> {
@@ -244,10 +280,12 @@ function linkedActions(risk: SeedRecord, actions: SeedRecord[]): CapaLinkedActio
   const seen = new Set<string>()
   const linked: CapaLinkedAction[] = []
   for (const action of actions) {
-    if (!isSyntheticSite(action.siteId)) continue
     const actionId = action.id
-    const matched = action.riskId === riskId || (capaId != null && capaId !== '' && actionId === capaId)
+    const reverse = attributed(action.riskId)
+    const pointed = attributed(capaId) !== null && actionId === capaId
+    const matched = (reverse !== null && reverse === riskId) || pointed
     if (!matched || typeof actionId !== 'string' || seen.has(actionId)) continue
+    if (!linkConsistent(risk, action, 'riskId')) continue
     seen.add(actionId)
     linked.push(copyFields(action, ACTION_KEYS) as unknown as CapaLinkedAction)
   }
@@ -261,10 +299,12 @@ function linkedTasks(risk: SeedRecord, tasks: SeedRecord[]): CapaLinkedTask[] {
   const seen = new Set<string>()
   const linked: CapaLinkedTask[] = []
   for (const task of tasks) {
-    if (!isSyntheticSite(task.siteId)) continue
     const currentId = task.taskId
-    const matched = task.relatedAlertId === riskId || (taskId != null && taskId !== '' && currentId === taskId)
+    const reverse = attributed(task.relatedAlertId)
+    const pointed = attributed(taskId) !== null && currentId === taskId
+    const matched = (reverse !== null && reverse === riskId) || pointed
     if (!matched || typeof currentId !== 'string' || seen.has(currentId)) continue
+    if (!linkConsistent(risk, task, 'relatedAlertId')) continue
     seen.add(currentId)
     linked.push(copyFields(task, TASK_KEYS) as unknown as CapaLinkedTask)
   }
@@ -331,7 +371,8 @@ export function buildCapaEvidenceReadiness(
     if (risk.status === 'Closed') continue
     if (selected != null && risk.studyId !== selected) continue
     const missing = missingCloseFields(risk)
-    const codes = readinessCodesForMissing(missing)
+    const allowed = closeAllowedFor(risk.status, missing)
+    const codes = readinessCodesForClose(missing, allowed)
     scoped.push({
       riskId: String(risk.id),
       studyId: risk.studyId,
@@ -349,6 +390,8 @@ export function buildCapaEvidenceReadiness(
       missingCloseFields: missing,
       readinessCodes: codes,
       readinessLabels: CAPA_READINESS_CATALOG.filter((row) => codes.includes(row.code)).map((row) => row.label),
+      evidenceComplete: missing.length === 0,
+      closeAllowed: allowed,
       humanCloseRequired: true,
       actions: linkedActions(risk, actions),
       tasks: linkedTasks(risk, tasks),
@@ -386,7 +429,8 @@ export function buildCapaEvidenceReadiness(
     generatedAt: generatedAt(risks),
     totals: {
       openRiskCount: scoped.length,
-      readyForHumanCloseCount: buckets.get('ready_for_human_close')?.length ?? 0,
+      evidenceCompleteCount: buckets.get('evidence_complete')?.length ?? 0,
+      closeAllowedCount: buckets.get('close_allowed')?.length ?? 0,
       missingRootCauseCount: buckets.get('missing_root_cause')?.length ?? 0,
       missingOwnerCapaCount: buckets.get('missing_owner_capa')?.length ?? 0,
       missingEffectivenessCount: buckets.get('missing_effectiveness')?.length ?? 0,
@@ -447,7 +491,8 @@ export function renderCapaEvidenceMarkdown(document: CapaEvidenceData, exportedA
     '',
     '## 汇总计数',
     `- openRiskCount: ${totals.openRiskCount}`,
-    `- readyForHumanCloseCount: ${totals.readyForHumanCloseCount}`,
+    `- evidenceCompleteCount: ${totals.evidenceCompleteCount}`,
+    `- closeAllowedCount: ${totals.closeAllowedCount}`,
     `- missingRootCauseCount: ${totals.missingRootCauseCount}`,
     `- missingOwnerCapaCount: ${totals.missingOwnerCapaCount}`,
     `- missingEffectivenessCount: ${totals.missingEffectivenessCount}`,
@@ -480,12 +525,48 @@ export function renderCapaEvidenceMarkdown(document: CapaEvidenceData, exportedA
       `- siteId: ${markdownScalar(item.siteId)}`,
       `- status: ${markdownScalar(item.status)}`,
       `- title: ${markdownScalar(item.title)}`,
+      `- rootCause: ${markdownScalar(item.rootCause)}`,
+      `- assignee: ${markdownScalar(item.assignee)}`,
+      `- effectivenessNote: ${markdownScalar(item.effectivenessNote)}`,
       `- missingCloseFields: ${missing}`,
       `- readinessCodes: ${item.readinessCodes.join(', ')}`,
+      `- evidenceComplete: ${markdownScalar(item.evidenceComplete)}`,
+      `- closeAllowed: ${markdownScalar(item.closeAllowed)}`,
       `- capaIds: ${capaIds}`,
       `- taskIds: ${taskIds}`,
       '- humanCloseRequired: true',
     )
+    if (item.actions.length === 0) {
+      lines.push('- actionCount: 0')
+    } else {
+      for (const action of item.actions) {
+        lines.push(
+          '- action: '
+          + `id=${markdownScalar(action.id)} · `
+          + `studyId=${markdownScalar(action.studyId)} · `
+          + `siteId=${markdownScalar(action.siteId)} · `
+          + `status=${markdownScalar(action.status)} · `
+          + `assignee=${markdownScalar(action.assignee)} · `
+          + `summary=${markdownScalar(action.summary)}`,
+        )
+      }
+    }
+    if (item.tasks.length === 0) {
+      lines.push('- taskCount: 0')
+    } else {
+      for (const task of item.tasks) {
+        lines.push(
+          '- task: '
+          + `taskId=${markdownScalar(task.taskId)} · `
+          + `studyId=${markdownScalar(task.studyId)} · `
+          + `siteId=${markdownScalar(task.siteId)} · `
+          + `title=${markdownScalar(task.title)} · `
+          + `status=${markdownScalar(task.status)} · `
+          + `assignee=${markdownScalar(task.assignee)} · `
+          + `dueDate=${markdownScalar(task.dueDate)}`,
+        )
+      }
+    }
   }
   lines.push(
     '',
@@ -511,7 +592,7 @@ export function isCapaEvidenceData(value: unknown): value is CapaEvidenceData {
     && typeof value.generatedAt === 'string'
     && isObject(value.totals)
     && Array.isArray(value.categories)
-    && value.categories.length === 4
+    && value.categories.length === 5
     && Array.isArray(value.items)
     && typeof value.matchedCount === 'number'
   )
@@ -589,54 +670,18 @@ export async function fetchCapaEvidence(
   }
 }
 
-function isMarkdownExport(value: unknown, studyId: string, readiness: string | null): value is CapaEvidenceMarkdownExport {
-  if (!isObject(value)) return false
-  const scope = studyId
-  return (
-    value.ok === true
-    && value.readOnly === true
-    && value.autoCloseDisabled === true
-    && value.autoInferenceDisabled === true
-    && value.siteScoringDisabled === true
-    && value.format === 'markdown'
-    && value.filename === capaEvidenceFilename(scope, readiness, 'md')
-    && value.contentType === MARKDOWN_CONTENT_TYPE
-    && value.studyFilter === scope
-    && (value.readinessFilter === readiness || (readiness == null && value.readinessFilter == null))
-    && typeof value.exportedAt === 'string'
-    && typeof value.markdown === 'string'
-    && value.markdown.startsWith(`# ${CAPA_EVIDENCE_ARCHIVE_WATERMARK}\n`)
-  )
+function filenameFromDisposition(header: string | null, fallback: string): string {
+  const match = header?.match(/filename="([^"]+)"/)
+  return match?.[1] || fallback
 }
 
-export async function fetchCapaEvidenceMarkdown(
+function markdownExportFromBody(
+  markdown: string,
   studyId: string,
   readiness: string | null,
-): Promise<CapaEvidenceMarkdownExport> {
-  const path = `${buildCapaEvidencePath(studyId, readiness)}&format=markdown`
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
-  if (!explicitStaticFallback) {
-    const raw = await apiGetStrict<unknown>(path)
-    if (!isMarkdownExport(raw, studyId, readiness)) {
-      throw new Error('capa evidence markdown contract mismatch')
-    }
-    return raw
-  }
-  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
-  try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const textBody = await res.text()
-    if (res.ok && textBody) {
-      const parsed = JSON.parse(textBody) as unknown
-      if (isMarkdownExport(parsed, studyId, readiness)) return parsed
-    }
-    if (res.status === 422 && textBody) throw new ApiError(422, textBody)
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 422) throw error
-    if (error instanceof Error && error.message === 'capa evidence markdown contract mismatch') throw error
-  }
-  const summary = evaluateCapaEvidenceStatic(studyId, readiness)
-  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+  filename: string,
+): CapaEvidenceMarkdownExport {
+  const exportedAt = markdown.match(/^- exportedAt: (.+)$/m)?.[1] ?? ''
   return {
     ok: true,
     isSynthetic: true,
@@ -647,11 +692,66 @@ export async function fetchCapaEvidenceMarkdown(
     siteScoringDisabled: true,
     humanDecisionRetained: true,
     format: 'markdown',
-    filename: capaEvidenceFilename(studyId, readiness, 'md'),
+    filename,
     contentType: MARKDOWN_CONTENT_TYPE,
     exportedAt,
-    studyFilter: summary.studyFilter,
-    readinessFilter: summary.readinessFilter,
-    markdown: renderCapaEvidenceMarkdown(summary, exportedAt),
+    studyFilter: studyId,
+    readinessFilter: readiness,
+    markdown,
   }
+}
+
+async function readMarkdownResponse(
+  res: Response,
+  studyId: string,
+  readiness: string | null,
+): Promise<CapaEvidenceMarkdownExport> {
+  const textBody = await res.text()
+  const contentType = res.headers.get('content-type') ?? ''
+  if (
+    res.ok
+    && contentType.includes('text/markdown')
+    && textBody.startsWith(`# ${CAPA_EVIDENCE_ARCHIVE_WATERMARK}\n`)
+    && !textBody.startsWith('{')
+  ) {
+    return markdownExportFromBody(
+      textBody,
+      studyId,
+      readiness,
+      filenameFromDisposition(
+        res.headers.get('content-disposition'),
+        capaEvidenceFilename(studyId, readiness, 'md'),
+      ),
+    )
+  }
+  if (res.status === 422) throw new ApiError(422, textBody)
+  throw new Error('capa evidence markdown contract mismatch')
+}
+
+export async function fetchCapaEvidenceMarkdown(
+  studyId: string,
+  readiness: string | null,
+): Promise<CapaEvidenceMarkdownExport> {
+  const path = `${buildCapaEvidencePath(studyId, readiness)}&format=markdown`
+  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  try {
+    const res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown, application/json' } })
+    return await readMarkdownResponse(res, studyId, readiness)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) throw error
+    if (!explicitStaticFallback) {
+      if (error instanceof Error && error.message === 'capa evidence markdown contract mismatch') throw error
+      throw error
+    }
+    if (error instanceof Error && error.message === 'capa evidence markdown contract mismatch') throw error
+  }
+  const summary = evaluateCapaEvidenceStatic(studyId, readiness)
+  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return markdownExportFromBody(
+    renderCapaEvidenceMarkdown(summary, exportedAt),
+    summary.studyFilter,
+    summary.readinessFilter,
+    capaEvidenceFilename(summary.studyFilter, summary.readinessFilter, 'md'),
+  )
 }

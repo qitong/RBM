@@ -30,7 +30,8 @@ CAPA_EVIDENCE_ARCHIVE_WATERMARK = (
 
 # code, label. Presence is decided only by CLOSE_FIELDS via the injected gate.
 READINESS_CATALOG: tuple[tuple[str, str, str], ...] = (
-    ("ready_for_human_close", "三项闭环证据齐备待人工复核关闭", "rootCause、assignee、effectivenessNote 均已录入，仍须人工决定是否关闭。"),
+    ("evidence_complete", "三项闭环证据齐备", "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。"),
+    ("close_allowed", "当前状态允许人工关闭", "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。"),
     ("missing_root_cause", "缺人工根因", "关闭门禁要求的 rootCause 未录入。"),
     ("missing_owner_capa", "缺责任人/CAPA", "关闭门禁要求的 assignee 未录入。"),
     ("missing_effectiveness", "缺有效性验证", "关闭门禁要求的 effectivenessNote 未录入。"),
@@ -46,6 +47,7 @@ _DEFAULT_GENERATED_AT = "2026-11-18T03:00:00Z"
 _ACTION_KEYS = (
     "id",
     "riskId",
+    "studyId",
     "siteId",
     "category",
     "status",
@@ -59,6 +61,7 @@ _TASK_KEYS = (
     "taskId",
     "title",
     "relatedAlertId",
+    "studyId",
     "siteId",
     "siteName",
     "assignee",
@@ -69,7 +72,7 @@ _TASK_KEYS = (
     "dueDate",
 )
 
-MissingCloseFields = Callable[[dict[str, Any], dict[str, Any]], list[str]]
+AssessClose = Callable[[dict[str, Any], dict[str, Any]], tuple[list[str], bool]]
 
 
 def capa_evidence_filename(study_filter: str, readiness: str | None, extension: str) -> str:
@@ -91,17 +94,44 @@ def _generated_at(risks: list[dict[str, Any]]) -> str:
     return max(stamps) if stamps else _DEFAULT_GENERATED_AT
 
 
-def readiness_codes_for_missing(missing: list[str]) -> list[str]:
-    """Map a close-gate missing list onto board categories.
+def readiness_codes_for_close(missing: list[str], close_allowed: bool) -> list[str]:
+    """Map the shared close gate onto board categories.
 
-    An empty missing list is the single ready category. Otherwise each missing
-    close field contributes its category, so one risk can be counted in several
-    gap categories at once. The ready category is never combined with a gap.
+    Empty missing fields mean the three evidence values are present. close_allowed
+    is true only when closed_transition_block would accept Closed. A complete
+    record that is not yet Effectiveness_Check stays evidence_complete and is
+    not counted as currently closable. Gap categories can overlap.
     """
     if not missing:
-        return ["ready_for_human_close"]
-    codes = [_FIELD_TO_CODE[key] for key in CLOSE_FIELDS if key in missing and key in _FIELD_TO_CODE]
-    return codes
+        codes = ["evidence_complete"]
+        if close_allowed:
+            codes.append("close_allowed")
+        return codes
+    return [_FIELD_TO_CODE[key] for key in CLOSE_FIELDS if key in missing and key in _FIELD_TO_CODE]
+
+
+def _attributed(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
+def _link_consistent(risk: dict[str, Any], record: dict[str, Any], *, reverse_key: str) -> bool:
+    """Keep a CAPA or task only when study, site, and reverse id do not conflict."""
+    reverse = _attributed(record.get(reverse_key))
+    if reverse is not None and reverse != risk.get("id"):
+        return False
+    study_id = record.get("studyId")
+    if study_id is not None and (not is_synthetic_id(study_id) or study_id != risk.get("studyId")):
+        return False
+    site_id = record.get("siteId")
+    if site_id is not None:
+        if not is_synthetic_id(site_id):
+            return False
+        risk_site = risk.get("siteId")
+        if risk_site is not None and site_id != risk_site:
+            return False
+    return True
 
 
 def _copy_fields(record: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
@@ -116,12 +146,13 @@ def _linked_actions(risk: dict[str, Any], actions: list[dict[str, Any]]) -> list
     for action in actions:
         if not isinstance(action, dict):
             continue
-        site_id = action.get("siteId")
-        if site_id is not None and not is_synthetic_id(site_id):
-            continue
         action_id = action.get("id")
-        matched = action.get("riskId") == risk_id or (capa_id not in (None, "") and action_id == capa_id)
+        reverse = _attributed(action.get("riskId"))
+        pointed = _attributed(capa_id) is not None and action_id == capa_id
+        matched = (reverse is not None and reverse == risk_id) or pointed
         if not matched or not isinstance(action_id, str) or action_id in seen:
+            continue
+        if not _link_consistent(risk, action, reverse_key="riskId"):
             continue
         seen.add(action_id)
         linked.append(_copy_fields(action, _ACTION_KEYS))
@@ -137,12 +168,13 @@ def _linked_tasks(risk: dict[str, Any], tasks: list[dict[str, Any]]) -> list[dic
     for task in tasks:
         if not isinstance(task, dict):
             continue
-        site_id = task.get("siteId")
-        if site_id is not None and not is_synthetic_id(site_id):
-            continue
         current_id = task.get("taskId")
-        matched = task.get("relatedAlertId") == risk_id or (task_id not in (None, "") and current_id == task_id)
+        reverse = _attributed(task.get("relatedAlertId"))
+        pointed = _attributed(task_id) is not None and current_id == task_id
+        matched = (reverse is not None and reverse == risk_id) or pointed
         if not matched or not isinstance(current_id, str) or current_id in seen:
+            continue
+        if not _link_consistent(risk, task, reverse_key="relatedAlertId"):
             continue
         seen.add(current_id)
         linked.append(_copy_fields(task, _TASK_KEYS))
@@ -154,10 +186,11 @@ def _open_item(
     risk: dict[str, Any],
     actions: list[dict[str, Any]],
     tasks: list[dict[str, Any]],
-    missing_close_fields: MissingCloseFields,
+    assess_close: AssessClose,
 ) -> dict[str, Any]:
-    missing = list(missing_close_fields(risk, {}))
-    codes = readiness_codes_for_missing(missing)
+    missing, close_allowed = assess_close(risk, {})
+    missing = list(missing)
+    codes = readiness_codes_for_close(missing, close_allowed)
     labels = [label for code, label, _detail in READINESS_CATALOG if code in codes]
     return {
         "riskId": risk.get("id"),
@@ -176,6 +209,8 @@ def _open_item(
         "missingCloseFields": missing,
         "readinessCodes": codes,
         "readinessLabels": labels,
+        "evidenceComplete": not missing,
+        "closeAllowed": close_allowed,
         "humanCloseRequired": True,
         "actions": _linked_actions(risk, actions),
         "tasks": _linked_tasks(risk, tasks),
@@ -189,7 +224,7 @@ def build_capa_evidence_readiness(
     actions: list[dict[str, Any]],
     tasks: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
-    missing_close_fields: MissingCloseFields,
+    assess_close: AssessClose,
     study_filter: str | None = None,
     readiness_filter: str | None = None,
 ) -> dict[str, Any]:
@@ -226,7 +261,7 @@ def build_capa_evidence_readiness(
         if selected is not None and risk.get("studyId") != selected:
             continue
         scoped.append(
-            _open_item(risk, actions, tasks, missing_close_fields),
+            _open_item(risk, actions, tasks, assess_close),
         )
     scoped.sort(key=lambda item: (str(item["studyId"]), str(item["riskId"])))
 
@@ -272,7 +307,8 @@ def build_capa_evidence_readiness(
         "generatedAt": _generated_at(risks),
         "totals": {
             "openRiskCount": len(scoped),
-            "readyForHumanCloseCount": len(buckets["ready_for_human_close"]),
+            "evidenceCompleteCount": len(buckets["evidence_complete"]),
+            "closeAllowedCount": len(buckets["close_allowed"]),
             "missingRootCauseCount": len(buckets["missing_root_cause"]),
             "missingOwnerCapaCount": len(buckets["missing_owner_capa"]),
             "missingEffectivenessCount": len(buckets["missing_effectiveness"]),
@@ -307,7 +343,8 @@ def render_capa_evidence_markdown(document: dict[str, Any], *, exported_at: str)
         "",
         "## 汇总计数",
         f"- openRiskCount: {totals['openRiskCount']}",
-        f"- readyForHumanCloseCount: {totals['readyForHumanCloseCount']}",
+        f"- evidenceCompleteCount: {totals['evidenceCompleteCount']}",
+        f"- closeAllowedCount: {totals['closeAllowedCount']}",
         f"- missingRootCauseCount: {totals['missingRootCauseCount']}",
         f"- missingOwnerCapaCount: {totals['missingOwnerCapaCount']}",
         f"- missingEffectivenessCount: {totals['missingEffectivenessCount']}",
@@ -343,12 +380,44 @@ def render_capa_evidence_markdown(document: dict[str, Any], *, exported_at: str)
             f"- siteId: {markdown_scalar(item['siteId'])}",
             f"- status: {markdown_scalar(item['status'])}",
             f"- title: {markdown_scalar(item['title'])}",
+            f"- rootCause: {markdown_scalar(item.get('rootCause'))}",
+            f"- assignee: {markdown_scalar(item.get('assignee'))}",
+            f"- effectivenessNote: {markdown_scalar(item.get('effectivenessNote'))}",
             f"- missingCloseFields: {missing}",
             f"- readinessCodes: {codes}",
+            f"- evidenceComplete: {markdown_scalar(item.get('evidenceComplete') is True)}",
+            f"- closeAllowed: {markdown_scalar(item.get('closeAllowed') is True)}",
             f"- capaIds: {capa_ids}",
             f"- taskIds: {task_ids}",
             "- humanCloseRequired: true",
         ])
+        if item["actions"]:
+            for action in item["actions"]:
+                lines.append(
+                    "- action: "
+                    f"id={markdown_scalar(action.get('id'))} · "
+                    f"studyId={markdown_scalar(action.get('studyId'))} · "
+                    f"siteId={markdown_scalar(action.get('siteId'))} · "
+                    f"status={markdown_scalar(action.get('status'))} · "
+                    f"assignee={markdown_scalar(action.get('assignee'))} · "
+                    f"summary={markdown_scalar(action.get('summary'))}"
+                )
+        else:
+            lines.append("- actionCount: 0")
+        if item["tasks"]:
+            for task in item["tasks"]:
+                lines.append(
+                    "- task: "
+                    f"taskId={markdown_scalar(task.get('taskId'))} · "
+                    f"studyId={markdown_scalar(task.get('studyId'))} · "
+                    f"siteId={markdown_scalar(task.get('siteId'))} · "
+                    f"title={markdown_scalar(task.get('title'))} · "
+                    f"status={markdown_scalar(task.get('status'))} · "
+                    f"assignee={markdown_scalar(task.get('assignee'))} · "
+                    f"dueDate={markdown_scalar(task.get('dueDate'))}"
+                )
+        else:
+            lines.append("- taskCount: 0")
     lines.extend([
         "",
         "## 人工决定",

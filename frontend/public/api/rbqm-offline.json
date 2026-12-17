@@ -1633,7 +1633,8 @@
       "generatedAt": "2026-11-18T03:00:00Z",
       "totals": {
         "openRiskCount": 6,
-        "readyForHumanCloseCount": 0,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
         "missingRootCauseCount": 6,
         "missingOwnerCapaCount": 6,
         "missingEffectivenessCount": 6,
@@ -1643,9 +1644,16 @@
       },
       "categories": [
         {
-          "code": "ready_for_human_close",
-          "label": "三项闭环证据齐备待人工复核关闭",
-          "detail": "rootCause、assignee、effectivenessNote 均已录入，仍须人工决定是否关闭。",
+          "code": "evidence_complete",
+          "label": "三项闭环证据齐备",
+          "detail": "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "close_allowed",
+          "label": "当前状态允许人工关闭",
+          "detail": "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。",
           "riskCount": 0,
           "riskIds": []
         },
@@ -1723,6 +1731,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -1756,6 +1766,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -1789,6 +1801,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -1822,6 +1836,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -1855,6 +1871,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -1888,6 +1906,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -1914,7 +1934,8 @@
       "generatedAt": "2026-11-18T03:00:00Z",
       "totals": {
         "openRiskCount": 6,
-        "readyForHumanCloseCount": 0,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
         "missingRootCauseCount": 6,
         "missingOwnerCapaCount": 6,
         "missingEffectivenessCount": 6,
@@ -1924,9 +1945,16 @@
       },
       "categories": [
         {
-          "code": "ready_for_human_close",
-          "label": "三项闭环证据齐备待人工复核关闭",
-          "detail": "rootCause、assignee、effectivenessNote 均已录入，仍须人工决定是否关闭。",
+          "code": "evidence_complete",
+          "label": "三项闭环证据齐备",
+          "detail": "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "close_allowed",
+          "label": "当前状态允许人工关闭",
+          "detail": "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。",
           "riskCount": 0,
           "riskIds": []
         },
@@ -2004,6 +2032,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2037,6 +2067,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2070,6 +2102,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2103,6 +2137,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2136,6 +2172,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2169,6 +2207,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2195,7 +2235,8 @@
       "generatedAt": "2026-11-18T03:00:00Z",
       "totals": {
         "openRiskCount": 4,
-        "readyForHumanCloseCount": 0,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
         "missingRootCauseCount": 4,
         "missingOwnerCapaCount": 4,
         "missingEffectivenessCount": 4,
@@ -2205,9 +2246,16 @@
       },
       "categories": [
         {
-          "code": "ready_for_human_close",
-          "label": "三项闭环证据齐备待人工复核关闭",
-          "detail": "rootCause、assignee、effectivenessNote 均已录入，仍须人工决定是否关闭。",
+          "code": "evidence_complete",
+          "label": "三项闭环证据齐备",
+          "detail": "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "close_allowed",
+          "label": "当前状态允许人工关闭",
+          "detail": "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。",
           "riskCount": 0,
           "riskIds": []
         },
@@ -2279,6 +2327,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2312,6 +2362,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2345,6 +2397,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
@@ -2378,6 +2432,8 @@
             "缺责任人/CAPA",
             "缺有效性验证"
           ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
           "tasks": []
