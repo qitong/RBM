@@ -480,4 +480,52 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def archive_target_kind(version_id: str) -> str:
+    """Classify an export id without creating or saving anything."""
+    if not isinstance(version_id, str):
+        return "missing"
+    if version_id in _STORE.versions:
+        return "version"
+    if version_id in _STORE.drafts:
+        return "draft"
+    return "missing"
+
+
+def read_archive_context(version_id: str) -> dict | None:
+    """Deep-copy one approved version, its draft, lineage, and related events.
+
+    This read does not advance ids, does not change the active pointer, and
+    does not write the plan file.
+    """
+    if not isinstance(version_id, str) or version_id not in _STORE.versions:
+        return None
+    version = copy.deepcopy(_STORE.versions[version_id])
+    source_draft_id = version.get("sourceDraftId")
+    draft = None
+    if isinstance(source_draft_id, str) and source_draft_id in _STORE.drafts:
+        draft = copy.deepcopy(_STORE.drafts[source_draft_id])
+    study_code = version.get("studyCode")
+    lineage = [
+        copy.deepcopy(_STORE.versions[item_id])
+        for item_id in _STORE.version_order
+        if _STORE.versions[item_id].get("studyCode") == study_code
+    ]
+    events = [
+        copy.deepcopy(event)
+        for event in _STORE.events
+        if event.get("versionId") == version_id
+        or event.get("draftId") == source_draft_id
+        or event.get("fromVersionId") == version_id
+        or event.get("toVersionId") == version_id
+    ]
+    active = _active_version(study_code) if isinstance(study_code, str) else None
+    return {
+        "version": version,
+        "draft": draft,
+        "lineage": lineage,
+        "events": events,
+        "activeVersionId": None if active is None else active["versionId"],
+    }
+
+
 _load()
