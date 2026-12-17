@@ -25,11 +25,11 @@
 - matchedCount: 0
 
 ## 就绪分类
-- category: code=evidence_complete · label=三项闭环证据齐备 · riskCount=0 · riskIds=
-- category: code=close_allowed · label=当前状态允许人工关闭 · riskCount=0 · riskIds=
-- category: code=missing_root_cause · label=缺人工根因 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
-- category: code=missing_owner_capa · label=缺责任人/CAPA · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
-- category: code=missing_effectiveness · label=缺有效性验证 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
+- category: code=evidence_complete · label=三项闭环证据齐备 · detail=rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。 · riskCount=0 · riskIds=
+- category: code=close_allowed · label=当前状态允许人工关闭 · detail=关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。 · riskCount=0 · riskIds=
+- category: code=missing_root_cause · label=缺人工根因 · detail=关闭门禁要求的 rootCause 未录入。 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
+- category: code=missing_owner_capa · label=缺责任人/CAPA · detail=关闭门禁要求的 assignee 未录入。 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
+- category: code=missing_effectiveness · label=缺有效性验证 · detail=关闭门禁要求的 effectivenessNote 未录入。 · riskCount=4 · riskIds=RSK-KRI-101, RSK-KRI-105, RSK-KRI-MISSING, RSK-QTL-001
 
 ## 闭环待办清单
 - itemCount: 0

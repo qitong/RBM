@@ -471,6 +471,40 @@ function markdownScalar(value: unknown): string {
   return JSON.stringify(value)
 }
 
+const RISK_MARKDOWN_KEYS = [
+  'riskId',
+  'studyId',
+  'siteId',
+  'scope',
+  'title',
+  'status',
+  'metric',
+  'metricValue',
+  'rootCause',
+  'assignee',
+  'effectivenessNote',
+  'taskId',
+  'capaId',
+  'missingCloseFields',
+  'readinessCodes',
+  'readinessLabels',
+  'evidenceComplete',
+  'closeAllowed',
+  'humanCloseRequired',
+] as const
+
+export function formatMarkdownField(value: unknown): string {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]'
+    return value.map((item) => markdownScalar(item)).join(', ')
+  }
+  return markdownScalar(value)
+}
+
+function labeledFields<T extends object>(record: T, keys: readonly (keyof T)[]): string {
+  return keys.map((key) => `${String(key)}=${formatMarkdownField(record[key])}`).join(' · ')
+}
+
 export function renderCapaEvidenceMarkdown(document: CapaEvidenceData, exportedAt: string): string {
   const totals = document.totals
   const readiness = document.readinessFilter ?? 'ALL'
@@ -508,6 +542,7 @@ export function renderCapaEvidenceMarkdown(document: CapaEvidenceData, exportedA
       '- category: '
       + `code=${row.code} · `
       + `label=${row.label} · `
+      + `detail=${formatMarkdownField(row.detail)} · `
       + `riskCount=${row.riskCount} · `
       + `riskIds=${row.riskIds.join(', ')}`,
     )
@@ -517,54 +552,23 @@ export function renderCapaEvidenceMarkdown(document: CapaEvidenceData, exportedA
   for (const item of document.items) {
     const capaIds = item.actions.map((action) => action.id).join(', ') || 'none'
     const taskIds = item.tasks.map((task) => task.taskId).join(', ') || 'none'
-    const missing = item.missingCloseFields.join(', ') || 'none'
-    lines.push(
-      `### ${item.riskId}`,
-      `- riskId: ${item.riskId}`,
-      `- studyId: ${item.studyId}`,
-      `- siteId: ${markdownScalar(item.siteId)}`,
-      `- status: ${markdownScalar(item.status)}`,
-      `- title: ${markdownScalar(item.title)}`,
-      `- rootCause: ${markdownScalar(item.rootCause)}`,
-      `- assignee: ${markdownScalar(item.assignee)}`,
-      `- effectivenessNote: ${markdownScalar(item.effectivenessNote)}`,
-      `- missingCloseFields: ${missing}`,
-      `- readinessCodes: ${item.readinessCodes.join(', ')}`,
-      `- evidenceComplete: ${markdownScalar(item.evidenceComplete)}`,
-      `- closeAllowed: ${markdownScalar(item.closeAllowed)}`,
-      `- capaIds: ${capaIds}`,
-      `- taskIds: ${taskIds}`,
-      '- humanCloseRequired: true',
-    )
+    lines.push(`### ${item.riskId}`)
+    for (const key of RISK_MARKDOWN_KEYS) {
+      lines.push(`- ${key}: ${formatMarkdownField(item[key])}`)
+    }
+    lines.push(`- capaIds: ${capaIds}`, `- taskIds: ${taskIds}`)
     if (item.actions.length === 0) {
       lines.push('- actionCount: 0')
     } else {
       for (const action of item.actions) {
-        lines.push(
-          '- action: '
-          + `id=${markdownScalar(action.id)} · `
-          + `studyId=${markdownScalar(action.studyId)} · `
-          + `siteId=${markdownScalar(action.siteId)} · `
-          + `status=${markdownScalar(action.status)} · `
-          + `assignee=${markdownScalar(action.assignee)} · `
-          + `summary=${markdownScalar(action.summary)}`,
-        )
+        lines.push(`- action: ${labeledFields(action, ACTION_KEYS)}`)
       }
     }
     if (item.tasks.length === 0) {
       lines.push('- taskCount: 0')
     } else {
       for (const task of item.tasks) {
-        lines.push(
-          '- task: '
-          + `taskId=${markdownScalar(task.taskId)} · `
-          + `studyId=${markdownScalar(task.studyId)} · `
-          + `siteId=${markdownScalar(task.siteId)} · `
-          + `title=${markdownScalar(task.title)} · `
-          + `status=${markdownScalar(task.status)} · `
-          + `assignee=${markdownScalar(task.assignee)} · `
-          + `dueDate=${markdownScalar(task.dueDate)}`,
-        )
+        lines.push(`- task: ${labeledFields(task, TASK_KEYS)}`)
       }
     }
   }

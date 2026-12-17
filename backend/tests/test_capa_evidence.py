@@ -15,6 +15,7 @@ from src.rbqm.capa_evidence import (
     CAPA_EVIDENCE_ARCHIVE_WATERMARK,
     CAPA_EVIDENCE_WATERMARK,
     capa_evidence_filename,
+    format_markdown_field,
 )
 from src.rbqm.service import CLOSE_FIELDS, get_store, reset_store as reset_rbqm
 from src.rbqm.synthetic import STUDY_ID
@@ -609,6 +610,139 @@ def test_markdown_keeps_review_fields_that_json_contains():
     for token in (task["title"], task["status"], task["assignee"], task["dueDate"], task["taskId"]):
         assert token in markdown
     assert "other study secret" not in markdown
+
+
+def test_markdown_retains_every_public_json_field_including_zero_and_empty():
+    store = get_store()
+    store._state["risks"].append({
+        "id": "RSK-CAPA-FIELDS",
+        "studyId": STUDY_ID,
+        "siteId": "SYN-SITE-101",
+        "scope": "site_kri",
+        "title": "动态字段样本",
+        "status": "Detected",
+        "metric": "query_rate",
+        "metricValue": 0,
+        "rootCause": "",
+        "assignee": "合成责任人",
+        "effectivenessNote": "合成有效性",
+        "taskId": "TASK-CAPA-ZERO",
+        "capaId": "CAPA-FIELDS",
+        "generatedAt": "2026-11-18T03:00:00Z",
+    })
+    store._state["actions"].extend([
+        {
+            "id": "CAPA-FIELDS",
+            "riskId": "RSK-CAPA-FIELDS",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "category": "Action category",
+            "status": "open",
+            "assignee": "Action owner",
+            "summary": "Action summary",
+            "openDate": "2026-12-01",
+            "closeDate": "2026-12-09",
+            "cycleTimeDays": 8,
+        },
+        {
+            "id": "CAPA-ZERO",
+            "riskId": "RSK-CAPA-FIELDS",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "category": "",
+            "status": "open",
+            "assignee": "",
+            "summary": "",
+            "openDate": "2026-12-02",
+            "closeDate": None,
+            "cycleTimeDays": 0,
+        },
+    ])
+    store._state["tasks"].extend([
+        {
+            "taskId": "TASK-CAPA-FIELDS",
+            "title": "Task title",
+            "relatedAlertId": "RSK-CAPA-FIELDS",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "siteName": "Study 1 site",
+            "assignee": "Task owner",
+            "category": "Task category",
+            "status": "To Do",
+            "priority": "High",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "dueDate": "2026-12-05T00:00:00Z",
+        },
+        {
+            "taskId": "TASK-CAPA-ZERO",
+            "title": "",
+            "relatedAlertId": "RSK-CAPA-FIELDS",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "siteName": "",
+            "assignee": "",
+            "category": "",
+            "status": "",
+            "priority": "",
+            "createdAt": None,
+            "dueDate": None,
+        },
+    ])
+    document = _get(f"?studyId={STUDY_ID}")
+    item = next(row for row in document["items"] if row["riskId"] == "RSK-CAPA-FIELDS")
+    response = client.get(
+        f"/api/rbqm/capa/evidence-readiness?studyId={STUDY_ID}&format=markdown"
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/markdown")
+    assert "attachment;" in response.headers["content-disposition"]
+    markdown = response.text
+    assert not markdown.startswith("{")
+    for key, value in item.items():
+        if key in {"actions", "tasks"}:
+            continue
+        assert f"- {key}: {format_markdown_field(value)}" in markdown
+    assert list(item["actions"][0]) == [
+        "id", "riskId", "studyId", "siteId", "category", "status",
+        "assignee", "summary", "openDate", "closeDate", "cycleTimeDays",
+    ]
+    assert list(item["tasks"][0]) == [
+        "taskId", "title", "relatedAlertId", "studyId", "siteId", "siteName",
+        "assignee", "category", "status", "priority", "createdAt", "dueDate",
+    ]
+    for action in item["actions"]:
+        line = "- action: " + " · ".join(
+            f"{key}={format_markdown_field(action[key])}" for key in action
+        )
+        assert line in markdown
+    for task in item["tasks"]:
+        line = "- task: " + " · ".join(
+            f"{key}={format_markdown_field(task[key])}" for key in task
+        )
+        assert line in markdown
+    zero_action = next(action for action in item["actions"] if action["id"] == "CAPA-ZERO")
+    zero_task = next(task for task in item["tasks"] if task["taskId"] == "TASK-CAPA-ZERO")
+    assert item["metricValue"] == 0
+    assert item["rootCause"] == ""
+    assert item["scope"] == "site_kri"
+    assert item["metric"] == "query_rate"
+    assert zero_action["cycleTimeDays"] == 0
+    assert zero_action["summary"] == ""
+    assert zero_action["closeDate"] is None
+    assert zero_task["siteName"] == ""
+    assert zero_task["priority"] == ""
+    assert zero_task["createdAt"] is None
+    assert "cycleTimeDays=0" in markdown
+    assert "closeDate=null" in markdown
+    assert "summary= ·" in markdown
+    assert "siteName= ·" in markdown
+    assert "priority= ·" in markdown
+    assert "createdAt=null" in markdown
+    assert "Action category" in markdown
+    assert "Study 1 site" in markdown
+    assert "Task category" in markdown
+    assert "relatedAlertId=RSK-CAPA-FIELDS" in markdown
+    assert "riskId=RSK-CAPA-FIELDS" in markdown
 
 
 def test_offline_snapshot_matches_live_all_and_study_boards():

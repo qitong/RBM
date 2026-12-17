@@ -322,6 +322,42 @@ def build_capa_evidence_readiness(
     })
 
 
+_RISK_MARKDOWN_KEYS = (
+    "riskId",
+    "studyId",
+    "siteId",
+    "scope",
+    "title",
+    "status",
+    "metric",
+    "metricValue",
+    "rootCause",
+    "assignee",
+    "effectivenessNote",
+    "taskId",
+    "capaId",
+    "missingCloseFields",
+    "readinessCodes",
+    "readinessLabels",
+    "evidenceComplete",
+    "closeAllowed",
+    "humanCloseRequired",
+)
+
+
+def format_markdown_field(value: object) -> str:
+    """Render one public JSON value without adding or dropping it."""
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        return ", ".join(markdown_scalar(item) for item in value)
+    return markdown_scalar(value)
+
+
+def _labeled_fields(record: dict[str, Any], keys: tuple[str, ...]) -> str:
+    return " · ".join(f"{key}={format_markdown_field(record.get(key))}" for key in keys)
+
+
 def render_capa_evidence_markdown(document: dict[str, Any], *, exported_at: str) -> str:
     """Deterministic JSON-equivalent Markdown archive for one board snapshot."""
     totals = document["totals"]
@@ -361,6 +397,7 @@ def render_capa_evidence_markdown(document: dict[str, Any], *, exported_at: str)
             "- category: "
             f"code={row['code']} · "
             f"label={row['label']} · "
+            f"detail={format_markdown_field(row.get('detail'))} · "
             f"riskCount={row['riskCount']} · "
             f"riskIds={risk_ids}"
         )
@@ -371,51 +408,21 @@ def render_capa_evidence_markdown(document: dict[str, Any], *, exported_at: str)
     for item in items:
         capa_ids = ", ".join(action["id"] for action in item["actions"]) or "none"
         task_ids = ", ".join(task["taskId"] for task in item["tasks"]) or "none"
-        missing = ", ".join(item["missingCloseFields"]) or "none"
-        codes = ", ".join(item["readinessCodes"])
+        lines.append(f"### {item['riskId']}")
+        for key in _RISK_MARKDOWN_KEYS:
+            lines.append(f"- {key}: {format_markdown_field(item.get(key))}")
         lines.extend([
-            f"### {item['riskId']}",
-            f"- riskId: {item['riskId']}",
-            f"- studyId: {item['studyId']}",
-            f"- siteId: {markdown_scalar(item['siteId'])}",
-            f"- status: {markdown_scalar(item['status'])}",
-            f"- title: {markdown_scalar(item['title'])}",
-            f"- rootCause: {markdown_scalar(item.get('rootCause'))}",
-            f"- assignee: {markdown_scalar(item.get('assignee'))}",
-            f"- effectivenessNote: {markdown_scalar(item.get('effectivenessNote'))}",
-            f"- missingCloseFields: {missing}",
-            f"- readinessCodes: {codes}",
-            f"- evidenceComplete: {markdown_scalar(item.get('evidenceComplete') is True)}",
-            f"- closeAllowed: {markdown_scalar(item.get('closeAllowed') is True)}",
             f"- capaIds: {capa_ids}",
             f"- taskIds: {task_ids}",
-            "- humanCloseRequired: true",
         ])
         if item["actions"]:
             for action in item["actions"]:
-                lines.append(
-                    "- action: "
-                    f"id={markdown_scalar(action.get('id'))} · "
-                    f"studyId={markdown_scalar(action.get('studyId'))} · "
-                    f"siteId={markdown_scalar(action.get('siteId'))} · "
-                    f"status={markdown_scalar(action.get('status'))} · "
-                    f"assignee={markdown_scalar(action.get('assignee'))} · "
-                    f"summary={markdown_scalar(action.get('summary'))}"
-                )
+                lines.append(f"- action: {_labeled_fields(action, _ACTION_KEYS)}")
         else:
             lines.append("- actionCount: 0")
         if item["tasks"]:
             for task in item["tasks"]:
-                lines.append(
-                    "- task: "
-                    f"taskId={markdown_scalar(task.get('taskId'))} · "
-                    f"studyId={markdown_scalar(task.get('studyId'))} · "
-                    f"siteId={markdown_scalar(task.get('siteId'))} · "
-                    f"title={markdown_scalar(task.get('title'))} · "
-                    f"status={markdown_scalar(task.get('status'))} · "
-                    f"assignee={markdown_scalar(task.get('assignee'))} · "
-                    f"dueDate={markdown_scalar(task.get('dueDate'))}"
-                )
+                lines.append(f"- task: {_labeled_fields(task, _TASK_KEYS)}")
         else:
             lines.append("- taskCount: 0")
     lines.extend([

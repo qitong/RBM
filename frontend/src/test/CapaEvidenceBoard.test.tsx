@@ -16,6 +16,7 @@ import {
   capaEvidenceFilename,
   evaluateCapaEvidenceStatic,
   fetchCapaEvidence,
+  formatMarkdownField,
   renderCapaEvidenceMarkdown,
   type CapaEvidenceData,
 } from '../rbqm/capaEvidenceStatic'
@@ -221,6 +222,127 @@ describe('CAPA evidence static contract', () => {
     expect(() => evaluateCapaEvidenceStatic('REAL-STUDY-1', null)).toThrow(ApiError)
     expect(() => evaluateCapaEvidenceStatic('SYN-NO-SUCH', null)).toThrow(ApiError)
     expect(() => buildCapaEvidencePath('ALL', 'not-a-status')).toThrow(ApiError)
+  })
+
+  it('keeps every public JSON field, including zero and empty values, in markdown', () => {
+    const board = buildCapaEvidenceReadiness(
+      [
+        {
+          id: 'RSK-CAPA-FIELDS',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          scope: 'site_kri',
+          title: '动态字段样本',
+          status: 'Detected',
+          metric: 'query_rate',
+          metricValue: 0,
+          rootCause: '',
+          assignee: '合成责任人',
+          effectivenessNote: '合成有效性',
+          taskId: 'TASK-CAPA-ZERO',
+          capaId: 'CAPA-FIELDS',
+          generatedAt: '2026-11-18T03:00:00Z',
+        },
+      ],
+      [
+        {
+          id: 'CAPA-FIELDS',
+          riskId: 'RSK-CAPA-FIELDS',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          category: 'Action category',
+          status: 'open',
+          assignee: 'Action owner',
+          summary: 'Action summary',
+          openDate: '2026-12-01',
+          closeDate: '2026-12-09',
+          cycleTimeDays: 8,
+        },
+        {
+          id: 'CAPA-ZERO',
+          riskId: 'RSK-CAPA-FIELDS',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          category: '',
+          status: 'open',
+          assignee: '',
+          summary: '',
+          openDate: '2026-12-02',
+          closeDate: null,
+          cycleTimeDays: 0,
+        },
+      ],
+      [
+        {
+          taskId: 'TASK-CAPA-FIELDS',
+          title: 'Task title',
+          relatedAlertId: 'RSK-CAPA-FIELDS',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          siteName: 'Study 1 site',
+          assignee: 'Task owner',
+          category: 'Task category',
+          status: 'To Do',
+          priority: 'High',
+          createdAt: '2026-12-01T00:00:00Z',
+          dueDate: '2026-12-05T00:00:00Z',
+        },
+        {
+          taskId: 'TASK-CAPA-ZERO',
+          title: '',
+          relatedAlertId: 'RSK-CAPA-FIELDS',
+          studyId: 'SYN-STUDY-001',
+          siteId: 'SYN-SITE-101',
+          siteName: '',
+          assignee: '',
+          category: '',
+          status: '',
+          priority: '',
+          createdAt: null,
+          dueDate: null,
+        },
+      ],
+      'SYN-STUDY-001',
+      null,
+    )
+    const item = board.items.find((row) => row.riskId === 'RSK-CAPA-FIELDS')
+    expect(item).toBeTruthy()
+    const markdown = renderCapaEvidenceMarkdown(board, '2026-12-17T03:00:00Z')
+    const riskFields = item as unknown as Record<string, unknown>
+    for (const [key, value] of Object.entries(riskFields)) {
+      if (key === 'actions' || key === 'tasks') continue
+      expect(markdown).toContain(`- ${key}: ${formatMarkdownField(value)}`)
+    }
+    for (const action of item!.actions) {
+      const line = `- action: ${Object.entries(action).map(([key, value]) => `${key}=${formatMarkdownField(value)}`).join(' · ')}`
+      expect(markdown).toContain(line)
+    }
+    for (const task of item!.tasks) {
+      const line = `- task: ${Object.entries(task).map(([key, value]) => `${key}=${formatMarkdownField(value)}`).join(' · ')}`
+      expect(markdown).toContain(line)
+    }
+    expect(item!.metricValue).toBe(0)
+    expect(item!.rootCause).toBe('')
+    expect(item!.scope).toBe('site_kri')
+    expect(item!.readinessLabels.length).toBeGreaterThan(0)
+    expect(item!.actions.map((action) => action.id)).toEqual(['CAPA-FIELDS', 'CAPA-ZERO'])
+    expect(item!.actions.find((action) => action.id === 'CAPA-ZERO')?.cycleTimeDays).toBe(0)
+    expect(item!.actions.find((action) => action.id === 'CAPA-ZERO')?.summary).toBe('')
+    expect(item!.actions.find((action) => action.id === 'CAPA-ZERO')?.closeDate).toBeNull()
+    expect(item!.tasks.find((task) => task.taskId === 'TASK-CAPA-ZERO')?.siteName).toBe('')
+    expect(item!.tasks.find((task) => task.taskId === 'TASK-CAPA-ZERO')?.priority).toBe('')
+    expect(item!.tasks.find((task) => task.taskId === 'TASK-CAPA-ZERO')?.createdAt).toBeNull()
+    expect(markdown).toContain('cycleTimeDays=0')
+    expect(markdown).toContain('closeDate=null')
+    expect(markdown).toContain('summary= ·')
+    expect(markdown).toContain('siteName= ·')
+    expect(markdown).toContain('priority= ·')
+    expect(markdown).toContain('createdAt=null')
+    expect(markdown).toContain('Action category')
+    expect(markdown).toContain('Study 1 site')
+    expect(markdown).toContain('Task category')
+    expect(markdown).toContain('relatedAlertId=RSK-CAPA-FIELDS')
+    expect(markdown).toContain('riskId=RSK-CAPA-FIELDS')
   })
 })
 
