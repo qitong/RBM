@@ -278,9 +278,13 @@ describe('Ctq plan archive leaves ThresholdContext unchanged', () => {
   it('keeps resolved thresholds and does not write local storage or the RBQM store', async () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem')
     const methods: string[] = []
+    const exportGates: Array<(response: Response) => void> = []
     vi.mocked(fetch).mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       methods.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url.includes('/export')) {
+        return new Promise<Response>((resolve) => { exportGates.push(resolve) })
+      }
       if (url.includes('/api/ctq/active')) {
         return jsonResponse({
           ok: true,
@@ -313,7 +317,6 @@ describe('Ctq plan archive leaves ThresholdContext unchanged', () => {
           readEntry: { appliesTo: [], doesNotOverwrite: [] },
         })
       }
-      if (url.includes('/export')) return jsonResponse(archiveDocument('MP-0002', 'current', 4))
       return jsonResponse({ ok: false }, 500)
     })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -330,9 +333,18 @@ describe('Ctq plan archive leaves ThresholdContext unchanged', () => {
     expect(before).toContain('"id":"SAFETY REPORTING"')
     expect(before).toContain('"warningThreshold":2')
     expect(before).toContain('"actionThreshold":4')
+    const printButton = () => screen.getByRole('button', { name: '只读打印 MP-0002' })
+    const archiveResponse = () => new Response(JSON.stringify(archiveDocument('MP-0002', 'current', 4)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '导出 JSON MP-0002' }))
-    await waitFor(() => expect(methods.some((item) => item.includes('/export'))).toBe(true))
-    fireEvent.click(screen.getByRole('button', { name: '只读打印 MP-0002' }))
+    await waitFor(() => expect(exportGates).toHaveLength(1))
+    exportGates[0](archiveResponse())
+    await waitFor(() => expect(printButton()).toBeEnabled())
+    fireEvent.click(printButton())
+    await waitFor(() => expect(exportGates).toHaveLength(2))
+    exportGates[1](archiveResponse())
     await screen.findByLabelText('只读 CtQ 监测计划打印视图')
     expect(screen.getByTestId('threshold-snapshot').textContent).toBe(before)
     expect(setItem).not.toHaveBeenCalled()
