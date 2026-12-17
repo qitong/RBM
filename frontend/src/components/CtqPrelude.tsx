@@ -10,6 +10,7 @@ import {
   type MonitoringMethod,
 } from '../api/hooks'
 import { SYNTHETIC_MIST_PROTOCOL } from '../ctq/syntheticMistProtocol'
+import CtqPlanArchive from '../ctq/CtqPlanArchive'
 import CtqVersionPreviewPanel from '../ctq/CtqVersionPreviewPanel'
 import { SYNTHETIC_SD_PROTOCOL } from '../ctq/versionPreview'
 
@@ -215,8 +216,8 @@ export default function CtqPrelude() {
   }
 
   return (
-    <div className="flex flex-col gap-6 max-w-5xl">
-      <section className="flex flex-col gap-2">
+    <div className="flex flex-col gap-6 w-full" style={{ maxWidth: '56rem' }}>
+      <section className="ctq-screen-only flex flex-col gap-2">
         <div className="flex items-center gap-2">
           <span className="text-body"><FileText size={18} /></span>
           <h2 className="text-h3">候选与人工批准</h2>
@@ -227,7 +228,7 @@ export default function CtqPrelude() {
         <p className="text-small">{activeQuery.data.disclaimer}</p>
       </section>
 
-      <section className="border rounded-lg p-4 flex flex-col gap-3" style={{ borderColor: 'var(--color-border)' }}>
+      <section className="ctq-screen-only border rounded-lg p-4 flex flex-col gap-3" style={{ borderColor: 'var(--color-border)' }}>
         <h2 className="text-h3">生效监测计划</h2>
         {active ? (
           <div className="flex flex-col gap-2">
@@ -251,7 +252,9 @@ export default function CtqPrelude() {
         </div>
       </section>
 
-      <section className="flex flex-col gap-3">
+      <CtqPlanArchive versions={versions} />
+
+      <section className="ctq-screen-only flex flex-col gap-3">
         <label className="flex flex-col gap-2 text-body">
           合成方案文本
           <textarea
@@ -274,7 +277,7 @@ export default function CtqPrelude() {
       </section>
 
       {draft && (
-        <section className="flex flex-col gap-3">
+        <section className="ctq-screen-only flex flex-col gap-3">
           <h2 className="text-h3">草稿 {draft.draftId} · 未批准</h2>
           <p className="text-small">来源哈希 {draft.sourceHash}</p>
           {draft.candidates.map((candidate) => {
@@ -345,14 +348,16 @@ export default function CtqPrelude() {
         </section>
       )}
 
-      <CtqVersionPreviewPanel
-        active={active}
-        versions={versions}
-        draft={draft}
-        decisions={decisions}
-      />
+      <div className="ctq-screen-only">
+        <CtqVersionPreviewPanel
+          active={active}
+          versions={versions}
+          draft={draft}
+          decisions={decisions}
+        />
+      </div>
 
-      <section className="flex flex-wrap gap-3 items-end">
+      <section className="ctq-screen-only flex flex-wrap gap-3 items-end">
         <label className="text-small flex flex-col gap-1">
           操作者
           <input aria-label="操作者" className="border rounded px-2 py-1 text-body" value={operator} onChange={(event) => setOperator(event.target.value)} />
@@ -366,8 +371,8 @@ export default function CtqPrelude() {
         <button type="button" className="btn-secondary" disabled={busy || !active} onClick={onRollback}>回滚到上一已批准版本</button>
       </section>
 
-      {actionError && <p className="text-body" role="alert">{actionError}</p>}
-      {actionNote && <p className="text-body" role="status">{actionNote}</p>}
+      {actionError && <p className="ctq-screen-only text-body" role="alert">{actionError}</p>}
+      {actionNote && <p className="ctq-screen-only text-body" role="status">{actionNote}</p>}
     </div>
   )
 }

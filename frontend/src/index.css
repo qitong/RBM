@@ -366,7 +366,8 @@ body {
     -webkit-print-color-adjust: exact;
   }
 
-  .review-print-sheet {
+  .review-print-sheet,
+  .ctq-print-sheet {
     border: 1px solid var(--color-border-medium);
     background-color: #ffffff;
   }
@@ -384,7 +385,8 @@ body {
   nav,
   main > header,
   .no-print,
-  [data-print-active="true"] .no-print-when-sheet {
+  [data-print-active="true"] .no-print-when-sheet,
+  body[data-ctq-print="true"] .ctq-screen-only {
     display: none !important;
   }
 
@@ -395,11 +397,51 @@ body {
     padding: 0 !important;
   }
 
-  .review-print-sheet {
+  #root,
+  #root > div,
+  .h-screen,
+  .overflow-hidden,
+  .overflow-auto {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  #root > div,
+  main,
+  main > div {
+    display: block !important;
+  }
+
+  button,
+  nav {
+    display: none !important;
+  }
+
+  .review-print-sheet,
+  .ctq-print-sheet {
     box-shadow: none !important;
     border: 1px solid #333333 !important;
     margin-top: 0 !important;
+  }
+
+  .review-print-sheet {
     break-inside: avoid-page;
+  }
+
+  .ctq-print-sheet,
+  .ctq-print-sheet pre,
+  .ctq-print-sheet p {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+    overflow: visible !important;
+    max-height: none !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+  }
+
+  .ctq-print-sheet pre {
+    white-space: pre-wrap !important;
   }
 
   .review-print-sheet section {

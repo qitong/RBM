@@ -141,6 +141,7 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
     by_id = {item["id"]: item for item in draft["candidates"]}
     seen: set[str] = set()
     accepted_rules: list[dict] = []
+    recorded_decisions: list[dict] = []
     categories: set[str] = set()
 
     for decision in decisions:
@@ -151,7 +152,12 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
         candidate = by_id.get(candidate_id)
         if candidate is None:
             raise PlanError(422, "UNKNOWN_CANDIDATE", "决定引用了草稿中不存在的候选")
-        if not decision.get("accept"):
+        accepted = bool(decision.get("accept"))
+        recorded_decisions.append({
+            "candidateId": candidate_id,
+            "decision": "adopted" if accepted else "rejected",
+        })
+        if not accepted:
             continue
         accepted_rules.append(_accepted_rule(candidate, decision, categories))
 
@@ -173,6 +179,7 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
         "approvedAt": now,
         "previousVersionId": previous_id,
         "rules": accepted_rules,
+        "candidateDecisions": recorded_decisions,
         "legacyThresholdMap": [
             {
                 "rbmCategoryId": rule["rbmCategoryId"],
@@ -458,7 +465,7 @@ def _public_candidate(item: dict) -> dict:
 
 
 def _public_version(version: dict) -> dict:
-    hidden = {"studyCode", "studyTitle"}
+    hidden = {"studyCode", "studyTitle", "candidateDecisions"}
     return {key: value for key, value in version.items() if key not in hidden} | {
         "studyCode": version["studyCode"],
         "studyTitle": version["studyTitle"],
@@ -478,6 +485,54 @@ def _event(event_type: str, operator: str | None, detail: dict) -> None:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def archive_target_kind(version_id: str) -> str:
+    """Classify an export id without creating or saving anything."""
+    if not isinstance(version_id, str):
+        return "missing"
+    if version_id in _STORE.versions:
+        return "version"
+    if version_id in _STORE.drafts:
+        return "draft"
+    return "missing"
+
+
+def read_archive_context(version_id: str) -> dict | None:
+    """Deep-copy one approved version, its draft, lineage, and related events.
+
+    This read does not advance ids, does not change the active pointer, and
+    does not write the plan file.
+    """
+    if not isinstance(version_id, str) or version_id not in _STORE.versions:
+        return None
+    version = copy.deepcopy(_STORE.versions[version_id])
+    source_draft_id = version.get("sourceDraftId")
+    draft = None
+    if isinstance(source_draft_id, str) and source_draft_id in _STORE.drafts:
+        draft = copy.deepcopy(_STORE.drafts[source_draft_id])
+    study_code = version.get("studyCode")
+    lineage = [
+        copy.deepcopy(_STORE.versions[item_id])
+        for item_id in _STORE.version_order
+        if _STORE.versions[item_id].get("studyCode") == study_code
+    ]
+    events = [
+        copy.deepcopy(event)
+        for event in _STORE.events
+        if event.get("versionId") == version_id
+        or event.get("draftId") == source_draft_id
+        or event.get("fromVersionId") == version_id
+        or event.get("toVersionId") == version_id
+    ]
+    active = _active_version(study_code) if isinstance(study_code, str) else None
+    return {
+        "version": version,
+        "draft": draft,
+        "lineage": lineage,
+        "events": events,
+        "activeVersionId": None if active is None else active["versionId"],
+    }
 
 
 _load()

@@ -28,7 +28,7 @@ CtQ 计划文件和 RBQM 阈值版本是两套存储，本概览不把它们当�
 
 本机另行启动 FastAPI 后，才有模拟读取接口，例如 `/api/health`、`/api/sites`、`/api/benchmark`、`/api/correlation`、`/api/investigators`、`/api/capa`。GitHub Pages 只托管构建后的前端。Agent 不能凭 Pages 链接调用这些 HTTP 接口。
 
-监测计划接口同样只在本机 FastAPI 上：`POST /api/ctq/extract`、`POST /api/ctq/drafts/{id}/approve`、`POST /api/ctq/drafts/{id}/reject`、`POST /api/ctq/active/rollback`、`GET /api/ctq/active`、`GET /api/ctq/versions`。approve 和 rollback 是无鉴权的演示写操作。请求里的批准人只是填写的字段，不是身份认证。候选不会自动生效。
+监测计划接口同样只在本机 FastAPI 上：`POST /api/ctq/extract`、`POST /api/ctq/drafts/{id}/approve`、`POST /api/ctq/drafts/{id}/reject`、`POST /api/ctq/active/rollback`、`GET /api/ctq/active`、`GET /api/ctq/versions`、`GET /api/ctq/versions/{versionId}/export`。approve 和 rollback 是无鉴权的演示写操作。请求里的批准人只是填写的字段，不是身份认证。候选不会自动生效。归档导出只读，不写回计划文件。
 
 风险闭环接口也只在本机 FastAPI 上，包括 `/api/rbqm/study`、`/api/rbqm/risks`、风险状态迁移、任务、行动、CAPA、审计、阈值版本、中心对比，以及只读单条合成复盘（`GET /api/rbqm/reviews`、`GET /api/rbqm/reviews/{id}`、`GET /api/rbqm/reviews/{id}/export`）与研究级合成复盘汇总看板接口（`GET /api/rbqm/review-summary`）。同一合成中心、同一指标反复越过中心级行动界限时，`POST /api/rbqm/site-exceedances` 只生成一条待人确认的研究级候选；`GET /api/rbqm/study-candidates` 在确认前让已确认列表保持为空。`POST /api/rbqm/study-candidates/{id}/confirm` 只确认这条候选，不新增研究级 QTL。这些写操作同样没有登录。Pages 不提供这些 HTTP 入口。
 
@@ -59,6 +59,10 @@ CI：`pull_request` 和 push `main` 都跑后端 pytest，以及前端的安装�
 ### 批准后读取生效计划
 
 用途：人工批准后读取当前版本，或回滚到上一版。调用入口：approve、rollback、`GET /api/ctq/active`。最小输入：草稿号、批准人和每条候选的接受与否。主要输出：版本号和已接受规则。失败状态：没有上一版时回滚失败，生效指针不变。权限或前提：必须有单独的人工批准动作。批准人字段没有身份校验。证据：已合并的 PR #3 和 PR #9。标准差类规则会改预设。百分比判断只覆盖那一条合成逾期签署比例，而且要本机 FastAPI 读到已批准计划；Pages 上没有这些 HTTP 接口。`checkApprovedMetric` 不是这条规则的安全入口。
+
+### 归档已批准的合成监测计划
+
+用途：为一条已批准的 `SYN-*` CtQ 监测计划版本导出只读 JSON 与 Markdown，并在 `/ctq-plan` 打开同一份内容的只读打印视图。调用入口：`GET /api/ctq/versions/{versionId}/export`，可选字面量 `format=json` 或 `format=markdown`，以及可选且必须匹配该版本的 `studyCode`。主要输出：当前生效与历史已批准谱系、批准人、明确采纳、明确驳回、部分请求中的未决定，以及缺少决定表的历史未记录、原始 `SD` 与 `百分比`/`%` 单位、是否写入 SD 预设、含回滚原因和关联版本的审批事件、UTC 导出时间。`format=json` 仍返回 JSON 文档；`format=markdown` 的正文是 Markdown，`Content-Type` 为 `text/markdown`。失败状态：草稿、不存在的版本、非 `SYN-*`、研究不匹配、未知、重复或百分号编码查询返回 HTTP 422，不回退到别的版本。权限或前提：无鉴权，只读，不写回 CtQ 计划文件或 RBQM 阈值存储。证据：`backend/src/ctq/archive.py` 与 `frontend/src/ctq/CtqPlanArchive.tsx`。
 
 ### 反复越界生成一条待确认研究级候选
 

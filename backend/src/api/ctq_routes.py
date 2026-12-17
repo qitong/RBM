@@ -1,7 +1,14 @@
+import re
+
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from src.ctq.archive import (
+    build_ctq_archive,
+    parse_archive_query,
+    safe_archive_token,
+)
 from src.ctq.extractor import DISCLAIMER, ExtractionError, extract_protocol
 from src.ctq.service import (
     PlanError,
@@ -64,6 +71,44 @@ def _from_plan_error(error: PlanError) -> JSONResponse:
     return _fail(error.status, error.code, error.message)
 
 
+def _archive_fail(error: PlanError) -> JSONResponse:
+    return JSONResponse(status_code=error.status, content={
+        "ok": False,
+        "code": error.code,
+        "message": error.message,
+        "dataSourceMode": "synthetic",
+        "isSynthetic": True,
+        "readOnly": True,
+        "writesBack": False,
+        "fallbackActive": False,
+        "disclaimer": DISCLAIMER,
+    })
+
+
+def _raw_query_string(request: Request) -> str:
+    raw = request.scope.get("query_string", b"")
+    if isinstance(raw, bytes):
+        return raw.decode("latin-1")
+    return "" if raw is None else str(raw)
+
+
+def _reject_encoded_archive_version(request: Request, version_id: str) -> None:
+    raw = request.scope.get("raw_path", b"")
+    text = raw.decode("latin-1") if isinstance(raw, bytes) else ""
+    matched = re.fullmatch(r"/api/ctq/versions/([^?]*)/export", text)
+    if matched is None:
+        raise PlanError(422, "INVALID_VERSION_ID", "监测计划归档版本号含空白或编码，已拒绝请求。")
+    segment = matched.group(1)
+    if (
+        segment != version_id
+        or "%" in segment
+        or "+" in segment
+        or segment == ""
+        or any(char.isspace() for char in segment)
+    ):
+        raise PlanError(422, "INVALID_VERSION_ID", "监测计划归档版本号含空白或编码，已拒绝请求。")
+
+
 @router.post("/api/ctq/extract")
 def extract(body: ExtractIn):
     try:
@@ -114,6 +159,30 @@ def active(studyCode: str | None = None):
 @router.get("/api/ctq/versions")
 def versions(studyCode: str | None = None):
     return list_versions(studyCode)
+
+
+@router.get("/api/ctq/versions/{version_id}/export")
+def export_approved_plan(version_id: str, request: Request):
+    try:
+        selected_format, study_code = parse_archive_query(_raw_query_string(request))
+        _reject_encoded_archive_version(request, version_id)
+        document = build_ctq_archive(version_id, study_code)
+    except PlanError as error:
+        return _archive_fail(error)
+    token = safe_archive_token(str(document["versionId"]))
+    if selected_format == "json":
+        filename = f"ctq-plan-{token}.json"
+        return JSONResponse(
+            status_code=200,
+            content=document,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    filename = f"ctq-plan-{token}.md"
+    return Response(
+        content=document["markdown"],
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def _from_preview_blocked(error: PreviewBlockedError) -> JSONResponse:
