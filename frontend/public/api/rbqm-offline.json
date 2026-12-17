@@ -1612,6 +1612,833 @@
         }
       ],
       "unopenableItems": []
+    },
+    "/api/rbqm/capa/evidence-readiness": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoCloseDisabled": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成 CAPA 闭环证据完备度演示 · 不含自动关闭、自动根因推断或中心质量评分 · 只读不写回",
+      "disclaimer": "完全合成 CAPA 闭环证据完备度演示 · 不含自动关闭、自动根因推断或中心质量评分 · 只读不写回",
+      "humanDecisionRetained": true,
+      "studyFilter": "ALL",
+      "readinessFilter": null,
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openRiskCount": 6,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
+        "missingRootCauseCount": 6,
+        "missingOwnerCapaCount": 6,
+        "missingEffectivenessCount": 6,
+        "multiGapCount": 6,
+        "linkedActionCount": 0,
+        "linkedTaskCount": 0
+      },
+      "categories": [
+        {
+          "code": "evidence_complete",
+          "label": "三项闭环证据齐备",
+          "detail": "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "close_allowed",
+          "label": "当前状态允许人工关闭",
+          "detail": "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "missing_root_cause",
+          "label": "缺人工根因",
+          "detail": "关闭门禁要求的 rootCause 未录入。",
+          "riskCount": 6,
+          "riskIds": [
+            "RSK-KRI-01",
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "missing_owner_capa",
+          "label": "缺责任人/CAPA",
+          "detail": "关闭门禁要求的 assignee 未录入。",
+          "riskCount": 6,
+          "riskIds": [
+            "RSK-KRI-01",
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "missing_effectiveness",
+          "label": "缺有效性验证",
+          "detail": "关闭门禁要求的 effectivenessNote 未录入。",
+          "riskCount": 6,
+          "riskIds": [
+            "RSK-KRI-01",
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        }
+      ],
+      "matchedCount": 6,
+      "items": [
+        {
+          "riskId": "RSK-KRI-01",
+          "studyId": "SYN-FICTION-MIST-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "title": "逾期签署比例",
+          "status": "Detected",
+          "metric": "overdue_consent_rate",
+          "metricValue": 9,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-101",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "title": "知情同意签署合规性",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-105",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scope": "site_kri",
+          "title": "知情同意低报信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": -3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-MISSING",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scope": "site_kri",
+          "title": "版本缺失的合成信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-QTL-001",
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scope": "study_qtl",
+          "title": "重要方案偏离比例",
+          "status": "Detected",
+          "metric": "important_pd_proportion",
+          "metricValue": 0.125,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-WRONG-STUDY",
+          "studyId": "SYN-STUDY-002",
+          "siteId": "SYN-SITE-402",
+          "scope": "site_kri",
+          "title": "研究号不符的合成信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        }
+      ]
+    },
+    "/api/rbqm/capa/evidence-readiness?studyId=ALL": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoCloseDisabled": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成 CAPA 闭环证据完备度演示 · 不含自动关闭、自动根因推断或中心质量评分 · 只读不写回",
+      "disclaimer": "完全合成 CAPA 闭环证据完备度演示 · 不含自动关闭、自动根因推断或中心质量评分 · 只读不写回",
+      "humanDecisionRetained": true,
+      "studyFilter": "ALL",
+      "readinessFilter": null,
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openRiskCount": 6,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
+        "missingRootCauseCount": 6,
+        "missingOwnerCapaCount": 6,
+        "missingEffectivenessCount": 6,
+        "multiGapCount": 6,
+        "linkedActionCount": 0,
+        "linkedTaskCount": 0
+      },
+      "categories": [
+        {
+          "code": "evidence_complete",
+          "label": "三项闭环证据齐备",
+          "detail": "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "close_allowed",
+          "label": "当前状态允许人工关闭",
+          "detail": "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "missing_root_cause",
+          "label": "缺人工根因",
+          "detail": "关闭门禁要求的 rootCause 未录入。",
+          "riskCount": 6,
+          "riskIds": [
+            "RSK-KRI-01",
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "missing_owner_capa",
+          "label": "缺责任人/CAPA",
+          "detail": "关闭门禁要求的 assignee 未录入。",
+          "riskCount": 6,
+          "riskIds": [
+            "RSK-KRI-01",
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        },
+        {
+          "code": "missing_effectiveness",
+          "label": "缺有效性验证",
+          "detail": "关闭门禁要求的 effectivenessNote 未录入。",
+          "riskCount": 6,
+          "riskIds": [
+            "RSK-KRI-01",
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001",
+            "RSK-KRI-WRONG-STUDY"
+          ]
+        }
+      ],
+      "matchedCount": 6,
+      "items": [
+        {
+          "riskId": "RSK-KRI-01",
+          "studyId": "SYN-FICTION-MIST-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "title": "逾期签署比例",
+          "status": "Detected",
+          "metric": "overdue_consent_rate",
+          "metricValue": 9,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-101",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "title": "知情同意签署合规性",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-105",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scope": "site_kri",
+          "title": "知情同意低报信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": -3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-MISSING",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scope": "site_kri",
+          "title": "版本缺失的合成信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-QTL-001",
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scope": "study_qtl",
+          "title": "重要方案偏离比例",
+          "status": "Detected",
+          "metric": "important_pd_proportion",
+          "metricValue": 0.125,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-WRONG-STUDY",
+          "studyId": "SYN-STUDY-002",
+          "siteId": "SYN-SITE-402",
+          "scope": "site_kri",
+          "title": "研究号不符的合成信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        }
+      ]
+    },
+    "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001": {
+      "isSynthetic": true,
+      "dataSourceMode": "synthetic",
+      "readOnly": true,
+      "autoCloseDisabled": true,
+      "autoInferenceDisabled": true,
+      "siteScoringDisabled": true,
+      "watermark": "完全合成 CAPA 闭环证据完备度演示 · 不含自动关闭、自动根因推断或中心质量评分 · 只读不写回",
+      "disclaimer": "完全合成 CAPA 闭环证据完备度演示 · 不含自动关闭、自动根因推断或中心质量评分 · 只读不写回",
+      "humanDecisionRetained": true,
+      "studyFilter": "SYN-STUDY-001",
+      "readinessFilter": null,
+      "availableStudies": [
+        "SYN-FICTION-MIST-001",
+        "SYN-STUDY-001",
+        "SYN-STUDY-002"
+      ],
+      "generatedAt": "2026-11-18T03:00:00Z",
+      "totals": {
+        "openRiskCount": 4,
+        "evidenceCompleteCount": 0,
+        "closeAllowedCount": 0,
+        "missingRootCauseCount": 4,
+        "missingOwnerCapaCount": 4,
+        "missingEffectivenessCount": 4,
+        "multiGapCount": 4,
+        "linkedActionCount": 0,
+        "linkedTaskCount": 0
+      },
+      "categories": [
+        {
+          "code": "evidence_complete",
+          "label": "三项闭环证据齐备",
+          "detail": "rootCause、assignee、effectivenessNote 均已录入。这不表示当前状态允许关闭。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "close_allowed",
+          "label": "当前状态允许人工关闭",
+          "detail": "关闭字段已齐，且当前状态按既有门禁可以进入 Closed。仍须人工决定。",
+          "riskCount": 0,
+          "riskIds": []
+        },
+        {
+          "code": "missing_root_cause",
+          "label": "缺人工根因",
+          "detail": "关闭门禁要求的 rootCause 未录入。",
+          "riskCount": 4,
+          "riskIds": [
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001"
+          ]
+        },
+        {
+          "code": "missing_owner_capa",
+          "label": "缺责任人/CAPA",
+          "detail": "关闭门禁要求的 assignee 未录入。",
+          "riskCount": 4,
+          "riskIds": [
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001"
+          ]
+        },
+        {
+          "code": "missing_effectiveness",
+          "label": "缺有效性验证",
+          "detail": "关闭门禁要求的 effectivenessNote 未录入。",
+          "riskCount": 4,
+          "riskIds": [
+            "RSK-KRI-101",
+            "RSK-KRI-105",
+            "RSK-KRI-MISSING",
+            "RSK-QTL-001"
+          ]
+        }
+      ],
+      "matchedCount": 4,
+      "items": [
+        {
+          "riskId": "RSK-KRI-101",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-101",
+          "scope": "site_kri",
+          "title": "知情同意签署合规性",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-105",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-105",
+          "scope": "site_kri",
+          "title": "知情同意低报信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": -3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-KRI-MISSING",
+          "studyId": "SYN-STUDY-001",
+          "siteId": "SYN-SITE-401",
+          "scope": "site_kri",
+          "title": "版本缺失的合成信号",
+          "status": "Detected",
+          "metric": "informed_consent_sd",
+          "metricValue": 3.5,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        },
+        {
+          "riskId": "RSK-QTL-001",
+          "studyId": "SYN-STUDY-001",
+          "siteId": null,
+          "scope": "study_qtl",
+          "title": "重要方案偏离比例",
+          "status": "Detected",
+          "metric": "important_pd_proportion",
+          "metricValue": 0.125,
+          "rootCause": null,
+          "assignee": null,
+          "effectivenessNote": null,
+          "taskId": null,
+          "capaId": null,
+          "missingCloseFields": [
+            "rootCause",
+            "assignee",
+            "effectivenessNote"
+          ],
+          "readinessCodes": [
+            "missing_root_cause",
+            "missing_owner_capa",
+            "missing_effectiveness"
+          ],
+          "readinessLabels": [
+            "缺人工根因",
+            "缺责任人/CAPA",
+            "缺有效性验证"
+          ],
+          "evidenceComplete": false,
+          "closeAllowed": false,
+          "humanCloseRequired": true,
+          "actions": [],
+          "tasks": []
+        }
+      ]
     }
   }
 }

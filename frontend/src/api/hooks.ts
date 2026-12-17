@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { fetchCapaEvidence } from '../rbqm/capaEvidenceStatic'
 import { ApiError, apiGet, apiGetStrict, apiSendStrict } from './client'
 import {
   SYNTHETIC_OPTIMIZER_STUDY_ID,
@@ -1564,6 +1565,28 @@ export async function fetchResourceOptimizer(
     fallbackActive: true,
   }
 }
+
+export function useCapaEvidence(studyId: string, readiness: string | null) {
+  return useQuery({
+    queryKey: ['rbqm-capa-evidence', studyId, readiness ?? 'ALL'],
+    queryFn: () => fetchCapaEvidence(studyId, readiness),
+  })
+}
+
+export {
+  CAPA_EVIDENCE_BANNER_TEXT,
+  CAPA_EVIDENCE_WATERMARK,
+  CAPA_READINESS_CATALOG,
+  buildCapaEvidenceReadiness,
+  capaEvidenceFilename,
+  evaluateCapaEvidenceStatic,
+  fetchCapaEvidenceMarkdown,
+  renderCapaEvidenceMarkdown,
+} from '../rbqm/capaEvidenceStatic'
+
+export { fetchCapaEvidence }
+
+export type { CapaEvidenceData, CapaEvidenceMarkdownExport } from '../rbqm/capaEvidenceStatic'
 
 export function useResourceOptimizer(
   studyId: string = SYNTHETIC_OPTIMIZER_STUDY_ID,

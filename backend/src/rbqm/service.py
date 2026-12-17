@@ -20,6 +20,21 @@ NEXT: dict[str, set[str]] = {
 CLOSE_FIELDS = ("rootCause", "assignee", "effectivenessNote")
 
 
+def closed_transition_block(current: str, missing: list[str]) -> str | None:
+    """Return the close-gate code, or None when a Closed transition is allowed.
+
+    Store.transition uses this for toStatus=Closed. Evidence completeness and
+    the state edge stay separate: missing fields are CLOSE_GUARD, and a status
+    other than the Effectiveness_Check predecessor is ILLEGAL_TRANSITION.
+    """
+    legal = current in NEXT and "Closed" in NEXT[current]
+    if not legal:
+        return "CLOSE_GUARD" if missing else "ILLEGAL_TRANSITION"
+    if missing:
+        return "CLOSE_GUARD"
+    return None
+
+
 class RbqmError(Exception):
     def __init__(
         self,
@@ -334,6 +349,25 @@ class Store:
             study_filter=study_id,
         )
 
+    def capa_evidence_readiness(
+        self,
+        *,
+        study_id: str | None = None,
+        readiness: str | None = None,
+    ) -> dict[str, Any]:
+        from src.rbqm.capa_evidence import build_capa_evidence_readiness
+
+        return build_capa_evidence_readiness(
+            study=self._state.get("study"),
+            risks=self._state["risks"],
+            actions=self._state["actions"],
+            tasks=self._state["tasks"],
+            candidates=self._state["studyCandidates"],
+            assess_close=self.assess_close,
+            study_filter=study_id,
+            readiness_filter=readiness,
+        )
+
     def export_review_pack(self, subject_id: str) -> dict[str, Any]:
         from src.rbqm.review_pack import (
             REVIEW_CANDIDATE_STATUSES,
@@ -483,23 +517,16 @@ class Store:
         if not operator:
             raise RbqmError(422, "OPERATOR_REQUIRED", "缺少操作者。状态保持不变。", current_status=risk["status"])
         current = risk["status"]
-        if target == "Closed" or target not in NEXT[current]:
-            missing = self._missing_close_fields(risk, payload) if target == "Closed" else []
-            if target not in NEXT[current]:
-                message = f"不能从 {current} 进入 {target or '空状态'}。"
+        if target == "Closed":
+            missing = self._missing_close_fields(risk, payload)
+            code = closed_transition_block(current, missing)
+            if code == "ILLEGAL_TRANSITION" or (code == "CLOSE_GUARD" and "Closed" not in NEXT.get(current, ())):
+                message = f"不能从 {current} 进入 {target}。"
                 if missing:
                     message += "缺少 " + "、".join(missing) + "。"
                 message += f"状态保持 {current}。"
-                raise RbqmError(
-                    422,
-                    "CLOSE_GUARD" if target == "Closed" and missing else "ILLEGAL_TRANSITION",
-                    message,
-                    missing=missing,
-                    current_status=current,
-                )
-        if target == "Closed":
-            missing = self._missing_close_fields(risk, payload)
-            if missing:
+                raise RbqmError(422, code or "ILLEGAL_TRANSITION", message, missing=missing, current_status=current)
+            if code == "CLOSE_GUARD":
                 raise RbqmError(
                     422,
                     "CLOSE_GUARD",
@@ -507,6 +534,15 @@ class Store:
                     missing=missing,
                     current_status=current,
                 )
+        elif target not in NEXT[current]:
+            message = f"不能从 {current} 进入 {target or '空状态'}。状态保持 {current}。"
+            raise RbqmError(
+                422,
+                "ILLEGAL_TRANSITION",
+                message,
+                missing=[],
+                current_status=current,
+            )
         if target == "Action_In_Progress":
             missing = []
             if not (_text(payload.get("rootCause")) or _text(risk.get("rootCause"))):
@@ -596,6 +632,14 @@ class Store:
             if not (_text(payload.get(key)) or _text(risk.get(key))):
                 missing.append(key)
         return missing
+
+    def assess_close(self, risk: dict[str, Any], payload: dict[str, Any] | None = None) -> tuple[list[str], bool]:
+        """Read-only view of the Closed gate. Does not change the risk."""
+        supplied = {} if payload is None else payload
+        missing = self._missing_close_fields(risk, supplied)
+        current = risk.get("status")
+        status = current if isinstance(current, str) else ""
+        return missing, closed_transition_block(status, missing) is None
 
     def _find_risk(self, risk_id: str) -> dict[str, Any]:
         for risk in self._state["risks"]:
