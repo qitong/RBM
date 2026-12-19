@@ -3,6 +3,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ResourceOptimizer from '../components/ResourceOptimizer'
 import {
+  evaluateBudgetBriefStatic,
+  parseBudgetBriefQuery,
+  renderBudgetBriefMarkdown,
+} from '../rbqm/budgetBriefStatic'
+import {
   OPTIMIZER_BANNER_DISCLAIMER,
   evaluateResourceOptimizerStatic,
 } from '../rbqm/resourceOptimizerStatic'
@@ -49,6 +54,32 @@ describe('ResourceOptimizer executive demo view', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
         const parsed = new URL(raw, 'http://localhost')
+        if (parsed.pathname.endsWith('/budget-brief')) {
+          const query = parsed.search.startsWith('?') ? parsed.search.slice(1) : ''
+          try {
+            const requested = parseBudgetBriefQuery(query)
+            const data = evaluateBudgetBriefStatic(query)
+            if (requested.format === 'markdown') {
+              return new Response(renderBudgetBriefMarkdown(data, '2026-12-17T00:00:00Z'), {
+                status: 200,
+                headers: { 'Content-Type': 'text/markdown' },
+              })
+            }
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                dataSourceMode: 'synthetic',
+                isSynthetic: true,
+                fallbackActive: false,
+                data,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            )
+          } catch (err) {
+            const bodyText = err instanceof Error && 'body' in err ? String((err as { body: string }).body) : '{"ok":false}'
+            return new Response(bodyText, { status: 422, headers: { 'Content-Type': 'application/json' } })
+          }
+        }
         return envelopeResponse(
           parsed.searchParams.get('studyId'),
           parsed.searchParams.has('maxSignals') ? parsed.searchParams.get('maxSignals') : null,
@@ -172,7 +203,7 @@ describe('ResourceOptimizer executive demo view', () => {
   it('fails closed on HTTP 500 in default mode without silent static fallback', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(new Response('Internal Server Error', { status: 500 })),
+      vi.fn(async () => new Response('Internal Server Error', { status: 500 })),
     )
     renderOptimizer()
 
@@ -205,5 +236,41 @@ describe('ResourceOptimizer executive demo view', () => {
     await waitFor(() => {
       expect(screen.getByTestId('optimizer-error-alert')).toHaveTextContent('INVALID_SIGNAL_BUDGET')
     })
+  })
+
+  it('shows the preset ladder, an infeasible tier, adjacent gain, and markdown export', async () => {
+    renderOptimizer()
+    const panel = await screen.findByTestId('budget-brief-panel')
+    expect(panel).toHaveTextContent('完全合成商务规划演示，非临床或监管最优，试算不写回任何已绑定阈值')
+    expect(await screen.findByTestId('budget-tier-18')).toHaveTextContent('预算不可行')
+    expect(screen.getByTestId('budget-tier-18')).toHaveTextContent('严重不良事件迟报率')
+
+    fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '25' } })
+    fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '27' } })
+    fireEvent.change(screen.getByLabelText('预算区间步长'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-tier-25')).toHaveTextContent('预算不可行')
+      expect(screen.getByTestId('budget-tier-27')).toBeInTheDocument()
+    })
+    const single26 = evaluateResourceOptimizerStatic('SYN-STUDY-OPT-001', 26)
+    const single27 = evaluateResourceOptimizerStatic('SYN-STUDY-OPT-001', 27)
+    const gain = (single27.localSearch?.weightedCoverage ?? 0) - (single26.localSearch?.weightedCoverage ?? 0)
+    expect(screen.getByTestId('budget-tier-27')).toHaveTextContent(`${gain >= 0 ? '+' : ''}${gain} 分`)
+    expect(screen.getByTestId('budget-tier-26')).toHaveTextContent(String(single26.localSearch?.gapToExact))
+
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+    })
+
+    fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '40' } })
+    fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '20' } })
+    fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-brief-error')).toHaveTextContent('INVALID_BUDGET_RANGE')
+    })
+    expect(screen.queryByTestId('budget-brief-table')).not.toBeInTheDocument()
   })
 })

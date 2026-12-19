@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { fetchBudgetBrief } from '../rbqm/budgetBriefStatic'
 import { fetchCapaEvidence } from '../rbqm/capaEvidenceStatic'
 import { ApiError, apiGet, apiGetStrict, apiSendStrict } from './client'
 import {
@@ -1595,5 +1596,15 @@ export function useResourceOptimizer(
   return useQuery({
     queryKey: ['rbqm-resource-optimizer', studyId, maxSignals ?? 'default'],
     queryFn: () => fetchResourceOptimizer(studyId, maxSignals),
+  })
+}
+
+export { fetchBudgetBrief }
+export type { BudgetBrief, BudgetBriefTier } from '../rbqm/budgetBriefStatic'
+
+export function useBudgetBrief(rawQuery: string) {
+  return useQuery({
+    queryKey: ['rbqm-budget-brief', rawQuery],
+    queryFn: () => fetchBudgetBrief(rawQuery),
   })
 }

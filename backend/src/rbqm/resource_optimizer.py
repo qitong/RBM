@@ -302,6 +302,11 @@ _PRESET_SCENARIOS: tuple[dict[str, Any], ...] = (
 )
 
 
+def preset_max_signals() -> tuple[int, ...]:
+    """Signal budgets of the approved demo presets, in catalog order."""
+    return tuple(int(item["maxSignals"]) for item in _PRESET_SCENARIOS)
+
+
 def _min_tier_index(indicator: dict[str, Any]) -> int:
     return 1 if indicator["hardFloorTier"] == "medium" else 0
 
