@@ -17,7 +17,7 @@ from src.rbqm.capa_evidence import (
     capa_evidence_filename,
     format_markdown_field,
 )
-from src.rbqm.service import CLOSE_FIELDS, get_store, reset_store as reset_rbqm
+from src.rbqm.service import CLOSE_FIELDS, RbqmError, get_store, reset_store as reset_rbqm
 from src.rbqm.synthetic import STUDY_ID
 
 client = TestClient(app)
@@ -396,6 +396,7 @@ def test_queries_filters_and_exports_do_not_write_store_or_ctq_plan():
         "?studyId=SYN-STUDY-001&studyId=SYN-STUDY-002",
         "?format=%6darkdown",
         "?readiness=missing_root_cause&readiness=missing_owner_capa",
+        "?readiness=evidence_complete&readiness=missing_root_cause",
     ]
     for query in queries:
         client.get(f"/api/rbqm/capa/evidence-readiness{query}")
@@ -450,6 +451,32 @@ def test_invalid_study_readiness_and_encoded_queries_are_422():
         assert body["code"] == code
         assert body["isSynthetic"] is True
         assert "未记录" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("evidence_complete", "close_allowed"),
+        ("evidence_complete", "missing_root_cause"),
+        ("missing_owner_capa", "close_allowed"),
+    ],
+)
+@pytest.mark.parametrize("format_query", ["", "&format=markdown"])
+def test_multi_readiness_rejects_non_gap_statuses(first: str, second: str, format_query: str):
+    response = client.get(
+        "/api/rbqm/capa/evidence-readiness"
+        f"?studyId=SYN-STUDY-001&readiness={first}&readiness={second}{format_query}"
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_READINESS_FILTER"
+
+    with pytest.raises(RbqmError) as error:
+        get_store().capa_evidence_readiness(
+            study_id="SYN-STUDY-001",
+            readiness=f"{first},{second}",
+        )
+    assert error.value.status == 422
+    assert error.value.code == "INVALID_READINESS_FILTER"
 
 
 def test_markdown_archive_lists_gaps_without_closing_or_scoring():

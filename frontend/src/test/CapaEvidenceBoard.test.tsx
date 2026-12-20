@@ -112,6 +112,23 @@ describe('CAPA evidence static contract', () => {
     )).toBe(readyMarkdown)
   })
 
+  it.each([
+    ['evidence_complete', 'close_allowed'],
+    ['evidence_complete', 'missing_root_cause'],
+    ['missing_owner_capa', 'close_allowed'],
+  ])('rejects a multi-select containing non-gap readiness %s and %s', (first, second) => {
+    const selected = [first, second]
+    expect(() => buildCapaEvidencePath('SYN-STUDY-001', selected)).toThrow(ApiError)
+    expect(() => evaluateCapaEvidenceStatic('SYN-STUDY-001', selected)).toThrow(ApiError)
+  })
+
+  it.each(['evidence_complete', 'close_allowed'])('keeps single-status readiness %s available', (status) => {
+    expect(buildCapaEvidencePath('SYN-STUDY-001', status)).toBe(
+      `/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001&readiness=${status}`,
+    )
+    expect(evaluateCapaEvidenceStatic('SYN-STUDY-001', status).readinessFilter).toBe(status)
+  })
+
   it('counts simultaneous gaps, a ready record, and linked CAPA without a dirty site', () => {
     const board = buildCapaEvidenceReadiness(
       [

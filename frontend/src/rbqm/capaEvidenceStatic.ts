@@ -356,6 +356,9 @@ export function parseCapaReadinessFilters(readiness: CapaReadinessFilter): strin
   if (new Set(parts).size !== parts.length) {
     fail422('DUPLICATE_READINESS', 'CAPA 闭环证据不支持重复传入同一 readiness 条件，请求已拒绝。')
   }
+  if (parts.length > 1 && parts.some((part) => !(CAPA_GAP_READINESS_CODES as readonly string[]).includes(part))) {
+    fail422('INVALID_READINESS_FILTER', '多选仅支持客观 CAPA 证据缺口，非缺口就绪状态只能单选。')
+  }
   return CAPA_READINESS_CODES.filter((code) => parts.includes(code))
 }
 
