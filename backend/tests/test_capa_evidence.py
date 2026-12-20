@@ -385,9 +385,11 @@ def test_queries_filters_and_exports_do_not_write_store_or_ctq_plan():
         "?studyId=ALL",
         "?studyId=SYN-STUDY-001",
         "?studyId=SYN-STUDY-001&readiness=missing_root_cause",
+        "?studyId=SYN-STUDY-001&readiness=missing_root_cause&readiness=missing_owner_capa",
         "?format=json",
         "?format=markdown",
         "?studyId=SYN-STUDY-001&readiness=close_allowed&format=markdown",
+        "?readiness=missing_root_cause&readiness=missing_effectiveness&format=markdown",
         "?studyId=REAL-STUDY-88",
         "?studyId=SYN-STUDY-009",
         "?readiness=not-a-status",
@@ -424,7 +426,8 @@ def test_invalid_study_readiness_and_encoded_queries_are_422():
         ("?readiness=closed", "INVALID_READINESS_FILTER"),
         ("?readiness=", "INVALID_READINESS_FILTER"),
         ("?readiness=ready_for_human_close", "INVALID_READINESS_FILTER"),
-        ("?readiness=evidence_complete&readiness=close_allowed", "DUPLICATE_READINESS"),
+        ("?readiness=missing_root_cause&readiness=missing_root_cause", "DUPLICATE_READINESS"),
+        ("?readiness=missing_root_cause,missing_owner_capa", "INVALID_READINESS_FILTER"),
         ("?studyId=SYN-STUDY-001&studyId=ALL", "MULTIPLE_STUDY_FILTERS"),
         ("?format=markdown&format=json", "DUPLICATE_FORMAT"),
         ("?format=md", "INVALID_EXPORT_FORMAT"),
@@ -743,6 +746,150 @@ def test_markdown_retains_every_public_json_field_including_zero_and_empty():
     assert "Task category" in markdown
     assert "relatedAlertId=RSK-CAPA-FIELDS" in markdown
     assert "riskId=RSK-CAPA-FIELDS" in markdown
+
+
+def _inject_single_and_double_gaps(store) -> None:
+    store._state["risks"].extend([
+        {
+            "id": "RSK-CAPA-ROOT-ONLY",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "scope": "site_kri",
+            "title": "只缺人工根因",
+            "metric": "informed_consent_sd",
+            "metricValue": 3.5,
+            "status": "Under_RCA",
+            "rootCause": None,
+            "assignee": "合成CRA-丙",
+            "effectivenessNote": "合成复核：有效性说明已录入。",
+            "taskId": None,
+            "capaId": None,
+        },
+        {
+            "id": "RSK-CAPA-ROOT-OWNER",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-105",
+            "scope": "site_kri",
+            "title": "同时缺根因与责任人",
+            "metric": "informed_consent_sd",
+            "metricValue": 3.5,
+            "status": "Action_In_Progress",
+            "rootCause": "",
+            "assignee": None,
+            "effectivenessNote": "合成复核：有效性说明已录入。",
+            "taskId": None,
+            "capaId": None,
+        },
+        {
+            "id": "RSK-CAPA-OWNER-ONLY",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "scope": "site_kri",
+            "title": "只缺责任人",
+            "metric": "informed_consent_sd",
+            "metricValue": 3.5,
+            "status": "Action_In_Progress",
+            "rootCause": "合成根因：已录入。",
+            "assignee": None,
+            "effectivenessNote": "合成复核：有效性说明已录入。",
+            "taskId": None,
+            "capaId": None,
+        },
+        {
+            "id": "RSK-CAPA-MULTI-GAP",
+            "studyId": STUDY_ID,
+            "siteId": "SYN-SITE-101",
+            "scope": "site_kri",
+            "title": "三项缺口同时存在",
+            "metric": "informed_consent_sd",
+            "metricValue": 3.5,
+            "status": "Under_RCA",
+            "rootCause": None,
+            "assignee": None,
+            "effectivenessNote": None,
+            "taskId": None,
+            "capaId": None,
+        },
+    ])
+
+
+def test_multi_gap_intersection_aligns_list_counts_and_archives():
+    store = get_store()
+    _inject_single_and_double_gaps(store)
+    single = _get("?studyId=SYN-STUDY-001&readiness=missing_root_cause")
+    single_ids = [item["riskId"] for item in single["items"]]
+    assert "RSK-CAPA-ROOT-ONLY" in single_ids
+    assert "RSK-CAPA-ROOT-OWNER" in single_ids
+    assert "RSK-CAPA-OWNER-ONLY" not in single_ids
+    assert single["readinessFilter"] == "missing_root_cause"
+    assert single["matchedCount"] == len(single["items"])
+
+    intersection = _get(
+        "?studyId=SYN-STUDY-001&readiness=missing_owner_capa&readiness=missing_root_cause"
+    )
+    intersection_ids = [item["riskId"] for item in intersection["items"]]
+    assert intersection["readinessFilter"] == "missing_root_cause,missing_owner_capa"
+    assert intersection["studyFilter"] == "SYN-STUDY-001"
+    assert "RSK-CAPA-ROOT-OWNER" in intersection_ids
+    assert "RSK-CAPA-MULTI-GAP" in intersection_ids
+    assert "RSK-CAPA-ROOT-ONLY" not in intersection_ids
+    assert "RSK-CAPA-OWNER-ONLY" not in intersection_ids
+    assert intersection["matchedCount"] == len(intersection["items"])
+    assert intersection["totals"]["openRiskCount"] == single["totals"]["openRiskCount"]
+    for item in intersection["items"]:
+        assert "missing_root_cause" in item["readinessCodes"]
+        assert "missing_owner_capa" in item["readinessCodes"]
+
+    reversed_query = _get(
+        "?studyId=SYN-STUDY-001&readiness=missing_root_cause&readiness=missing_owner_capa"
+    )
+    assert reversed_query == intersection
+
+    triple = _get(
+        "?studyId=SYN-STUDY-001"
+        "&readiness=missing_root_cause"
+        "&readiness=missing_owner_capa"
+        "&readiness=missing_effectiveness"
+    )
+    triple_ids = [item["riskId"] for item in triple["items"]]
+    assert triple["readinessFilter"] == (
+        "missing_root_cause,missing_owner_capa,missing_effectiveness"
+    )
+    assert "RSK-CAPA-MULTI-GAP" in triple_ids
+    assert "RSK-CAPA-ROOT-OWNER" not in triple_ids
+    assert "RSK-CAPA-ROOT-ONLY" not in triple_ids
+
+    json_export = client.get(
+        "/api/rbqm/capa/evidence-readiness"
+        "?studyId=SYN-STUDY-001&readiness=missing_root_cause"
+        "&readiness=missing_owner_capa&format=json"
+    )
+    assert json_export.status_code == 200
+    assert json_export.json()["data"] == intersection
+
+    markdown = client.get(
+        "/api/rbqm/capa/evidence-readiness"
+        "?studyId=SYN-STUDY-001&readiness=missing_root_cause"
+        "&readiness=missing_owner_capa&format=markdown"
+    )
+    assert markdown.status_code == 200
+    assert markdown.headers["content-disposition"] == (
+        'attachment; filename="'
+        + capa_evidence_filename(
+            "SYN-STUDY-001",
+            "missing_root_cause,missing_owner_capa",
+            "md",
+        )
+        + '"'
+    )
+    assert "studyFilter: SYN-STUDY-001" in markdown.text
+    assert "readinessFilter: missing_root_cause,missing_owner_capa" in markdown.text
+    assert f"- matchedCount: {intersection['matchedCount']}" in markdown.text
+    assert "### RSK-CAPA-ROOT-OWNER" in markdown.text
+    assert "### RSK-CAPA-MULTI-GAP" in markdown.text
+    assert "### RSK-CAPA-ROOT-ONLY" not in markdown.text
+    assert "### RSK-CAPA-OWNER-ONLY" not in markdown.text
+    _assert_no_scores(intersection)
 
 
 def test_offline_snapshot_matches_live_all_and_study_boards():

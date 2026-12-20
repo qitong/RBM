@@ -45,7 +45,8 @@ function installApi(options?: { fail?: boolean; status?: number }) {
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     const url = new URL(raw, 'http://localhost')
     const studyId = url.searchParams.get('studyId')
-    const readiness = url.searchParams.get('readiness')
+    const readinessValues = url.searchParams.getAll('readiness')
+    const readiness = readinessValues.length === 0 ? null : readinessValues
     if (options?.status === 422 || studyId === 'SYN-NO-SUCH') {
       return jsonResponse({
         ok: false,
@@ -222,6 +223,74 @@ describe('CAPA evidence static contract', () => {
     expect(() => evaluateCapaEvidenceStatic('REAL-STUDY-1', null)).toThrow(ApiError)
     expect(() => evaluateCapaEvidenceStatic('SYN-NO-SUCH', null)).toThrow(ApiError)
     expect(() => buildCapaEvidencePath('ALL', 'not-a-status')).toThrow(ApiError)
+    expect(() => buildCapaEvidencePath('ALL', ['missing_root_cause', 'missing_root_cause'])).toThrow(ApiError)
+  })
+
+  it('intersects multiple gap filters and keeps JSON and markdown aligned', () => {
+    const risks = [
+      {
+        id: 'RSK-ROOT-ONLY',
+        studyId: 'SYN-STUDY-001',
+        siteId: 'SYN-SITE-101',
+        status: 'Under_RCA',
+        rootCause: null,
+        assignee: '合成CRA-丙',
+        effectivenessNote: '合成复核',
+      },
+      {
+        id: 'RSK-ROOT-OWNER',
+        studyId: 'SYN-STUDY-001',
+        siteId: 'SYN-SITE-105',
+        status: 'Action_In_Progress',
+        rootCause: '',
+        assignee: null,
+        effectivenessNote: '合成复核',
+      },
+      {
+        id: 'RSK-OWNER-ONLY',
+        studyId: 'SYN-STUDY-001',
+        siteId: 'SYN-SITE-101',
+        status: 'Action_In_Progress',
+        rootCause: '合成根因',
+        assignee: null,
+        effectivenessNote: '合成复核',
+      },
+      {
+        id: 'RSK-MULTI-GAP',
+        studyId: 'SYN-STUDY-001',
+        siteId: 'SYN-SITE-101',
+        status: 'Under_RCA',
+        rootCause: null,
+        assignee: null,
+        effectivenessNote: null,
+      },
+    ]
+    const single = buildCapaEvidenceReadiness(risks, [], [], 'SYN-STUDY-001', 'missing_root_cause')
+    expect(single.items.map((item) => item.riskId)).toEqual(['RSK-MULTI-GAP', 'RSK-ROOT-ONLY', 'RSK-ROOT-OWNER'])
+    const intersection = buildCapaEvidenceReadiness(
+      risks,
+      [],
+      [],
+      'SYN-STUDY-001',
+      ['missing_owner_capa', 'missing_root_cause'],
+    )
+    expect(intersection.readinessFilter).toBe('missing_root_cause,missing_owner_capa')
+    expect(intersection.items.map((item) => item.riskId)).toEqual(['RSK-MULTI-GAP', 'RSK-ROOT-OWNER'])
+    expect(intersection.matchedCount).toBe(2)
+    expect(intersection.totals.openRiskCount).toBe(4)
+    const markdown = renderCapaEvidenceMarkdown(intersection, '2026-12-17T03:00:00Z')
+    expect(markdown).toContain('- readinessFilter: missing_root_cause,missing_owner_capa')
+    expect(markdown).toContain('- matchedCount: 2')
+    expect(markdown).toContain('### RSK-ROOT-OWNER')
+    expect(markdown).toContain('### RSK-MULTI-GAP')
+    expect(markdown).not.toContain('### RSK-ROOT-ONLY')
+    expect(markdown).not.toContain('### RSK-OWNER-ONLY')
+    expect(capaEvidenceFilename('SYN-STUDY-001', intersection.readinessFilter, 'md')).toBe(
+      'rbm-synthetic-capa-evidence-SYN-STUDY-001-missing_root_cause_missing_owner_capa.md',
+    )
+    expect(buildCapaEvidencePath('SYN-STUDY-001', ['missing_owner_capa', 'missing_root_cause'])).toBe(
+      '/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001&readiness=missing_root_cause&readiness=missing_owner_capa',
+    )
   })
 
   it('keeps every public JSON field, including zero and empty values, in markdown', () => {
@@ -389,6 +458,26 @@ describe('CapaEvidenceBoard', () => {
     expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('4')
     fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'missing_root_cause' } })
     expect(await screen.findByTestId('capa-evidence-row-RSK-KRI-101')).toBeInTheDocument()
+    expect(screen.getByTestId('capa-kpi-matched')).toHaveTextContent('4')
+    expect(screen.getByTestId('capa-evidence-filter-context')).toHaveTextContent('missing_root_cause')
+  })
+
+  it('intersects selected gap checkboxes and keeps the matched count aligned', async () => {
+    installApi()
+    renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+    fireEvent.click(screen.getByTestId('capa-evidence-gap-missing_root_cause'))
+    fireEvent.click(screen.getByTestId('capa-evidence-gap-missing_owner_capa'))
+    expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent(
+      'missing_root_cause,missing_owner_capa',
+    )
+    expect(screen.getByTestId('capa-kpi-matched')).toHaveTextContent('6')
+    expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('6')
+    expect(screen.getByTestId('capa-evidence-row-RSK-KRI-101')).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'close_allowed' } })
+    expect(await screen.findByTestId('capa-evidence-empty')).toBeInTheDocument()
+    expect(screen.getByTestId('capa-evidence-filter-context')).toHaveTextContent('close_allowed')
+    expect(screen.getByTestId('capa-kpi-matched')).toHaveTextContent('0')
   })
 
   it('uses the explicit offline evaluator when VITE_RBQM_STATIC_FALLBACK=1 and keeps a 422', async () => {

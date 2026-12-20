@@ -41,6 +41,14 @@ export const CAPA_READINESS_CATALOG = [
 
 export const CAPA_READINESS_CODES = CAPA_READINESS_CATALOG.map((item) => item.code)
 
+export const CAPA_GAP_READINESS_CODES = [
+  'missing_root_cause',
+  'missing_owner_capa',
+  'missing_effectiveness',
+] as const
+
+export type CapaReadinessFilter = string | readonly string[] | null
+
 const CLOSE_FIELDS = ['rootCause', 'assignee', 'effectivenessNote'] as const
 const FIELD_TO_CODE = {
   rootCause: 'missing_root_cause',
@@ -327,6 +335,37 @@ function knownStudies(risks: SeedRecord[]): string[] {
   return [...known].sort(cmp)
 }
 
+export function parseCapaReadinessFilters(readiness: CapaReadinessFilter): string[] {
+  if (readiness == null || readiness === '') return []
+  const parts = (Array.isArray(readiness) ? readiness : [readiness]).flatMap((value) => {
+    if (typeof value !== 'string') {
+      fail422('INVALID_READINESS_FILTER', 'readiness 仅支持字面量就绪枚举，未知筛选已拒绝。')
+    }
+    return value.split(',')
+  })
+  if (
+    parts.some((part) => (
+      part === ''
+      || part.includes('%')
+      || part.includes('+')
+      || !CAPA_READINESS_CODES.includes(part as (typeof CAPA_READINESS_CODES)[number])
+    ))
+  ) {
+    fail422('INVALID_READINESS_FILTER', 'readiness 仅支持字面量就绪枚举，未知或编码筛选已拒绝。')
+  }
+  if (new Set(parts).size !== parts.length) {
+    fail422('DUPLICATE_READINESS', 'CAPA 闭环证据不支持重复传入同一 readiness 条件，请求已拒绝。')
+  }
+  return CAPA_READINESS_CODES.filter((code) => parts.includes(code))
+}
+
+export function encodeCapaReadinessFilter(readiness: CapaReadinessFilter): string | null {
+  const codes = parseCapaReadinessFilters(readiness)
+  if (codes.length === 0) return null
+  if (codes.length === 1) return codes[0]
+  return codes.join(',')
+}
+
 export function capaEvidenceFilename(
   studyFilter: string,
   readiness: string | null,
@@ -345,7 +384,7 @@ export function buildCapaEvidenceReadiness(
   actions: SeedRecord[],
   tasks: SeedRecord[],
   studyFilter: string | null,
-  readinessFilter: string | null,
+  readinessFilter: CapaReadinessFilter,
 ): CapaEvidenceData {
   const availableStudies = knownStudies(risks)
   let selected: string | null = null
@@ -358,12 +397,8 @@ export function buildCapaEvidenceReadiness(
     }
     selected = studyFilter
   }
-  if (
-    readinessFilter != null
-    && !CAPA_READINESS_CODES.includes(readinessFilter as (typeof CAPA_READINESS_CODES)[number])
-  ) {
-    fail422('INVALID_READINESS_FILTER', 'readiness 仅支持字面量就绪枚举，未知筛选已拒绝。')
-  }
+  const selectedReadiness = parseCapaReadinessFilters(readinessFilter)
+  const encodedReadiness = encodeCapaReadinessFilter(selectedReadiness)
 
   const scoped: CapaEvidenceItem[] = []
   for (const risk of risks) {
@@ -409,9 +444,9 @@ export function buildCapaEvidenceReadiness(
     if (item.missingCloseFields.length >= 2) multiGap += 1
     for (const code of item.readinessCodes) buckets.get(code)?.push(item.riskId)
   }
-  const visible = readinessFilter == null
+  const visible = selectedReadiness.length === 0
     ? scoped
-    : scoped.filter((item) => item.readinessCodes.includes(readinessFilter))
+    : scoped.filter((item) => selectedReadiness.every((code) => item.readinessCodes.includes(code)))
 
   return {
     isSynthetic: true,
@@ -424,7 +459,7 @@ export function buildCapaEvidenceReadiness(
     watermark: CAPA_EVIDENCE_WATERMARK,
     disclaimer: CAPA_EVIDENCE_WATERMARK,
     studyFilter: selected ?? 'ALL',
-    readinessFilter,
+    readinessFilter: encodedReadiness,
     availableStudies,
     generatedAt: generatedAt(risks),
     totals: {
@@ -452,7 +487,7 @@ export function buildCapaEvidenceReadiness(
 
 export function evaluateCapaEvidenceStatic(
   studyFilter: string | null,
-  readinessFilter: string | null,
+  readinessFilter: CapaReadinessFilter,
 ): CapaEvidenceData {
   return buildCapaEvidenceReadiness(
     asRecords(offlineDatasets['/api/rbqm/risks']),
@@ -611,23 +646,12 @@ function assertStudyFilter(studyId: string): void {
   }
 }
 
-function assertReadiness(readiness: string | null): void {
-  if (readiness == null) return
-  if (
-    readiness.includes('%')
-    || readiness.includes('+')
-    || !CAPA_READINESS_CODES.includes(readiness as (typeof CAPA_READINESS_CODES)[number])
-  ) {
-    fail422('INVALID_READINESS_FILTER', 'readiness 仅支持字面量就绪枚举，未知或编码筛选已拒绝。')
-  }
-}
-
-export function buildCapaEvidencePath(studyId: string, readiness: string | null): string {
+export function buildCapaEvidencePath(studyId: string, readiness: CapaReadinessFilter): string {
   assertStudyFilter(studyId)
-  assertReadiness(readiness)
+  const codes = parseCapaReadinessFilters(readiness)
   const params = new URLSearchParams()
   params.set('studyId', studyId)
-  if (readiness) params.set('readiness', readiness)
+  for (const code of codes) params.append('readiness', code)
   return `/api/rbqm/capa/evidence-readiness?${params.toString()}`
 }
 
@@ -638,7 +662,7 @@ function unwrapData(payload: unknown): unknown {
 
 export async function fetchCapaEvidence(
   studyId: string,
-  readiness: string | null,
+  readiness: CapaReadinessFilter,
 ): Promise<CapaEvidenceEnvelope> {
   const path = buildCapaEvidencePath(studyId, readiness)
   const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
@@ -734,14 +758,15 @@ async function readMarkdownResponse(
 
 export async function fetchCapaEvidenceMarkdown(
   studyId: string,
-  readiness: string | null,
+  readiness: CapaReadinessFilter,
 ): Promise<CapaEvidenceMarkdownExport> {
+  const encoded = encodeCapaReadinessFilter(readiness)
   const path = `${buildCapaEvidencePath(studyId, readiness)}&format=markdown`
   const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
   try {
     const res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown, application/json' } })
-    return await readMarkdownResponse(res, studyId, readiness)
+    return await readMarkdownResponse(res, studyId, encoded)
   } catch (error) {
     if (error instanceof ApiError && error.status === 422) throw error
     if (!explicitStaticFallback) {

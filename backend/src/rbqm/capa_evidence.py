@@ -37,6 +37,11 @@ READINESS_CATALOG: tuple[tuple[str, str, str], ...] = (
     ("missing_effectiveness", "缺有效性验证", "关闭门禁要求的 effectivenessNote 未录入。"),
 )
 READINESS_CODES = frozenset(code for code, _label, _detail in READINESS_CATALOG)
+GAP_READINESS_CODES = frozenset({
+    "missing_root_cause",
+    "missing_owner_capa",
+    "missing_effectiveness",
+})
 _FIELD_TO_CODE = {
     "rootCause": "missing_root_cause",
     "assignee": "missing_owner_capa",
@@ -73,6 +78,42 @@ _TASK_KEYS = (
 )
 
 AssessClose = Callable[[dict[str, Any], dict[str, Any]], tuple[list[str], bool]]
+
+
+def parse_readiness_filters(readiness_filter: str | None) -> list[str]:
+    """Accept one literal code or a catalog-ordered comma-separated intersection."""
+    if readiness_filter is None:
+        return []
+    if not isinstance(readiness_filter, str) or readiness_filter == "":
+        raise RbqmError(
+            422,
+            "INVALID_READINESS_FILTER",
+            "readiness 仅支持字面量就绪枚举，未知筛选已拒绝。",
+        )
+    parts = readiness_filter.split(",")
+    if any(part == "" or part not in READINESS_CODES for part in parts):
+        raise RbqmError(
+            422,
+            "INVALID_READINESS_FILTER",
+            "readiness 仅支持字面量就绪枚举，未知筛选已拒绝。",
+        )
+    if len(parts) != len(set(parts)):
+        raise RbqmError(
+            422,
+            "DUPLICATE_READINESS",
+            "CAPA 闭环证据不支持重复传入同一 readiness 条件，请求已拒绝。",
+        )
+    selected = set(parts)
+    return [code for code, _label, _detail in READINESS_CATALOG if code in selected]
+
+
+def encode_readiness_filter(codes: list[str]) -> str | None:
+    ordered = parse_readiness_filters(",".join(codes) if codes else None)
+    if not ordered:
+        return None
+    if len(ordered) == 1:
+        return ordered[0]
+    return ",".join(ordered)
 
 
 def capa_evidence_filename(study_filter: str, readiness: str | None, extension: str) -> str:
@@ -245,12 +286,8 @@ def build_capa_evidence_readiness(
                 "当前合成数据集中不存在该 SYN-* 研究记录，已拒绝返回空看板。",
             )
         selected = study_filter
-    if readiness_filter is not None and readiness_filter not in READINESS_CODES:
-        raise RbqmError(
-            422,
-            "INVALID_READINESS_FILTER",
-            "readiness 仅支持字面量就绪枚举，未知筛选已拒绝。",
-        )
+    selected_readiness = parse_readiness_filters(readiness_filter)
+    encoded_readiness = encode_readiness_filter(selected_readiness)
 
     scoped: list[dict[str, Any]] = []
     for risk in risks:
@@ -288,8 +325,11 @@ def build_capa_evidence_readiness(
         for code, label, detail in READINESS_CATALOG
     ]
     visible = scoped
-    if readiness_filter is not None:
-        visible = [item for item in scoped if readiness_filter in item["readinessCodes"]]
+    if selected_readiness:
+        visible = [
+            item for item in scoped
+            if all(code in item["readinessCodes"] for code in selected_readiness)
+        ]
 
     return deepcopy({
         "isSynthetic": True,
@@ -302,7 +342,7 @@ def build_capa_evidence_readiness(
         "disclaimer": CAPA_EVIDENCE_WATERMARK,
         "humanDecisionRetained": True,
         "studyFilter": selected if selected is not None else "ALL",
-        "readinessFilter": readiness_filter,
+        "readinessFilter": encoded_readiness,
         "availableStudies": available,
         "generatedAt": _generated_at(risks),
         "totals": {

@@ -1567,9 +1567,10 @@ export async function fetchResourceOptimizer(
   }
 }
 
-export function useCapaEvidence(studyId: string, readiness: string | null) {
+export function useCapaEvidence(studyId: string, readiness: string | readonly string[] | null) {
+  const readinessKey = Array.isArray(readiness) ? readiness.join(',') : (readiness ?? 'ALL')
   return useQuery({
-    queryKey: ['rbqm-capa-evidence', studyId, readiness ?? 'ALL'],
+    queryKey: ['rbqm-capa-evidence', studyId, readinessKey],
     queryFn: () => fetchCapaEvidence(studyId, readiness),
   })
 }
@@ -1577,6 +1578,7 @@ export function useCapaEvidence(studyId: string, readiness: string | null) {
 export {
   CAPA_EVIDENCE_BANNER_TEXT,
   CAPA_EVIDENCE_WATERMARK,
+  CAPA_GAP_READINESS_CODES,
   CAPA_READINESS_CATALOG,
   buildCapaEvidenceReadiness,
   capaEvidenceFilename,
