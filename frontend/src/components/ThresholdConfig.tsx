@@ -1,6 +1,6 @@
 import { ShieldCheck, Info, Save, RotateCcw, SlidersHorizontal } from 'lucide-react';
-import { Link, useInRouterContext } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { Link, useInRouterContext, useLocation } from 'react-router-dom';
+import { ApiError, apiGetStrict } from '../api/client';
 import { postThresholdVersion, useActiveMonitoringPlan, useRbqmThresholds } from '../api/hooks';
 import { useThresholds } from '../context/ThresholdContext';
 import { thresholdsForReadEntry } from '../ctq/adaptApprovedPlan';
@@ -8,7 +8,159 @@ import OverdueConsentJudgment from './OverdueConsentJudgment';
 import ThresholdSourceAuditChecklist from './ThresholdSourceAuditChecklist';
 import SyntheticNote from '../rbqm/SyntheticNote';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  parseRbqmVersionTraceQuery,
+  resolveRbqmVersionRecord,
+  staticFallbackEnabled,
+  type VersionTraceParse,
+} from '../thresholdSources/thresholdSourceAudit';
+import { readStaticRbqmThresholdVersion } from '../thresholdSources/thresholdSourceAuditStatic';
+
+function LocationSearch({ children }: { children: (search: string) => ReactNode }) {
+  const location = useLocation()
+  return children(location.search)
+}
+
+function unwrapThresholdPayload(payload: unknown): unknown {
+  if (payload !== null && typeof payload === 'object' && 'data' in payload) {
+    return (payload as { data: unknown }).data
+  }
+  return payload
+}
+
+function RbqmVersionTraceDetail({ search }: { search: string }) {
+  const parsed: VersionTraceParse = parseRbqmVersionTraceQuery(search)
+  const [record, setRecord] = useState<ReturnType<typeof resolveRbqmVersionRecord>>(null)
+  const [status, setStatus] = useState<'idle' | 'loading' | 'ok' | 'reject'>(parsed.kind === 'ok' ? 'loading' : parsed.kind === 'reject' ? 'reject' : 'idle')
+  const [message, setMessage] = useState(parsed.kind === 'reject' ? parsed.message : '')
+
+  useEffect(() => {
+    const next = parseRbqmVersionTraceQuery(search)
+    if (next.kind === 'absent') {
+      setStatus('idle')
+      setRecord(null)
+      setMessage('')
+      return
+    }
+    if (next.kind === 'reject') {
+      setStatus('reject')
+      setRecord(null)
+      setMessage(next.message)
+      return
+    }
+    if (staticFallbackEnabled()) {
+      const staticRecord = readStaticRbqmThresholdVersion(next.study, next.version)
+      if (!staticRecord) {
+        setStatus('reject')
+        setRecord(null)
+        setMessage('指定研究与版本没有对应的 RBQM 阈值记录，已拒绝请求。没有改用默认研究或默认版本。')
+        return
+      }
+      setRecord(staticRecord)
+      setStatus('ok')
+      setMessage('')
+      return
+    }
+    let cancelled = false
+    setStatus('loading')
+    setRecord(null)
+    setMessage('')
+    void apiGetStrict<unknown>('/api/rbqm/thresholds')
+      .then((payload) => {
+        if (cancelled) return
+        const body = unwrapThresholdPayload(payload)
+        const versions = body !== null && typeof body === 'object' && 'versions' in body
+          ? (body as { versions: unknown }).versions
+          : null
+        const matched = resolveRbqmVersionRecord(versions, next.study, next.version)
+        if (!matched) {
+          setStatus('reject')
+          setRecord(null)
+          setMessage('指定研究与版本不匹配、未知或不唯一，已拒绝请求。没有改用默认研究或默认版本。')
+          return
+        }
+        setRecord(matched)
+        setStatus('ok')
+      })
+      .catch(() => {
+        if (cancelled) return
+        setStatus('reject')
+        setRecord(null)
+        setMessage('指定 RBQM 阈值版本没有读到。没有改用默认研究或默认版本，也没有写回任何存储。')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [search])
+
+  if (status === 'idle') return null
+  if (status === 'reject') {
+    return (
+      <section aria-label="RBQM 历史阈值只读详情" data-rbqm-trace="reject" className="bg-surface-container-high rounded-xl p-6 border border-outline-variant/50 relative z-10">
+        <h2 className="text-xl font-bold text-on-surface mb-2">RBQM 历史阈值只读详情</h2>
+        <p role="alert" data-rbqm-trace-error="true">{message || (parsed.kind === 'reject' ? parsed.message : '版本追溯已拒绝。没有改用默认研究或默认版本。')}</p>
+      </section>
+    )
+  }
+  if (status === 'loading' || !record) {
+    return (
+      <section aria-label="RBQM 历史阈值只读详情" data-rbqm-trace="loading" className="bg-surface-container-high rounded-xl p-6 border border-outline-variant/50 relative z-10">
+        <h2 className="text-xl font-bold text-on-surface mb-2">RBQM 历史阈值只读详情</h2>
+        <p className="text-sm text-on-surface">正在读取指定 RBQM 阈值版本</p>
+      </section>
+    )
+  }
+  return <RbqmVersionTraceBody studyId={record.studyId} configVersion={record.configVersion} rules={record.rules} />
+}
+
+function RbqmVersionTraceBody({
+  studyId,
+  configVersion,
+  rules,
+}: {
+  studyId: string
+  configVersion: string
+  rules: Array<{
+    thresholdId?: string
+    metric?: string
+    dimension?: string
+    unit?: string
+    warningThreshold?: number
+    actionThreshold?: number
+    scope?: string
+  }>
+}) {
+  return (
+    <section
+      aria-label="RBQM 历史阈值只读详情"
+      data-rbqm-trace="ok"
+      data-study-id={studyId}
+      data-config-version={configVersion}
+      className="bg-surface-container-high rounded-xl p-6 border border-outline-variant/50 relative z-10"
+    >
+      <h2 className="text-xl font-bold text-on-surface mb-2">RBQM 历史阈值只读详情</h2>
+      <p className="text-sm text-on-surface-variant mb-4">
+        完全合成 RBQM 阈值版本只读追溯（与 CtQ 计划文件物理分离、不合并、不自动择一、不写回）
+      </p>
+      <p className="text-sm text-on-surface">研究 {studyId} · 版本 {configVersion} · 只读</p>
+      {rules.map((rule, index) => (
+        <p key={rule.thresholdId ?? `${rule.metric ?? 'rule'}-${index}`} className="text-sm text-on-surface">
+          {rule.scope === 'study_qtl' ? '研究级 QTL' : '中心级 KRI'} · {rule.metric} · 预警 {rule.warningThreshold} / 行动 {rule.actionThreshold} {rule.unit} · {configVersion}
+        </p>
+      ))}
+    </section>
+  )
+}
+
+function ThresholdConfigSearchBridge() {
+  const inRouter = useInRouterContext()
+  if (inRouter) {
+    return <LocationSearch>{(search) => <RbqmVersionTraceDetail search={search} />}</LocationSearch>
+  }
+  const search = typeof window === 'undefined' ? '' : window.location.search
+  return <RbqmVersionTraceDetail search={search} />
+}
 
 function readError(error: unknown): string {
   if (error instanceof ApiError) {
@@ -99,6 +251,8 @@ export default function ThresholdConfig() {
        </section>
 
        <OverdueConsentJudgment />
+
+       <ThresholdConfigSearchBridge />
 
        <ThresholdSourceAuditChecklist />
 

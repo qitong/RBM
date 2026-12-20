@@ -9,8 +9,10 @@ import { useState, type ReactNode } from 'react'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { ThresholdProvider } from '../src/context/ThresholdContext'
 import ThresholdConfig from '../src/components/ThresholdConfig'
+import CtqPrelude from '../src/components/CtqPrelude'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
 const BACKEND = path.join(REPO, 'backend')
@@ -268,5 +270,162 @@ describe('cross-store threshold audit checklist', () => {
     expect((await rawGet(port, '/api/ctq/versions')).body).toBe(beforeVersions.body)
     expect((await rawGet(port, '/api/rbqm/risks')).body).toBe(beforeRisks.body)
     cleanup()
+  }, 30000)
+
+  it('traces SYN-FICTION-MIST-001 historical versions and refuses gaps or mismatches without writing stores', async () => {
+    proc?.kill()
+    const started = await startApi()
+    port = started.port
+    proc = started.proc
+    const beforeThresholds = await rawGet(port, '/api/rbqm/thresholds')
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds']}>
+          <Routes>
+            <Route path="/thresholds" element={<ThresholdConfig />} />
+            <Route path="/ctq-plan" element={<CtqPrelude />} />
+          </Routes>
+        </MemoryRouter>
+      </Harness>,
+    )
+    const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('v-mist-2'))
+    const mistRow = region.querySelector('[data-canonical-key="site_kri|INFORMED CONSENT"]') as HTMLElement
+    expect(mistRow).toHaveTextContent('链接不可用')
+    expect(within(mistRow).queryByRole('link', { name: /追溯 CtQ/ })).toBeNull()
+    const rbqmLink = within(mistRow).getByRole('link', { name: '追溯 RBQM SYN-FICTION-MIST-001 v-mist-2' })
+    expect(rbqmLink).toHaveAttribute('href', '/thresholds?studyId=SYN-FICTION-MIST-001&configVersion=v-mist-2')
+    fireEvent.click(rbqmLink)
+    await waitFor(() => expect(screen.getByRole('region', { name: 'RBQM 历史阈值只读详情' })).toHaveAttribute('data-config-version', 'v-mist-2'))
+    const current = screen.getByRole('region', { name: 'RBQM 历史阈值只读详情' })
+    expect(current).toHaveTextContent('预警 1 / 行动 2')
+    expect(current).not.toHaveTextContent('预警 4 / 行动 9')
+    cleanup()
+
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds?studyId=SYN-FICTION-MIST-001&configVersion=v-mist-1']}>
+          <ThresholdConfig />
+        </MemoryRouter>
+      </Harness>,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'RBQM 历史阈值只读详情' })).toHaveAttribute('data-rbqm-trace', 'ok'))
+    const historical = screen.getByRole('region', { name: 'RBQM 历史阈值只读详情' })
+    expect(historical).toHaveAttribute('data-config-version', 'v-mist-1')
+    expect(historical).toHaveTextContent('预警 4 / 行动 9')
+    expect(historical).not.toHaveTextContent('预警 1 / 行动 2')
+    cleanup()
+
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds?studyId=SYN-STUDY-001&configVersion=v-mist-1']}>
+          <ThresholdConfig />
+        </MemoryRouter>
+      </Harness>,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'RBQM 历史阈值只读详情' })).toHaveAttribute('data-rbqm-trace', 'reject'))
+    const mismatch = screen.getByRole('region', { name: 'RBQM 历史阈值只读详情' })
+    expect(mismatch).toHaveTextContent('没有改用默认研究或默认版本')
+    expect(mismatch).not.toHaveTextContent('预警 4 / 行动 9')
+    cleanup()
+
+    const mistProtocol = `研究编号：SYN-FICTION-MIST-001
+研究名称：虚构紫雾叶茶对办公打哈欠次数的影响（非真实临床试验）
+版本：0.0-synth
+
+关键数据｜CD-01｜知情同意｜虚构同意签署日期｜须在任何研究步骤之前签署虚构同意
+关键数据｜CD-02｜入排标准｜虚构办公志愿者年龄｜入选年龄 22 至 40 岁
+关键数据｜CD-03｜试验用药｜紫雾叶茶饮用次数｜每日 1 杯，漏服超过 2 次记为依从偏离
+关键数据｜CD-04｜安全性报告｜虚构不适获知时间｜须在获知后 24 小时内记录
+CtQ｜CP-01｜CONSENT｜虚构同意签署时限｜CD-01｜须在随机前 7 日内完成签署
+CtQ｜CP-02｜IMP｜紫雾叶杯次记录｜CD-03｜漏服超过 2 次记为依从偏离
+KRI｜KRI-01｜CP-01｜逾期签署比例｜中心每月逾期签署人数/随机人数｜建议预警 4｜建议行动 9｜百分比｜INFORMED CONSENT
+QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比
+`
+    const extracted = await send(port, 'POST', '/api/ctq/extract', { protocolText: mistProtocol })
+    const draftId = extracted.draftId
+    await send(port, 'POST', `/api/ctq/drafts/${draftId}/approve`, {
+      operator: '审阅员-合成甲',
+      decisions: [{
+        candidateId: 'KRI-01',
+        accept: true,
+        warningThreshold: 4,
+        actionThreshold: 9,
+        monitoringMethod: 'CENTRAL_REVIEW',
+      }],
+    })
+    const extractedAgain = await send(port, 'POST', '/api/ctq/extract', {
+      protocolText: mistProtocol.replace('建议预警 4｜建议行动 9', '建议预警 1｜建议行动 2').replace('版本：0.0-synth', '版本：0.0-synth-b'),
+    })
+    await send(port, 'POST', `/api/ctq/drafts/${extractedAgain.draftId}/approve`, {
+      operator: '审阅员-合成乙',
+      decisions: [{
+        candidateId: 'KRI-01',
+        accept: true,
+        warningThreshold: 1,
+        actionThreshold: 2,
+        monitoringMethod: 'CENTRAL_REVIEW',
+      }],
+    })
+    const versions = await rawGet(port, '/api/ctq/versions')
+    const versionRows = (JSON.parse(versions.body) as { versions: Array<{ versionId: string; status: string }> }).versions
+    const historicalId = versionRows.find((item) => item.status === 'superseded')?.versionId
+    const currentId = versionRows.find((item) => item.status === 'approved')?.versionId
+    expect(historicalId).toBeTruthy()
+    expect(currentId).toBeTruthy()
+
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={[`/ctq-plan?studyCode=SYN-FICTION-MIST-001&versionId=${historicalId}`]}>
+          <CtqPrelude />
+        </MemoryRouter>
+      </Harness>,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'CtQ 已批准版本只读追溯' })).toHaveAttribute('data-ctq-trace', 'ok'))
+    const ctqTrace = screen.getByRole('region', { name: 'CtQ 已批准版本只读追溯' })
+    expect(ctqTrace).toHaveAttribute('data-version-id', historicalId)
+    expect(ctqTrace).toHaveAttribute('data-lineage-role', 'historical')
+    expect(ctqTrace).toHaveTextContent('历史已批准')
+    expect(ctqTrace).toHaveTextContent('行动 9')
+    expect(ctqTrace).not.toHaveTextContent(`版本 ${currentId}`)
+    cleanup()
+
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/ctq-plan?studyCode=SYN-STUDY-001&versionId=MP-0001']}>
+          <CtqPrelude />
+        </MemoryRouter>
+      </Harness>,
+    )
+    const ctqReject = await screen.findByRole('region', { name: 'CtQ 已批准版本只读追溯' })
+    await waitFor(() => expect(ctqReject.querySelector('[data-ctq-trace-error="true"]')).toBeTruthy())
+    expect(ctqReject).toHaveTextContent('没有改用默认研究或默认版本')
+    cleanup()
+
+    const afterSetupThresholds = await rawGet(port, '/api/rbqm/thresholds')
+    const afterSetupVersions = await rawGet(port, '/api/ctq/versions')
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={[`/thresholds?studyId=SYN-FICTION-MIST-001&configVersion=v-mist-1`]}>
+          <ThresholdConfig />
+        </MemoryRouter>
+      </Harness>,
+    )
+    await screen.findByRole('region', { name: 'RBQM 历史阈值只读详情' })
+    cleanup()
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={[`/ctq-plan?studyCode=SYN-FICTION-MIST-001&versionId=${historicalId}`]}>
+          <CtqPrelude />
+        </MemoryRouter>
+      </Harness>,
+    )
+    await screen.findByRole('region', { name: 'CtQ 已批准版本只读追溯' })
+    cleanup()
+    expect((await rawGet(port, '/api/rbqm/thresholds')).body).toBe(afterSetupThresholds.body)
+    expect((await rawGet(port, '/api/ctq/versions')).body).toBe(afterSetupVersions.body)
+    expect((await rawGet(port, '/api/rbqm/thresholds')).body).toBe(beforeThresholds.body)
+    const encoded = await rawGet(port, `/api/ctq/versions/${historicalId}/export?format=json&studyCode=%53YN-FICTION-MIST-001`)
+    expect(encoded.status).toBe(422)
   }, 30000)
 })

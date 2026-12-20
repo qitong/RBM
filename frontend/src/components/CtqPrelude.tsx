@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { FileText } from 'lucide-react'
 import { ApiError, apiSendStrict } from '../api/client'
@@ -10,9 +11,10 @@ import {
   type MonitoringMethod,
 } from '../api/hooks'
 import { SYNTHETIC_MIST_PROTOCOL } from '../ctq/syntheticMistProtocol'
-import CtqPlanArchive from '../ctq/CtqPlanArchive'
+import CtqPlanArchive, { type CtqArchiveTraceRequest } from '../ctq/CtqPlanArchive'
 import CtqVersionPreviewPanel from '../ctq/CtqVersionPreviewPanel'
 import { SYNTHETIC_SD_PROTOCOL } from '../ctq/versionPreview'
+import { parseCtqVersionTraceQuery } from '../thresholdSources/thresholdSourceAudit'
 
 const KIND_LABEL: Record<CtqCandidate['kind'], string> = {
   critical_data: '关键数据',
@@ -57,7 +59,16 @@ function blankDecisions(candidates: CtqCandidate[]): Record<string, DecisionDraf
   }]))
 }
 
+function ctqTraceFromSearch(search: string): CtqArchiveTraceRequest | undefined {
+  const parsed = parseCtqVersionTraceQuery(search)
+  if (parsed.kind === 'absent') return undefined
+  if (parsed.kind === 'reject') return { status: 'reject', message: parsed.message }
+  return { status: 'ok', versionId: parsed.version, studyCode: parsed.study }
+}
+
 export default function CtqPrelude() {
+  const location = useLocation()
+  const trace = ctqTraceFromSearch(location.search)
   const activeQuery = useActiveMonitoringPlan()
   const versionsQuery = useCtqVersions()
   const queryClient = useQueryClient()
@@ -70,6 +81,20 @@ export default function CtqPrelude() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionNote, setActionNote] = useState<string | null>(null)
 
+  if (trace && versionsQuery.isLoading) {
+    return <p className="text-body">正在读取生效监测计划</p>
+  }
+  if (trace && (activeQuery.isError || !activeQuery.data)) {
+    const versions = versionsQuery.data?.versions ?? []
+    return (
+      <div className="flex flex-col gap-6 w-full" style={{ maxWidth: '56rem' }}>
+        {activeQuery.isError ? (
+          <p className="text-body">生效计划读取失败：{formatApiError(activeQuery.error)}</p>
+        ) : null}
+        <CtqPlanArchive versions={versions} trace={trace} />
+      </div>
+    )
+  }
   if (activeQuery.isLoading || versionsQuery.isLoading) {
     return <p className="text-body">正在读取生效监测计划</p>
   }
@@ -252,7 +277,7 @@ export default function CtqPrelude() {
         </div>
       </section>
 
-      <CtqPlanArchive versions={versions} />
+      <CtqPlanArchive versions={versions} trace={trace} />
 
       <section className="ctq-screen-only flex flex-col gap-3">
         <label className="flex flex-col gap-2 text-body">

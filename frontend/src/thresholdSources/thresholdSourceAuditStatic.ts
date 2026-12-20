@@ -282,6 +282,98 @@ function cloneSnapshot(studyId: (typeof KNOWN_AUDIT_STUDIES)[number]): Snapshot 
   return JSON.parse(JSON.stringify(INITIAL_AUDIT_SNAPSHOTS[studyId])) as Snapshot
 }
 
+export interface StaticRbqmVersionRecord {
+  configVersion: string
+  studyId: string
+  rules: Array<{
+    thresholdId: string
+    metric: string
+    dimension: string
+    unit: string
+    warningThreshold: number
+    actionThreshold: number
+    scope: string
+  }>
+}
+
+const STATIC_RBQM_VERSIONS: StaticRbqmVersionRecord[] = [
+  {
+    configVersion: 'v1',
+    studyId: 'SYN-STUDY-001',
+    rules: [
+      {
+        thresholdId: 'THR-KRI-ICF-V1',
+        metric: 'informed_consent_sd',
+        dimension: 'INFORMED CONSENT',
+        unit: 'SD',
+        warningThreshold: 2.0,
+        actionThreshold: 3.0,
+        scope: 'site_kri',
+      },
+      {
+        thresholdId: 'THR-QTL-PD-V1',
+        metric: 'important_pd_proportion',
+        dimension: 'IMPORTANT_PD_PROPORTION',
+        unit: 'proportion',
+        warningThreshold: 0.0625,
+        actionThreshold: 0.125,
+        scope: 'study_qtl',
+      },
+    ],
+  },
+  {
+    configVersion: 'v1',
+    studyId: 'SYN-STUDY-009',
+    rules: [
+      {
+        thresholdId: 'THR-KRI-ICF-OTHER',
+        metric: 'informed_consent_sd',
+        dimension: 'INFORMED CONSENT',
+        unit: 'SD',
+        warningThreshold: 8.0,
+        actionThreshold: 9.0,
+        scope: 'site_kri',
+      },
+    ],
+  },
+  {
+    configVersion: 'v-mist-1',
+    studyId: 'SYN-FICTION-MIST-001',
+    rules: [
+      {
+        thresholdId: 'THR-KRI-01-VMIST1',
+        metric: 'overdue_consent_rate',
+        dimension: 'INFORMED CONSENT',
+        unit: '百分比',
+        warningThreshold: 4.0,
+        actionThreshold: 9.0,
+        scope: 'site_kri',
+      },
+    ],
+  },
+  {
+    configVersion: 'v-mist-2',
+    studyId: 'SYN-FICTION-MIST-001',
+    rules: [
+      {
+        thresholdId: 'THR-KRI-01-VMIST2',
+        metric: 'overdue_consent_rate',
+        dimension: 'INFORMED CONSENT',
+        unit: '百分比',
+        warningThreshold: 1.0,
+        actionThreshold: 2.0,
+        scope: 'site_kri',
+      },
+    ],
+  },
+]
+
+export function readStaticRbqmThresholdVersion(studyId: string, configVersion: string): StaticRbqmVersionRecord | null {
+  const matched = STATIC_RBQM_VERSIONS.filter((item) => item.studyId === studyId && item.configVersion === configVersion)
+  if (matched.length !== 1) return null
+  return JSON.parse(JSON.stringify(matched[0])) as StaticRbqmVersionRecord
+}
+
 export function evaluateThresholdSourceAuditStatic(studyId: string, diffCategory = 'ALL') {
   if (studyId.includes('%') || studyId.includes('+') || /\s/.test(studyId) || !/^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$/.test(studyId)) {
     throw new AuditStaticQueryError('INVALID_STUDY_ID', 'studyId 必须是 SYN-* 合成研究编号，已拒绝请求。')

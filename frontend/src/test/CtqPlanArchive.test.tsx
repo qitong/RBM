@@ -353,3 +353,74 @@ describe('Ctq plan archive leaves ThresholdContext unchanged', () => {
     setItem.mockRestore()
   })
 })
+
+describe('CtqPlanArchive version trace', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn())
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('opens the requested historical approved version and does not substitute the current one', async () => {
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/ctq/versions/MP-0001/export')) return jsonResponse(archiveDocument('MP-0001', 'historical', 3))
+      if (url.includes('/api/ctq/versions/MP-0002/export')) return jsonResponse(archiveDocument('MP-0002', 'current', 4))
+      return jsonResponse({ ok: false }, 500)
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <CtqPlanArchive
+          versions={VERSIONS}
+          trace={{ status: 'ok', versionId: 'MP-0001', studyCode: 'SYN-FICTION-MIST-001' }}
+        />
+      </QueryClientProvider>,
+    )
+    const trace = await screen.findByRole('region', { name: 'CtQ 已批准版本只读追溯' })
+    await waitFor(() => expect(trace).toHaveAttribute('data-ctq-trace', 'ok'))
+    expect(trace).toHaveAttribute('data-version-id', 'MP-0001')
+    expect(trace).toHaveAttribute('data-study-code', 'SYN-FICTION-MIST-001')
+    expect(trace).toHaveAttribute('data-lineage-role', 'historical')
+    expect(trace).toHaveTextContent('历史已批准')
+    expect(trace).toHaveTextContent('行动 3')
+    expect(trace).not.toHaveTextContent('版本 MP-0002')
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/api/ctq/versions/MP-0001/export')
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('studyCode=SYN-FICTION-MIST-001')
+  })
+
+  it('rejects a study mismatch and does not open the default archive', async () => {
+    vi.mocked(fetch).mockImplementation(() => jsonResponse(archiveDocument('MP-0002', 'current', 4)))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <CtqPlanArchive
+          versions={VERSIONS}
+          trace={{ status: 'ok', versionId: 'MP-0001', studyCode: 'SYN-STUDY-001' }}
+        />
+      </QueryClientProvider>,
+    )
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveAttribute('data-ctq-trace-error', 'true')
+    expect(alert).toHaveTextContent('没有改用默认研究或默认版本')
+    expect(screen.queryByText(/版本 MP-0002/)).not.toBeInTheDocument()
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled()
+  })
+
+  it('shows a reject message for a malformed deep link and does not fetch another version', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <CtqPlanArchive
+          versions={VERSIONS}
+          trace={{ status: 'reject', message: '版本追溯查询格式非法，已拒绝请求。没有改用默认研究或默认版本。' }}
+        />
+      </QueryClientProvider>,
+    )
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('没有改用默认研究或默认版本')
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled()
+  })
+})

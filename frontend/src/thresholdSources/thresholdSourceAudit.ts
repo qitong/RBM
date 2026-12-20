@@ -332,6 +332,187 @@ export function staticFallbackEnabled(): boolean {
   return import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
 }
 
+const CTQ_VERSION_ID = /^MP-\d{4}$/
+const RBQM_CONFIG_VERSION = /^v-?[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+const TRACE_TOKEN = /^[A-Za-z0-9-]+$/
+
+export type VersionTraceParse =
+  | { kind: 'absent' }
+  | { kind: 'ok'; study: string; version: string }
+  | { kind: 'reject'; code: string; message: string }
+
+export type VersionTraceLink =
+  | { available: true; href: string; study: string; version: string; source: 'ctq' | 'rbqm' }
+  | { available: false; reason: string }
+
+function rejectTrace(code: string, message: string): VersionTraceParse {
+  return { kind: 'reject', code, message }
+}
+
+function rawSearchBody(search: string): string {
+  if (search.startsWith('?')) return search.slice(1)
+  return search
+}
+
+function tokenLooksMalformed(value: string): boolean {
+  return value.length === 0 || value.includes('%') || value.includes('+') || /\s/.test(value) || !TRACE_TOKEN.test(value)
+}
+
+export function parseVersionTraceQuery(
+  search: string,
+  studyKey: 'studyCode' | 'studyId',
+  versionKey: 'versionId' | 'configVersion',
+): VersionTraceParse {
+  const raw = rawSearchBody(search)
+  if (raw.length === 0) return { kind: 'absent' }
+  if (raw.includes('%') || raw.includes('+') || /\s/.test(raw)) {
+    return rejectTrace('MALFORMED_TRACE_QUERY', '版本追溯查询含空白、加号或百分号编码，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  const segments = raw.split('&')
+  if (segments.some((segment) => segment.length === 0 || !segment.includes('='))) {
+    return rejectTrace('MALFORMED_TRACE_QUERY', '版本追溯查询格式非法，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  const seen = new Set<string>()
+  const values: Record<string, string> = {}
+  for (const segment of segments) {
+    const eq = segment.indexOf('=')
+    const key = segment.slice(0, eq)
+    const value = segment.slice(eq + 1)
+    if (key !== studyKey && key !== versionKey) {
+      return rejectTrace('UNKNOWN_TRACE_PARAM', '版本追溯查询含未知参数，已拒绝请求。没有改用默认研究或默认版本。')
+    }
+    if (seen.has(key)) {
+      return rejectTrace('DUPLICATE_TRACE_PARAM', '版本追溯查询不能重复传入同一参数，已拒绝请求。没有改用默认研究或默认版本。')
+    }
+    seen.add(key)
+    values[key] = value
+  }
+  const study = values[studyKey]
+  const version = values[versionKey]
+  if (typeof study !== 'string' || typeof version !== 'string') {
+    return rejectTrace('INCOMPLETE_TRACE_QUERY', '版本追溯必须同时给出合成研究与指定版本，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  if (tokenLooksMalformed(study) || !STUDY_ID.test(study)) {
+    return rejectTrace('INVALID_STUDY_ID', 'study 必须是 SYN-* 合成研究编号，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  if (!KNOWN_AUDIT_STUDIES.includes(study as (typeof KNOWN_AUDIT_STUDIES)[number])) {
+    return rejectTrace('UNKNOWN_SYNTHETIC_STUDY', 'study 不在已登记的合成研究集合中，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  if (tokenLooksMalformed(version)) {
+    return rejectTrace('INVALID_VERSION', '版本号含空白或编码，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  if (versionKey === 'versionId' && !CTQ_VERSION_ID.test(version)) {
+    return rejectTrace('INVALID_VERSION_ID', 'CtQ 版本号必须是 MP- 加四位数字，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  if (versionKey === 'configVersion' && !RBQM_CONFIG_VERSION.test(version)) {
+    return rejectTrace('INVALID_CONFIG_VERSION', 'RBQM 版本号格式非法，已拒绝请求。没有改用默认研究或默认版本。')
+  }
+  return { kind: 'ok', study, version }
+}
+
+export function parseCtqVersionTraceQuery(search: string): VersionTraceParse {
+  return parseVersionTraceQuery(search, 'studyCode', 'versionId')
+}
+
+export function parseRbqmVersionTraceQuery(search: string): VersionTraceParse {
+  return parseVersionTraceQuery(search, 'studyId', 'configVersion')
+}
+
+export function ctqVersionTraceHref(studyCode: string, versionId: string): string {
+  const parsed = parseCtqVersionTraceQuery(`studyCode=${studyCode}&versionId=${versionId}`)
+  if (parsed.kind !== 'ok') {
+    throw new AuditQueryError(parsed.kind === 'reject' ? parsed.code : 'INCOMPLETE_TRACE_QUERY', parsed.kind === 'reject' ? parsed.message : '版本追溯参数不完整，已拒绝请求。')
+  }
+  return `/ctq-plan?studyCode=${parsed.study}&versionId=${parsed.version}`
+}
+
+export function rbqmVersionTraceHref(studyId: string, configVersion: string): string {
+  const parsed = parseRbqmVersionTraceQuery(`studyId=${studyId}&configVersion=${configVersion}`)
+  if (parsed.kind !== 'ok') {
+    throw new AuditQueryError(parsed.kind === 'reject' ? parsed.code : 'INCOMPLETE_TRACE_QUERY', parsed.kind === 'reject' ? parsed.message : '版本追溯参数不完整，已拒绝请求。')
+  }
+  return `/thresholds?studyId=${parsed.study}&configVersion=${parsed.version}`
+}
+
+export function ctqAuditTraceLink(studyId: string, side: AuditSide): VersionTraceLink {
+  if (!side.present) {
+    return { available: false, reason: '链接不可用' }
+  }
+  const versionId = side.versionId
+  const studyCode = typeof side.studyCode === 'string' ? side.studyCode : null
+  if (typeof versionId !== 'string' || versionId.length === 0 || studyCode !== studyId) {
+    return { available: false, reason: '链接不可用' }
+  }
+  try {
+    return {
+      available: true,
+      href: ctqVersionTraceHref(studyId, versionId),
+      study: studyId,
+      version: versionId,
+      source: 'ctq',
+    }
+  } catch {
+    return { available: false, reason: '链接不可用' }
+  }
+}
+
+export function rbqmAuditTraceLink(studyId: string, side: AuditSide): VersionTraceLink {
+  if (!side.present) {
+    return { available: false, reason: '链接不可用' }
+  }
+  const configVersion = side.configVersion
+  const sideStudy = typeof side.studyId === 'string' ? side.studyId : null
+  if (typeof configVersion !== 'string' || configVersion.length === 0 || sideStudy !== studyId) {
+    return { available: false, reason: '链接不可用' }
+  }
+  try {
+    return {
+      available: true,
+      href: rbqmVersionTraceHref(studyId, configVersion),
+      study: studyId,
+      version: configVersion,
+      source: 'rbqm',
+    }
+  } catch {
+    return { available: false, reason: '链接不可用' }
+  }
+}
+
+export interface RbqmVersionRecord {
+  configVersion: string
+  studyId: string
+  rules: Array<{
+    thresholdId?: string
+    metric?: string
+    dimension?: string
+    unit?: string
+    warningThreshold?: number
+    actionThreshold?: number
+    scope?: string
+  }>
+}
+
+export function resolveRbqmVersionRecord(
+  versions: unknown,
+  studyId: string,
+  configVersion: string,
+): RbqmVersionRecord | null {
+  if (!Array.isArray(versions)) return null
+  const matched = versions.filter((item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return false
+    const row = item as Record<string, unknown>
+    return row.studyId === studyId && row.configVersion === configVersion
+  })
+  if (matched.length !== 1) return null
+  const row = matched[0] as Record<string, unknown>
+  if (!Array.isArray(row.rules)) return null
+  return {
+    configVersion,
+    studyId,
+    rules: row.rules.filter((rule) => rule !== null && typeof rule === 'object') as RbqmVersionRecord['rules'],
+  }
+}
+
 export function useThresholdSourceAudit(studyId: string, diffCategory: string) {
   const staticMode = staticFallbackEnabled()
   return useQuery({
