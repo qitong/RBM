@@ -81,7 +81,7 @@ AssessClose = Callable[[dict[str, Any], dict[str, Any]], tuple[list[str], bool]]
 
 
 def parse_readiness_filters(readiness_filter: str | None) -> list[str]:
-    """Accept one literal code or a catalog-ordered comma-separated intersection."""
+    """Accept one literal status or a catalog-ordered intersection of gaps."""
     if readiness_filter is None:
         return []
     if not isinstance(readiness_filter, str) or readiness_filter == "":
@@ -102,6 +102,12 @@ def parse_readiness_filters(readiness_filter: str | None) -> list[str]:
             422,
             "DUPLICATE_READINESS",
             "CAPA 闭环证据不支持重复传入同一 readiness 条件，请求已拒绝。",
+        )
+    if len(parts) > 1 and not set(parts).issubset(GAP_READINESS_CODES):
+        raise RbqmError(
+            422,
+            "INVALID_READINESS_FILTER",
+            "多选仅支持客观 CAPA 证据缺口，非缺口就绪状态只能单选。",
         )
     selected = set(parts)
     return [code for code, _label, _detail in READINESS_CATALOG if code in selected]
