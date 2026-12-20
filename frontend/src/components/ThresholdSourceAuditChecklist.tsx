@@ -1,12 +1,16 @@
 import { useState } from 'react'
+import { Link, useInRouterContext } from 'react-router-dom'
 import {
   AUDIT_DIFF_CATEGORIES,
   AUDIT_DIFF_LABELS,
   auditExportFilename,
+  ctqAuditTraceLink,
   exportThresholdSourceAuditChecklist,
+  rbqmAuditTraceLink,
   useThresholdSourceAudit,
   type AuditDiffFilter,
   type AuditSide,
+  type VersionTraceLink,
 } from '../thresholdSources/thresholdSourceAudit'
 import { KNOWN_AUDIT_STUDIES } from '../thresholdSources/thresholdSourceAuditStatic'
 
@@ -15,6 +19,26 @@ function errorStatus(error: unknown): number | null {
     return error.status
   }
   return null
+}
+
+function TraceCell({ link, label }: { link: VersionTraceLink; label: string }) {
+  const inRouter = useInRouterContext()
+  if (!link.available) {
+    return <td data-trace-available="false">{link.reason}</td>
+  }
+  const text = `${label} ${link.study} ${link.version}`
+  if (inRouter) {
+    return (
+      <td data-trace-available="true" data-trace-study={link.study} data-trace-version={link.version} data-trace-source={link.source}>
+        <Link to={link.href}>{text}</Link>
+      </td>
+    )
+  }
+  return (
+    <td data-trace-available="true" data-trace-study={link.study} data-trace-version={link.version} data-trace-source={link.source}>
+      <a href={link.href}>{text}</a>
+    </td>
+  )
 }
 
 function LimitCells({ side, versionKey }: { side: AuditSide; versionKey: 'versionId' | 'configVersion' }) {
@@ -150,6 +174,8 @@ export default function ThresholdSourceAuditChecklist() {
                 <th className="text-left py-2">RBQM 行动界限</th>
                 <th className="text-left py-2">RBQM 单位</th>
                 <th className="text-left py-2">RBQM 版本</th>
+                <th className="text-left py-2">CtQ 版本追溯</th>
+                <th className="text-left py-2">RBQM 版本追溯</th>
               </tr>
             </thead>
             <tbody>
@@ -159,6 +185,8 @@ export default function ThresholdSourceAuditChecklist() {
                   <td>{item.diffLabel}</td>
                   <LimitCells side={item.ctq} versionKey="versionId" />
                   <LimitCells side={item.rbqm} versionKey="configVersion" />
+                  <TraceCell link={ctqAuditTraceLink(checklist.studyId, item.ctq)} label="追溯 CtQ" />
+                  <TraceCell link={rbqmAuditTraceLink(checklist.studyId, item.rbqm)} label="追溯 RBQM" />
                 </tr>
               ))}
             </tbody>

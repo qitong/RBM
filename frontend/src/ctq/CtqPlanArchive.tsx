@@ -50,12 +50,25 @@ function lineageLabel(role: CtqPlanArchiveDocument['lineageRole']): string {
   return role === 'current' ? '当前生效' : '历史已批准'
 }
 
-export default function CtqPlanArchive({ versions }: { versions: ArchiveVersionRef[] }) {
+export type CtqArchiveTraceRequest =
+  | { status: 'ok'; versionId: string; studyCode: string }
+  | { status: 'reject'; message: string }
+
+export default function CtqPlanArchive({
+  versions,
+  trace,
+}: {
+  versions: ArchiveVersionRef[]
+  trace?: CtqArchiveTraceRequest
+}) {
   const archiveVersions = versions.filter(isArchiveable)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [printDoc, setPrintDoc] = useState<CtqPlanArchiveDocument | null>(null)
   const [printedKey, setPrintedKey] = useState<string | null>(null)
+  const [traceDoc, setTraceDoc] = useState<CtqPlanArchiveDocument | null>(null)
+  const [traceError, setTraceError] = useState<string | null>(null)
+  const [traceLoading, setTraceLoading] = useState(false)
 
   useEffect(() => {
     if (!printDoc) {
@@ -65,6 +78,53 @@ export default function CtqPlanArchive({ versions }: { versions: ArchiveVersionR
     document.body.setAttribute('data-ctq-print', 'true')
     return () => document.body.removeAttribute('data-ctq-print')
   }, [printDoc])
+
+  useEffect(() => {
+    if (!trace || trace.status !== 'ok') {
+      setTraceDoc(null)
+      setTraceError(trace?.status === 'reject' ? trace.message : null)
+      setTraceLoading(false)
+      return
+    }
+    const listed = versions.find((item) => item.versionId === trace.versionId)
+    if (listed?.studyCode && listed.studyCode !== trace.studyCode) {
+      setTraceDoc(null)
+      setTraceError('指定研究与 CtQ 版本不匹配，已拒绝请求。没有改用默认研究或默认版本。')
+      setTraceLoading(false)
+      return
+    }
+    let cancelled = false
+    setTraceLoading(true)
+    setTraceError(null)
+    setTraceDoc(null)
+    void fetchCtqPlanArchive(trace.versionId, trace.studyCode)
+      .then((document) => {
+        if (cancelled) return
+        if (document.versionId !== trace.versionId || document.studyCode !== trace.studyCode) {
+          setTraceDoc(null)
+          setTraceError('归档记录与指定研究或版本不一致，已拒绝请求。没有改用默认研究或默认版本。')
+          return
+        }
+        setTraceDoc(document)
+      })
+      .catch((caught: unknown) => {
+        if (cancelled) return
+        setTraceDoc(null)
+        setTraceError(`${formatApiError(caught)}。没有改用默认研究或默认版本。`)
+      })
+      .finally(() => {
+        if (!cancelled) setTraceLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    trace?.status,
+    trace && trace.status === 'ok' ? trace.versionId : null,
+    trace && trace.status === 'ok' ? trace.studyCode : null,
+    trace && trace.status === 'reject' ? trace.message : null,
+    versions,
+  ])
 
   useEffect(() => {
     if (!printDoc) return
@@ -139,6 +199,36 @@ export default function CtqPlanArchive({ versions }: { versions: ArchiveVersionR
       <div className="ctq-screen-only flex flex-col gap-3">
       <h2 className="text-h3">已批准监测计划归档</h2>
       <p className="text-small">{CTQ_PLAN_ARCHIVE_WATERMARK}</p>
+      {trace && (
+        <section
+          aria-label="CtQ 已批准版本只读追溯"
+          data-ctq-trace={trace.status === 'ok' && traceDoc ? 'ok' : traceLoading ? 'loading' : 'reject'}
+          data-study-code={trace.status === 'ok' ? trace.studyCode : undefined}
+          data-version-id={trace.status === 'ok' ? trace.versionId : undefined}
+          data-lineage-role={traceDoc?.lineageRole}
+        >
+          <h2 className="text-h3">CtQ 已批准版本只读追溯</h2>
+          {trace.status === 'reject' || traceError ? (
+            <p className="text-body" role="alert" data-ctq-trace-error="true">
+              {trace.status === 'reject' ? trace.message : traceError}
+            </p>
+          ) : null}
+          {traceLoading ? <p className="text-body">正在读取指定 CtQ 已批准版本</p> : null}
+          {traceDoc ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-body">
+                研究 {traceDoc.studyCode} · 版本 {traceDoc.versionId} · {lineageLabel(traceDoc.lineageRole)} · 只读
+              </p>
+              <p className="text-small">批准人 {traceDoc.approvedBy} · {traceDoc.approvedAt}</p>
+              {traceDoc.decisions.map((item) => (
+                <p key={item.candidateId} className="text-small">
+                  {item.candidateId} · {item.decisionLabel} · 单位 {item.unit ?? 'null'} · 预警 {item.warningThreshold ?? 'null'} · 行动 {item.actionThreshold ?? 'null'}
+                </p>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      )}
       {archiveVersions.length === 0 ? (
         <p className="text-body">尚无已批准版本可归档</p>
       ) : archiveVersions.map((version) => (
