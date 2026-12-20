@@ -15,6 +15,7 @@ from src.rbqm.budget_brief import (
 from src.rbqm.capa_evidence import (
     READINESS_CODES,
     capa_evidence_filename,
+    encode_readiness_filter,
     render_capa_evidence_markdown,
 )
 from src.rbqm.resource_optimizer import evaluate_resource_optimizer
@@ -135,7 +136,12 @@ def _parse_literal_export_query(
 
 
 def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str | None]:
-    """Literal studyId, readiness, and format. Encoded keys and values are rejected."""
+    """Literal studyId, readiness, and format. Encoded keys and values are rejected.
+
+    A single readiness value keeps the existing single-status filter. Distinct
+    repeated readiness values are an intersection. The same readiness value
+    twice is rejected.
+    """
     raw_query = _scope_query_string(request)
     if raw_query == "":
         return "json", None, None
@@ -143,27 +149,37 @@ def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str |
     if any(not seg or "=" not in seg for seg in segments):
         raise RbqmError(422, "INVALID_CAPA_EVIDENCE_QUERY", "CAPA 闭环证据查询参数格式非法，已拒绝请求。")
     seen: dict[str, str] = {}
+    readiness_values: list[str] = []
     for segment in segments:
         key, value = segment.split("=", 1)
         if "%" in key or "+" in key or key not in _CAPA_EVIDENCE_QUERY_KEYS:
             raise RbqmError(
                 422,
                 "UNKNOWN_QUERY_PARAM",
-                "CAPA 闭环证据仅支持可选单值 studyId、readiness 与 format 参数，未知查询参数已拒绝。",
+                "CAPA 闭环证据仅支持可选 studyId、readiness 与 format 参数，未知查询参数已拒绝。",
             )
+        if key == "readiness":
+            if "%" in value or "+" in value or value not in READINESS_CODES:
+                raise RbqmError(
+                    422,
+                    "INVALID_READINESS_FILTER",
+                    "readiness 仅支持字面量就绪枚举，未知或编码筛选已拒绝。",
+                )
+            if value in readiness_values:
+                raise RbqmError(
+                    422,
+                    "DUPLICATE_READINESS",
+                    "CAPA 闭环证据不支持重复传入同一 readiness 条件，请求已拒绝。",
+                )
+            readiness_values.append(value)
+            continue
         if key in seen:
             if key == "format":
                 raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
-            if key == "studyId":
-                raise RbqmError(
-                    422,
-                    "MULTIPLE_STUDY_FILTERS",
-                    "CAPA 闭环证据不支持重复传入多个 studyId 参数，请求已拒绝。",
-                )
             raise RbqmError(
                 422,
-                "DUPLICATE_READINESS",
-                "CAPA 闭环证据不支持重复传入多个 readiness 参数，请求已拒绝。",
+                "MULTIPLE_STUDY_FILTERS",
+                "CAPA 闭环证据不支持重复传入多个 studyId 参数，请求已拒绝。",
             )
         if key == "format" and value not in _EXPORT_FORMATS:
             raise RbqmError(
@@ -177,14 +193,8 @@ def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str |
                 "NON_SYNTHETIC_STUDY",
                 "仅允许核查 SYN-* 完全合成研究或字面量 ALL，非合成或编码研究号已拒绝。",
             )
-        if key == "readiness" and ("%" in value or "+" in value or value not in READINESS_CODES):
-            raise RbqmError(
-                422,
-                "INVALID_READINESS_FILTER",
-                "readiness 仅支持字面量就绪枚举，未知或编码筛选已拒绝。",
-            )
         seen[key] = value
-    return seen.get("format", "json"), seen.get("studyId"), seen.get("readiness")
+    return seen.get("format", "json"), seen.get("studyId"), encode_readiness_filter(readiness_values)
 
 
 def _reject_encoded_export_subject(request: Request, subject_id: str) -> None:

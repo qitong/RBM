@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ApiError } from '../api/client'
 import {
   CAPA_EVIDENCE_BANNER_TEXT,
+  CAPA_GAP_READINESS_CODES,
   CAPA_READINESS_CATALOG,
   capaEvidenceFilename,
   fetchCapaEvidence,
@@ -42,16 +43,18 @@ function downloadBlob(filename: string, blob: Blob): void {
 export default function CapaEvidenceBoard() {
   const [studyId, setStudyId] = useState('ALL')
   const [readiness, setReadiness] = useState<string | null>(null)
+  const [gapFilters, setGapFilters] = useState<string[]>([])
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
-  const query = useCapaEvidence(studyId, readiness)
+  const activeFilter = gapFilters.length > 0 ? gapFilters : readiness
+  const query = useCapaEvidence(studyId, activeFilter)
   const board = query.data?.data
 
   async function exportJson() {
     setExporting(true)
     setExportError(null)
     try {
-      const fresh = await fetchCapaEvidence(studyId, readiness)
+      const fresh = await fetchCapaEvidence(studyId, activeFilter)
       const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
       const payload = { ...fresh.data, exportedAt }
       const filename = capaEvidenceFilename(fresh.data.studyFilter, fresh.data.readinessFilter, 'json')
@@ -67,7 +70,7 @@ export default function CapaEvidenceBoard() {
     setExporting(true)
     setExportError(null)
     try {
-      const exported: CapaEvidenceMarkdownExport = await fetchCapaEvidenceMarkdown(studyId, readiness)
+      const exported: CapaEvidenceMarkdownExport = await fetchCapaEvidenceMarkdown(studyId, activeFilter)
       downloadBlob(
         exported.filename,
         new Blob([exported.markdown], { type: 'text/markdown;charset=utf-8' }),
@@ -124,6 +127,7 @@ export default function CapaEvidenceBoard() {
             value={readiness ?? ''}
             onChange={(event) => {
               setReadiness(event.target.value === '' ? null : event.target.value)
+              setGapFilters([])
               setExportError(null)
             }}
           >
@@ -133,6 +137,33 @@ export default function CapaEvidenceBoard() {
             ))}
           </select>
         </label>
+        <fieldset className="text-sm text-slate-700" data-testid="capa-evidence-gap-intersection">
+          <legend>缺口交集</legend>
+          <div className="mt-1 flex flex-wrap gap-3">
+            {CAPA_READINESS_CATALOG.filter((row) => (
+              (CAPA_GAP_READINESS_CODES as readonly string[]).includes(row.code)
+            )).map((row) => (
+              <label key={row.code} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  data-testid={`capa-evidence-gap-${row.code}`}
+                  checked={gapFilters.includes(row.code)}
+                  onChange={(event) => {
+                    setReadiness(null)
+                    setGapFilters((current) => {
+                      const next = event.target.checked
+                        ? [...current, row.code]
+                        : current.filter((code) => code !== row.code)
+                      return CAPA_GAP_READINESS_CODES.filter((code) => next.includes(code))
+                    })
+                    setExportError(null)
+                  }}
+                />
+                {row.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <div className="flex items-end gap-2">
           <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={exporting} onClick={() => void exportJson()}>
             导出闭环待办 JSON
@@ -161,7 +192,11 @@ export default function CapaEvidenceBoard() {
             <Kpi testId="capa-kpi-close" label="当前允许关闭" value={board.totals.closeAllowedCount} />
             <Kpi testId="capa-kpi-multi" label="多项证据同时缺失" value={board.totals.multiGapCount} />
             <Kpi testId="capa-kpi-links" label="关联 CAPA / 任务" value={`${board.totals.linkedActionCount} / ${board.totals.linkedTaskCount}`} />
+            <Kpi testId="capa-kpi-matched" label="当前筛选匹配" value={board.matchedCount} />
           </div>
+          <p className="text-sm text-slate-600" data-testid="capa-evidence-filter-context">
+            筛选上下文：研究 {board.studyFilter} · 就绪 {board.readinessFilter ?? 'ALL'}
+          </p>
           <CategoryList board={board} />
           <ItemTable board={board} />
         </>
