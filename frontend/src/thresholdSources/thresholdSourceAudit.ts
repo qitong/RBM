@@ -506,10 +506,18 @@ export function resolveRbqmVersionRecord(
   if (matched.length !== 1) return null
   const row = matched[0] as Record<string, unknown>
   if (!Array.isArray(row.rules)) return null
+  const rules: RbqmVersionRecord['rules'] = []
+  for (const rule of row.rules) {
+    if (rule === null || typeof rule !== 'object' || Array.isArray(rule)) return null
+    const item = rule as Record<string, unknown>
+    if ('studyId' in item && item.studyId != null && item.studyId !== studyId) return null
+    if ('configVersion' in item && item.configVersion != null && item.configVersion !== configVersion) return null
+    rules.push(item as RbqmVersionRecord['rules'][number])
+  }
   return {
     configVersion,
     studyId,
-    rules: row.rules.filter((rule) => rule !== null && typeof rule === 'object') as RbqmVersionRecord['rules'],
+    rules,
   }
 }
 

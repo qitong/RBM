@@ -15,6 +15,7 @@ import {
   parseCtqVersionTraceQuery,
   parseRbqmVersionTraceQuery,
   rbqmAuditTraceLink,
+  resolveRbqmVersionRecord,
 } from '../thresholdSources/thresholdSourceAudit'
 import {
   evaluateThresholdSourceAuditStatic,
@@ -513,10 +514,103 @@ describe('threshold version trace links', () => {
       version: 'MP-0001',
     })
     expect(parseRbqmVersionTraceQuery('studyId=SYN-FICTION-MIST-001&configVersion=v-mist-1').kind).toBe('ok')
+    expect(resolveRbqmVersionRecord([
+      {
+        configVersion: 'v-mist-1',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{ metric: 'overdue_consent_rate', configVersion: 'v-mist-1', warningThreshold: 4, actionThreshold: 9 }],
+      },
+    ], 'SYN-FICTION-MIST-001', 'v-mist-1')?.configVersion).toBe('v-mist-1')
     expect(parseRbqmVersionTraceQuery('studyId=SYN-STUDY-001&studyId=SYN-STUDY-002&configVersion=v1').kind).toBe('reject')
     expect(parseCtqVersionTraceQuery('studyCode=SYN-FICTION-MIST-001&versionId=MP-0001&extra=1').kind).toBe('reject')
     expect(ctqAuditTraceLink('SYN-STUDY-001', { present: false, gap: '缺口' })).toEqual({ available: false, reason: '链接不可用' })
     expect(rbqmAuditTraceLink('SYN-STUDY-001', presentRbqm('SD', 2, 3) as never).available).toBe(true)
     expect(rbqmAuditTraceLink('SYN-FICTION-MIST-001', presentRbqm('SD', 2, 3) as never).available).toBe(false)
+  })
+
+  it('rejects inner rule study mismatch even when the outer study and version match', async () => {
+    const versions = [
+      {
+        configVersion: 'v-mist-1',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{
+          thresholdId: 'THR-KRI-ICF-OTHER',
+          studyId: 'SYN-STUDY-009',
+          configVersion: 'v-mist-1',
+          metric: 'informed_consent_sd',
+          unit: 'SD',
+          warningThreshold: 8,
+          actionThreshold: 9,
+          scope: 'site_kri',
+        }],
+      },
+    ]
+    expect(resolveRbqmVersionRecord(versions, 'SYN-FICTION-MIST-001', 'v-mist-1')).toBeNull()
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/api/rbqm/thresholds')) {
+        return jsonResponse({
+          isSynthetic: true,
+          data: { configVersion: 'v1', rules: [], versions },
+        })
+      }
+      return jsonResponse({ ok: true, active: null, rules: [] })
+    })
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds?studyId=SYN-FICTION-MIST-001&configVersion=v-mist-1']}>
+          <ThresholdConfig />
+        </MemoryRouter>
+      </Harness>,
+    )
+    const detail = await screen.findByRole('region', { name: 'RBQM 历史阈值只读详情' })
+    await waitFor(() => expect(detail).toHaveAttribute('data-rbqm-trace', 'reject'))
+    expect(detail).toHaveTextContent('没有改用默认研究或默认版本')
+    expect(detail).not.toHaveAttribute('data-config-version', 'v-mist-1')
+    expect(detail).not.toHaveTextContent('预警 8 / 行动 9')
+    expect(detail).not.toHaveTextContent('SYN-STUDY-009')
+  })
+
+  it('rejects inner rule version mismatch even when the outer study and version match', async () => {
+    const versions = [
+      {
+        configVersion: 'v-mist-1',
+        studyId: 'SYN-FICTION-MIST-001',
+        rules: [{
+          thresholdId: 'THR-KRI-01-VMIST2',
+          studyId: 'SYN-FICTION-MIST-001',
+          configVersion: 'v-mist-2',
+          metric: 'overdue_consent_rate',
+          unit: '百分比',
+          warningThreshold: 1,
+          actionThreshold: 2,
+          scope: 'site_kri',
+        }],
+      },
+    ]
+    expect(resolveRbqmVersionRecord(versions, 'SYN-FICTION-MIST-001', 'v-mist-1')).toBeNull()
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/api/rbqm/thresholds')) {
+        return jsonResponse({
+          isSynthetic: true,
+          data: { configVersion: 'v1', rules: [], versions },
+        })
+      }
+      return jsonResponse({ ok: true, active: null, rules: [] })
+    })
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds?studyId=SYN-FICTION-MIST-001&configVersion=v-mist-1']}>
+          <ThresholdConfig />
+        </MemoryRouter>
+      </Harness>,
+    )
+    const detail = await screen.findByRole('region', { name: 'RBQM 历史阈值只读详情' })
+    await waitFor(() => expect(detail).toHaveAttribute('data-rbqm-trace', 'reject'))
+    expect(detail).toHaveTextContent('没有改用默认研究或默认版本')
+    expect(detail).not.toHaveAttribute('data-config-version', 'v-mist-1')
+    expect(detail).not.toHaveTextContent('预警 1 / 行动 2')
+    expect(detail).not.toHaveTextContent('v-mist-2')
   })
 })
