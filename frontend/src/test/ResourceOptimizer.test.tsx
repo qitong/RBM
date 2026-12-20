@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ResourceOptimizer from '../components/ResourceOptimizer'
 import {
@@ -394,6 +394,83 @@ describe('ResourceOptimizer executive demo view', () => {
     expect(screen.queryByTestId('budget-brief-export-status')).not.toBeInTheDocument()
     expect(downloads.createObjectUrl).not.toHaveBeenCalled()
     expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+  })
+
+  it('discards an old range download failure and lets the new range report and retry its own failure', async () => {
+    const downloads = stubDownloads()
+    renderOptimizer()
+    await screen.findByTestId('budget-brief-table')
+
+    fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '25' } })
+    fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '27' } })
+    fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+    await screen.findByTestId('budget-tier-27')
+
+    let resolveOld!: (response: Response) => void
+    const oldResponse = new Promise<Response>((resolve) => { resolveOld = resolve })
+    let resolveNew!: (response: Response) => void
+    const newResponse = new Promise<Response>((resolve) => { resolveNew = resolve })
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (!isMarkdownBriefRequest(input)) return baselineFetch(input, init)
+      const requested = new URL(requestUrl(input), 'http://localhost')
+      if (requested.searchParams.get('minBudget') === '25') return oldResponse
+      return newResponse
+    }))
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+
+    fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '28' } })
+    fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '30' } })
+    fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+    await screen.findByTestId('budget-tier-30')
+    expect(screen.getByTestId('budget-brief-export-markdown')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+    expect(screen.getByTestId('budget-brief-export-markdown')).toBeDisabled()
+
+    await act(async () => { resolveOld(new Response('Internal Server Error', { status: 500 })) })
+    expect(screen.queryByTestId('budget-brief-export-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('budget-brief-export-retry')).not.toBeInTheDocument()
+    expect(screen.getByTestId('budget-brief-export-markdown')).toBeDisabled()
+    expect(downloads.anchorClick).not.toHaveBeenCalled()
+
+    await act(async () => { resolveNew(new Response('Internal Server Error', { status: 500 })) })
+    expect(await screen.findByTestId('budget-brief-export-error')).toHaveTextContent('Internal Server Error')
+    expect(screen.getByTestId('budget-brief-export-retry')).toBeInTheDocument()
+    expect(screen.getByTestId('budget-tier-30')).toBeInTheDocument()
+    expect(screen.queryByTestId('optimizer-offline-fallback-badge')).not.toBeInTheDocument()
+
+    stubMarkdownFault('ok')
+    fireEvent.click(screen.getByTestId('budget-brief-export-retry'))
+    await waitFor(() => expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报'))
+    expect(downloads.anchorClick).toHaveBeenCalledTimes(1)
+    expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('budget-tier-30')).toBeInTheDocument()
+  })
+
+  it('does not download an old range markdown result after returning to presets', async () => {
+    const downloads = stubDownloads()
+    renderOptimizer()
+    await screen.findByTestId('budget-brief-table')
+
+    fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '25' } })
+    fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '27' } })
+    fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+    await screen.findByTestId('budget-tier-27')
+
+    let resolveOld!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (isMarkdownBriefRequest(input)) return new Promise<Response>((resolve) => { resolveOld = resolve })
+      return baselineFetch(input, init)
+    }))
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+    fireEvent.click(screen.getByRole('button', { name: '预设档位' }))
+    await screen.findByTestId('budget-tier-18')
+
+    await act(async () => { resolveOld(new Response('# old range markdown', { status: 200 })) })
+    expect(screen.queryByTestId('budget-brief-export-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('budget-brief-export-status')).not.toBeInTheDocument()
+    expect(downloads.anchorClick).not.toHaveBeenCalled()
+    expect(downloads.createObjectUrl).not.toHaveBeenCalled()
+    expect(screen.getByTestId('budget-brief-export-markdown')).toBeEnabled()
   })
 
   it('keeps explicit offline markdown export when VITE_RBQM_STATIC_FALLBACK=1', async () => {
