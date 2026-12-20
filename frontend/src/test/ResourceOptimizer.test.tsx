@@ -46,12 +46,59 @@ function renderOptimizer() {
   )
 }
 
+function requestUrl(input: RequestInfo | URL): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+}
+
+function isMarkdownBriefRequest(input: RequestInfo | URL): boolean {
+  const parsed = new URL(requestUrl(input), 'http://localhost')
+  return parsed.pathname.endsWith('/budget-brief') && parsed.searchParams.get('format') === 'markdown'
+}
+
+function stubDownloads() {
+  if (typeof URL.createObjectURL !== 'function') {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: () => 'blob:budget-brief' })
+  }
+  if (typeof URL.revokeObjectURL !== 'function') {
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: () => undefined })
+  }
+  const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:budget-brief')
+  const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  return { createObjectUrl, revokeObjectUrl, anchorClick }
+}
+
+let baselineFetch: typeof fetch
+
+function stubMarkdownFault(mode: '500' | 'network' | '422' | 'ok') {
+  if (mode === 'ok') {
+    vi.stubGlobal('fetch', baselineFetch)
+    return
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (isMarkdownBriefRequest(input)) {
+        if (mode === '500') return new Response('Internal Server Error', { status: 500 })
+        if (mode === 'network') throw new Error('backend unreachable')
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            code: 'INVALID_BUDGET_RANGE',
+            message: '跨预算简报 Markdown 请求已拒绝。',
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return baselineFetch(input, init)
+    }),
+  )
+}
+
 describe('ResourceOptimizer executive demo view', () => {
   beforeEach(() => {
     delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
+    baselineFetch = vi.fn(async (input: RequestInfo | URL) => {
         const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
         const parsed = new URL(raw, 'http://localhost')
         if (parsed.pathname.endsWith('/budget-brief')) {
@@ -84,13 +131,14 @@ describe('ResourceOptimizer executive demo view', () => {
           parsed.searchParams.get('studyId'),
           parsed.searchParams.has('maxSignals') ? parsed.searchParams.get('maxSignals') : null,
         )
-      }),
-    )
+    })
+    vi.stubGlobal('fetch', baselineFetch)
   })
 
   afterEach(() => {
     delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('renders synthetic non-clinical banner, 4-column comparison, B_trap local search jump over greedy, and 6x4 matrix', async () => {
@@ -272,5 +320,98 @@ describe('ResourceOptimizer executive demo view', () => {
       expect(screen.getByTestId('budget-brief-error')).toHaveTextContent('INVALID_BUDGET_RANGE')
     })
     expect(screen.queryByTestId('budget-brief-table')).not.toBeInTheDocument()
+  })
+
+  it('shows a markdown download error and retry after HTTP 500, keeps the loaded brief, then downloads once after retry', async () => {
+    const downloads = stubDownloads()
+    renderOptimizer()
+    await screen.findByTestId('budget-brief-table')
+
+    fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '25' } })
+    fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '27' } })
+    fireEvent.change(screen.getByLabelText('预算区间步长'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-tier-25')).toHaveTextContent('预算不可行')
+      expect(screen.getByTestId('budget-tier-27')).toBeInTheDocument()
+    })
+
+    stubMarkdownFault('500')
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+    const alert = await screen.findByTestId('budget-brief-export-error')
+    expect(alert).toHaveTextContent('无法下载跨预算简报 Markdown')
+    expect(alert).toHaveTextContent('未生成文件，默认模式下未静默回退离线来源')
+    expect(screen.getByTestId('budget-brief-export-retry')).toBeInTheDocument()
+    expect(screen.getByTestId('budget-brief-table')).toBeInTheDocument()
+    expect(screen.getByTestId('budget-tier-25')).toHaveTextContent('预算不可行')
+    expect(screen.getByLabelText('预算区间下限')).toHaveValue('25')
+    expect(screen.getByLabelText('预算区间上限')).toHaveValue('27')
+    expect(screen.getByLabelText('预算区间步长')).toHaveValue('1')
+    expect(screen.queryByTestId('budget-brief-export-status')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('optimizer-offline-fallback-badge')).not.toBeInTheDocument()
+    expect(downloads.createObjectUrl).not.toHaveBeenCalled()
+    expect(downloads.anchorClick).not.toHaveBeenCalled()
+
+    stubMarkdownFault('ok')
+    fireEvent.click(screen.getByTestId('budget-brief-export-retry'))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+    })
+    expect(screen.queryByTestId('budget-brief-export-error')).not.toBeInTheDocument()
+    expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
+    expect(downloads.anchorClick).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('budget-tier-27')).toBeInTheDocument()
+  })
+
+  it('keeps the retry entry and loaded brief when markdown download stays failed on network error or HTTP 422', async () => {
+    const downloads = stubDownloads()
+    renderOptimizer()
+    await screen.findByTestId('budget-brief-table')
+    expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+
+    stubMarkdownFault('network')
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+    expect(await screen.findByTestId('budget-brief-export-error')).toHaveTextContent('backend unreachable')
+    expect(screen.getByTestId('budget-brief-table')).toBeInTheDocument()
+    expect(screen.queryByTestId('optimizer-offline-fallback-badge')).not.toBeInTheDocument()
+    expect(downloads.createObjectUrl).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('budget-brief-export-retry'))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-brief-export-error')).toHaveTextContent('backend unreachable')
+    })
+    expect(screen.getByTestId('budget-brief-export-retry')).toBeInTheDocument()
+    expect(downloads.createObjectUrl).not.toHaveBeenCalled()
+    expect(downloads.anchorClick).not.toHaveBeenCalled()
+
+    stubMarkdownFault('422')
+    fireEvent.click(screen.getByTestId('budget-brief-export-retry'))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-brief-export-error')).toHaveTextContent('INVALID_BUDGET_RANGE')
+    })
+    expect(screen.getByTestId('budget-brief-export-error')).toHaveTextContent('未生成文件，默认模式下未静默回退离线来源')
+    expect(screen.getByTestId('budget-brief-table')).toBeInTheDocument()
+    expect(screen.queryByTestId('budget-brief-export-status')).not.toBeInTheDocument()
+    expect(downloads.createObjectUrl).not.toHaveBeenCalled()
+    expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+  })
+
+  it('keeps explicit offline markdown export when VITE_RBQM_STATIC_FALLBACK=1', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const downloads = stubDownloads()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('github pages static environment')))
+    renderOptimizer()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('optimizer-offline-fallback-badge')).toBeInTheDocument()
+    })
+    expect(await screen.findByTestId('budget-brief-table')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+    await waitFor(() => {
+      expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+    })
+    expect(screen.queryByTestId('budget-brief-export-error')).not.toBeInTheDocument()
+    expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
   })
 })

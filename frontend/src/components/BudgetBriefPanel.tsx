@@ -45,11 +45,18 @@ export default function BudgetBriefPanel() {
   const [maxBudget, setMaxBudget] = useState('30')
   const [step, setStep] = useState('1')
   const [exportStatus, setExportStatus] = useState('')
+  const [exportError, setExportError] = useState('')
+  const [exportingMarkdown, setExportingMarkdown] = useState(false)
   const briefQuery = useBudgetBrief(query)
   const data = briefQuery.data?.data
 
-  const applyRange = () => {
+  const clearExportFeedback = () => {
     setExportStatus('')
+    setExportError('')
+  }
+
+  const applyRange = () => {
+    clearExportFeedback()
     setQuery(
       `studyId=${SYNTHETIC_OPTIMIZER_STUDY_ID}&minBudget=${minBudget}&maxBudget=${maxBudget}&step=${step}`,
     )
@@ -57,6 +64,7 @@ export default function BudgetBriefPanel() {
 
   const exportJson = () => {
     if (!data) return
+    setExportError('')
     setExportStatus('已生成 JSON 简报')
     downloadText(
       budgetBriefFilename(data.studyId).replace(/\.md$/, '.json'),
@@ -66,10 +74,22 @@ export default function BudgetBriefPanel() {
   }
 
   const exportMarkdown = async () => {
-    if (!data) return
-    const markdown = await fetchBudgetBriefMarkdown(query, data)
-    setExportStatus('已生成 Markdown 简报')
-    downloadText(budgetBriefFilename(data.studyId), markdown, 'text/markdown')
+    if (!data || exportingMarkdown) return
+    setExportingMarkdown(true)
+    setExportStatus('')
+    try {
+      const markdown = await fetchBudgetBriefMarkdown(query, data)
+      setExportError('')
+      setExportStatus('已生成 Markdown 简报')
+      downloadText(budgetBriefFilename(data.studyId), markdown, 'text/markdown')
+    } catch (error) {
+      setExportStatus('')
+      setExportError(
+        `无法下载跨预算简报 Markdown：${errorText(error)}。未生成文件，默认模式下未静默回退离线来源。`,
+      )
+    } finally {
+      setExportingMarkdown(false)
+    }
   }
 
   return (
@@ -94,7 +114,7 @@ export default function BudgetBriefPanel() {
             type="button"
             className="px-3 py-1.5 rounded-full border border-gray-200 text-xs font-medium text-gray-700 cursor-pointer"
             onClick={() => {
-              setExportStatus('')
+              clearExportFeedback()
               setQuery(PRESET_QUERY)
             }}
           >
@@ -113,7 +133,7 @@ export default function BudgetBriefPanel() {
           <button
             type="button"
             data-testid="budget-brief-export-markdown"
-            disabled={!data}
+            disabled={!data || exportingMarkdown}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-gray-200 text-xs font-medium text-gray-700 disabled:opacity-40 cursor-pointer"
             onClick={() => {
               void exportMarkdown()
@@ -166,6 +186,27 @@ export default function BudgetBriefPanel() {
         <p data-testid="budget-brief-export-status" className="text-xs font-medium text-emerald-800">
           {exportStatus}
         </p>
+      )}
+
+      {exportError && (
+        <div
+          role="alert"
+          data-testid="budget-brief-export-error"
+          className="rounded-xl p-4 bg-red-50 border border-red-300 text-sm text-red-950 space-y-2"
+        >
+          <p>{exportError}</p>
+          <button
+            type="button"
+            data-testid="budget-brief-export-retry"
+            disabled={!data || exportingMarkdown}
+            className="px-3 py-1.5 rounded-full border border-red-300 text-xs font-medium text-red-950 disabled:opacity-40 cursor-pointer"
+            onClick={() => {
+              void exportMarkdown()
+            }}
+          >
+            重试导出 Markdown
+          </button>
+        </div>
       )}
 
       {briefQuery.isLoading && (
