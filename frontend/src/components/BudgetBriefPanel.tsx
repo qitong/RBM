@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Download, Table2 } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { useBudgetBrief } from '../api/hooks'
@@ -47,6 +47,7 @@ export default function BudgetBriefPanel() {
   const [exportStatus, setExportStatus] = useState('')
   const [exportError, setExportError] = useState('')
   const [exportingMarkdown, setExportingMarkdown] = useState(false)
+  const exportRequestToken = useRef(0)
   const briefQuery = useBudgetBrief(query)
   const data = briefQuery.data?.data
 
@@ -55,11 +56,17 @@ export default function BudgetBriefPanel() {
     setExportError('')
   }
 
-  const applyRange = () => {
+  const changeQuery = (nextQuery: string) => {
     clearExportFeedback()
-    setQuery(
-      `studyId=${SYNTHETIC_OPTIMIZER_STUDY_ID}&minBudget=${minBudget}&maxBudget=${maxBudget}&step=${step}`,
-    )
+    if (nextQuery !== query) {
+      exportRequestToken.current += 1
+      setExportingMarkdown(false)
+    }
+    setQuery(nextQuery)
+  }
+
+  const applyRange = () => {
+    changeQuery(`studyId=${SYNTHETIC_OPTIMIZER_STUDY_ID}&minBudget=${minBudget}&maxBudget=${maxBudget}&step=${step}`)
   }
 
   const exportJson = () => {
@@ -75,20 +82,23 @@ export default function BudgetBriefPanel() {
 
   const exportMarkdown = async () => {
     if (!data || exportingMarkdown) return
+    const requestToken = ++exportRequestToken.current
     setExportingMarkdown(true)
     setExportStatus('')
     try {
       const markdown = await fetchBudgetBriefMarkdown(query, data)
+      if (requestToken !== exportRequestToken.current) return
       setExportError('')
       setExportStatus('已生成 Markdown 简报')
       downloadText(budgetBriefFilename(data.studyId), markdown, 'text/markdown')
     } catch (error) {
+      if (requestToken !== exportRequestToken.current) return
       setExportStatus('')
       setExportError(
         `无法下载跨预算简报 Markdown：${errorText(error)}。未生成文件，默认模式下未静默回退离线来源。`,
       )
     } finally {
-      setExportingMarkdown(false)
+      if (requestToken === exportRequestToken.current) setExportingMarkdown(false)
     }
   }
 
@@ -114,8 +124,7 @@ export default function BudgetBriefPanel() {
             type="button"
             className="px-3 py-1.5 rounded-full border border-gray-200 text-xs font-medium text-gray-700 cursor-pointer"
             onClick={() => {
-              clearExportFeedback()
-              setQuery(PRESET_QUERY)
+              changeQuery(PRESET_QUERY)
             }}
           >
             预设档位
