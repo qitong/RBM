@@ -2,12 +2,14 @@
 
 import copy
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.api.main import app
+from src.api import threshold_source_routes
 from src.ctq.service import list_versions, reset_store as reset_ctq
 from src.ctq.service import store_path
 from src.ctq import service as ctq_service
@@ -15,6 +17,7 @@ from src.rbqm.service import RbqmError, get_store, reset_store as reset_rbqm
 from src.threshold_sources import (
     RECOGNIZED_SYNTHETIC_STUDIES,
     build_threshold_source_audit,
+    render_threshold_source_audit_markdown,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_mist_protocol.txt"
@@ -345,6 +348,78 @@ def test_five_categories_filters_and_export_leave_both_stores_unchanged():
     flagged = _audit("studyId=SYN-STUDY-001&diffCategory=UNIT_MISMATCH&export=true")
     assert flagged.status_code == 200, flagged.text
     assert flagged.headers["content-disposition"] == 'attachment; filename="rbqm-threshold-source-audit-SYN-STUDY-001.json"'
+    assert _snapshot() == before
+
+
+def test_markdown_and_json_share_one_study_filter_versions_counts_and_utc_stamp(monkeypatch):
+    class FixedDatetime:
+        @staticmethod
+        def now(tz):
+            assert tz == timezone.utc
+            return datetime(2026, 12, 22, 9, 30, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(threshold_source_routes, "datetime", FixedDatetime)
+    before = _snapshot()
+    base = "/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=RBQM_ONLY"
+    initial_json = client.get(base + "&format=json")
+    initial_markdown = client.get(base + "&format=markdown")
+    assert initial_json.status_code == initial_markdown.status_code == 200
+    initial = initial_json.json()
+    assert initial["ctqSourceMeta"] == {"present": False, "versionId": None, "studyCode": None, "ruleCount": 0}
+    assert initial["rbqmSourceMeta"]["configVersion"] == "v1"
+    assert initial["summaryCounts"]["rbqmOnlyCount"] == initial["filteredCount"] == 2
+    assert initial_markdown.text == render_threshold_source_audit_markdown(initial)
+    assert initial_markdown.text == client.get(base + "&format=markdown").text
+    assert '"SYN-STUDY-001"' in initial_markdown.text
+    assert '"RBQM_ONLY"' in initial_markdown.text
+    assert "- exportedAt: \"2026-12-22T09:30:00Z\"" in initial_markdown.text
+    assert "- versionId: null" in initial_markdown.text
+    assert "- configVersion: \"v1\"" in initial_markdown.text
+    assert "v-mist-2" not in initial_markdown.text
+    assert initial_markdown.headers["content-type"].startswith("text/markdown")
+    assert initial_markdown.headers["content-disposition"].endswith('SYN-STUDY-001.md"')
+    assert _snapshot() == before
+
+    _approve_five()
+    after_setup = _snapshot()
+    filtered_base = "/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY"
+    json_response = client.get(filtered_base)
+    markdown_response = client.get(filtered_base + "&format=markdown")
+    assert json_response.status_code == markdown_response.status_code == 200
+    document = json_response.json()
+    markdown = markdown_response.text
+    assert markdown == render_threshold_source_audit_markdown(document)
+    assert document["summaryCounts"]["totalItems"] == 5
+    assert document["summaryCounts"]["ctqOnlyCount"] == document["filteredCount"] == 1
+    assert document["items"][0]["rbqm"] == {"present": False, "gap": "缺口"}
+    for key, value in document["summaryCounts"].items():
+        assert f"- {key}: {value}" in markdown
+    assert f'- versionId: "{document["ctqSourceMeta"]["versionId"]}"' in markdown
+    assert "- present: false\n- gap: \"缺口\"" in markdown
+    assert "- diffCategory: \"CTQ_ONLY\"" in markdown
+    assert "- filteredCount: 1" in markdown
+    assert _snapshot() == after_setup
+
+
+def test_markdown_export_invalid_queries_fail_closed_without_store_changes():
+    before = _snapshot()
+    cases = (
+        "studyId=REAL-001&format=markdown",
+        "studyId=SYN-STUDY-001&studyId=SYN-STUDY-001&format=markdown",
+        "studyId=SYN-STUDY-001&format=markdown&format=json",
+        "studyId=SYN-STUDY-001&format=Markdown",
+        "studyId=SYN-STUDY-001&format=",
+        "studyId=SYN-STUDY-001&diffCategory=ALL&diffCategory=ALL&format=markdown",
+        "studyId=SYN-STUDY-001&diffCategory=UNKNOWN&format=markdown",
+        "studyId=SYN-STUDY-001&format=%6darkdown",
+    )
+    for query in cases:
+        response = client.get(f"/api/rbqm/threshold-sources/audit-checklist/export?{query}")
+        assert response.status_code == 422, (query, response.text)
+        assert not response.headers["content-type"].startswith("text/markdown")
+    ordinary = client.get("/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-001&format=markdown")
+    assert ordinary.status_code == 422
+    assert ordinary.json()["code"] == "FORMAT_REQUIRES_EXPORT"
     assert _snapshot() == before
 
 

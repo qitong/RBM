@@ -165,7 +165,7 @@ describe('cross-store threshold audit checklist', () => {
     expect(region).toHaveTextContent('仅 RBQM 存在 1')
     expect(region).not.toHaveTextContent('v-mist-1')
     expect(region).not.toHaveTextContent('推荐')
-    expect(within(region).getAllByRole('button')).toHaveLength(1)
+    expect(within(region).getAllByRole('button')).toHaveLength(2)
 
     const captured: string[] = []
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
@@ -251,6 +251,24 @@ describe('cross-store threshold audit checklist', () => {
     expect(serverExport.items).toHaveLength(1)
     expect(serverExport.items[0].diffCategory).toBe('CTQ_ONLY')
 
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 Markdown' }))
+    await waitFor(() => expect(captured.length).toBe(3))
+    const uiMarkdown = captured[2]
+    const serverMarkdown = await rawGet(port, '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&format=markdown')
+    expect(serverMarkdown.status).toBe(200)
+    expect(serverMarkdown.headers['content-type']).toMatch(/^text\/markdown/)
+    expect(serverMarkdown.headers['content-disposition']).toBe('attachment; filename="rbqm-threshold-source-audit-SYN-STUDY-001.md"')
+    expect(uiMarkdown.replace(/^- exportedAt: .*$/m, '- exportedAt: "<UTC>"')).toBe(
+      serverMarkdown.body.replace(/^- exportedAt: .*$/m, '- exportedAt: "<UTC>"'),
+    )
+    expect(uiMarkdown).toContain('- studyId: "SYN-STUDY-001"')
+    expect(uiMarkdown).toContain('- diffCategory: "CTQ_ONLY"')
+    expect(uiMarkdown).toContain('- totalItems: 5')
+    expect(uiMarkdown).toContain('- ctqOnlyCount: 1')
+    expect(uiMarkdown).toContain('- filteredCount: 1')
+    expect(uiMarkdown).toContain('- present: false\n- gap: "缺口"')
+    expect(uiMarkdown).not.toContain('v-mist-1')
+
     for (const probe of [
       '/api/rbqm/threshold-sources/audit-checklist?studyId=REAL-001',
       '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-OPT-001',
@@ -260,6 +278,9 @@ describe('cross-store threshold audit checklist', () => {
       '/api/rbqm/threshold-sources/audit-checklist?%73tudyId=SYN-STUDY-001',
       '/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-STUDY-001&diffCategory=%4dATCHED',
       '/api/rbqm/threshold-sources/audit-checklist/export?studyId=+SYN-STUDY-001',
+      '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&format=markdown&format=json',
+      '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&format=%6darkdown',
+      '/api/rbqm/threshold-sources/audit-checklist/export?studyId=REAL-001&format=markdown',
     ]) {
       const failed = await rawGet(port, probe)
       expect(failed.status).toBe(422)

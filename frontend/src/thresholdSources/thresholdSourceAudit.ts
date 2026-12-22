@@ -137,17 +137,20 @@ export function assertAuditQuery(studyId: string, diffCategory: string = 'ALL'):
   return diffCategory as AuditDiffFilter
 }
 
-export function buildAuditChecklistPath(studyId: string, diffCategory: string = 'ALL', exportJson = false): string {
+export function buildAuditChecklistPath(studyId: string, diffCategory: string = 'ALL', exportFile = false, format: 'json' | 'markdown' = 'json'): string {
   const filter = assertAuditQuery(studyId, diffCategory)
   const params = [`studyId=${studyId}`]
   if (filter !== 'ALL') params.push(`diffCategory=${filter}`)
-  if (exportJson) return `/api/rbqm/threshold-sources/audit-checklist/export?${params.join('&')}`
+  if (exportFile) {
+    if (format === 'markdown') params.push('format=markdown')
+    return `/api/rbqm/threshold-sources/audit-checklist/export?${params.join('&')}`
+  }
   return `/api/rbqm/threshold-sources/audit-checklist?${params.join('&')}`
 }
 
-export function auditExportFilename(studyId: string): string {
+export function auditExportFilename(studyId: string, format: 'json' | 'markdown' = 'json'): string {
   assertAuditQuery(studyId, 'ALL')
-  return `rbqm-threshold-source-audit-${studyId}.json`
+  return `rbqm-threshold-source-audit-${studyId}.${format === 'markdown' ? 'md' : 'json'}`
 }
 
 function requireNumber(value: unknown): number {
@@ -319,6 +322,78 @@ export async function exportThresholdSourceAuditChecklist(studyId: string, diffC
   const text = await response.text()
   if (!response.ok) throw new ApiError(response.status, text || response.statusText)
   return { text, document: parseAuditChecklist(JSON.parse(text) as unknown) }
+}
+
+export function renderAuditChecklistMarkdown(document: AuditChecklist): string {
+  if (!document.exportedAt || !EXPORTED_AT.test(document.exportedAt)) {
+    throw new Error('threshold source audit export requires UTC exportedAt')
+  }
+  const field = (key: string, value: unknown): string => {
+    const encoded = JSON.stringify(value)
+    if (encoded === undefined) throw new Error('threshold source audit contract mismatch')
+    return `- ${key}: ${encoded}`
+  }
+  const lines = [
+    `# ${THRESHOLD_SOURCE_AUDIT_WATERMARK}`,
+    '',
+    '## 导出上下文',
+  ]
+  for (const key of [
+    'studyId', 'diffCategory', 'exportedAt', 'isSynthetic', 'dataSourceMode',
+    'readOnly', 'physicalSeparationMaintained', 'autoSelected',
+    'autoReconcileDisabled', 'fallbackActive', 'unitMatchPolicy',
+  ] as const) lines.push(field(key, document[key]))
+  lines.push('', '## 双侧来源', '', '### CtQ 计划文件')
+  for (const [key, value] of Object.entries(document.ctqSourceMeta)) lines.push(field(key, value))
+  lines.push('', '### RBQM 阈值版本')
+  for (const [key, value] of Object.entries(document.rbqmSourceMeta)) lines.push(field(key, value))
+  lines.push('', '## 分类计数')
+  for (const [key, value] of Object.entries(document.summaryCounts)) lines.push(field(key, value))
+  lines.push(field('filteredCount', document.filteredCount), '', '## 当前筛选明细')
+  document.items.forEach((item, index) => {
+    lines.push('', `### ${index + 1}`)
+    for (const key of ['canonicalKey', 'indicator', 'diffCategory', 'diffLabel'] as const) lines.push(field(key, item[key]))
+    for (const [sideKey, title] of [['ctq', 'CtQ 计划文件'], ['rbqm', 'RBQM 阈值版本']] as const) {
+      lines.push('', `#### ${title}`)
+      for (const [key, value] of Object.entries(item[sideKey])) lines.push(field(key, value))
+    }
+  })
+  lines.push('')
+  return lines.join('\n')
+}
+
+export async function exportThresholdSourceAuditMarkdown(studyId: string, diffCategory: string): Promise<string> {
+  const filter = assertAuditQuery(studyId, diffCategory)
+  if (staticFallbackEnabled()) {
+    const document = buildAuditExportDocument(
+      evaluateThresholdSourceAuditStatic(studyId, filter) as unknown as AuditChecklist,
+      new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    )
+    return renderAuditChecklistMarkdown(document)
+  }
+  let response: Response
+  try {
+    response = await fetch(`${(import.meta.env.VITE_API_BASE_URL ?? '').toString()}${buildAuditChecklistPath(studyId, filter, true, 'markdown')}`, {
+      headers: { Accept: 'text/markdown' },
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'API unavailable'
+    throw new ApiError(0, message)
+  }
+  const text = await response.text()
+  if (!response.ok) throw new ApiError(response.status, text || response.statusText)
+  if (!response.headers.get('content-type')?.startsWith('text/markdown') ||
+      !text.startsWith(`# ${THRESHOLD_SOURCE_AUDIT_WATERMARK}\n`) ||
+      !text.includes(fieldForExport('studyId', studyId)) ||
+      !text.includes(fieldForExport('diffCategory', filter)) ||
+      !/^- exportedAt: "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"$/m.test(text)) {
+    throw new Error('threshold source audit markdown contract mismatch')
+  }
+  return text
+}
+
+function fieldForExport(key: string, value: string): string {
+  return `- ${key}: ${JSON.stringify(value)}`
 }
 
 export function buildAuditExportDocument(checklist: AuditChecklist, exportedAt: string): AuditChecklist {
