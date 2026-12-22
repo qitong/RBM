@@ -12,6 +12,7 @@ import {
   buildAuditExportDocument,
   ctqAuditTraceLink,
   parseAuditChecklist,
+  renderAuditChecklistMarkdown,
   parseCtqVersionTraceQuery,
   parseRbqmVersionTraceQuery,
   rbqmAuditTraceLink,
@@ -123,7 +124,14 @@ function mockAudit(input: RequestInfo | URL) {
   if (!url.includes('/audit-checklist')) return jsonResponse({ ok: true, active: null, rules: [] })
   const parsed = new URL(url, 'http://localhost')
   const diff = parsed.searchParams.get('diffCategory') ?? 'ALL'
-  if (url.includes('/audit-checklist/export')) return jsonResponse(exportDocument(diff))
+  if (url.includes('/audit-checklist/export')) {
+    if (parsed.searchParams.get('format') === 'markdown') {
+      return Promise.resolve(new Response(renderAuditChecklistMarkdown(parseAuditChecklist(exportDocument(diff))), {
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      }))
+    }
+    return jsonResponse(exportDocument(diff))
+  }
   return jsonResponse({ data: documentFor(FIVE, diff) })
 }
 
@@ -178,7 +186,7 @@ describe('ThresholdSourceAuditChecklist', () => {
     const onlyCtq = region.querySelector('[data-canonical-key="site_kri|PROCEDURES TESTS"]') as HTMLElement
     expect(onlyCtq).toHaveTextContent('缺口')
     expect(onlyCtq).not.toHaveTextContent('1.5')
-    expect(within(region).getAllByRole('button')).toHaveLength(1)
+    expect(within(region).getAllByRole('button')).toHaveLength(2)
     expect(region).not.toHaveTextContent('recommendedSource')
     expect(region).not.toHaveTextContent('推荐')
 
@@ -236,6 +244,52 @@ describe('ThresholdSourceAuditChecklist', () => {
     expect(JSON.stringify(payload)).not.toContain('mergedThreshold')
   })
 
+  it('downloads Markdown with the same study, filter, versions, counts and one-sided gap', async () => {
+    vi.mocked(fetch).mockImplementation((input) => mockAudit(input))
+    let captured: Blob | null = null
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      captured = blob as Blob
+      return 'blob:audit-markdown'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    render(<Harness><ThresholdSourceAuditChecklist /></Harness>)
+    fireEvent.change(screen.getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('全部 5'))
+    fireEvent.change(within(region).getByRole('combobox', { name: '差异类别' }), { target: { value: 'CTQ_ONLY' } })
+    await waitFor(() => expect(region).toHaveTextContent('当前筛选 1 条'))
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 Markdown' }))
+    await waitFor(() => expect(captured).toBeInstanceOf(Blob))
+    const markdown = await (captured as unknown as Blob).text()
+    expect(markdown).toBe(renderAuditChecklistMarkdown(parseAuditChecklist(exportDocument('CTQ_ONLY'))))
+    expect(markdown).toContain('- studyId: "SYN-STUDY-001"')
+    expect(markdown).toContain('- diffCategory: "CTQ_ONLY"')
+    expect(markdown).toContain('- totalItems: 5')
+    expect(markdown).toContain('- ctqOnlyCount: 1')
+    expect(markdown).toContain('- configVersion: "v2"')
+    expect(markdown).toContain('- present: false\n- gap: "缺口"')
+    expect(markdown).toContain('- exportedAt: "2026-12-16T08:00:00Z"')
+    expect(clicked).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fetch).mock.calls.some((call) => String(call[0]).includes('format=markdown'))).toBe(true)
+  })
+
+  it('shows Markdown export failure without silently using the static snapshot', async () => {
+    vi.mocked(fetch).mockImplementation((input) => {
+      if (String(input).includes('format=markdown')) return jsonResponse({ code: 'INVALID_EXPORT_FORMAT' }, 422)
+      return mockAudit(input)
+    })
+    const createUrl = vi.spyOn(URL, 'createObjectURL')
+    render(<Harness><ThresholdSourceAuditChecklist /></Harness>)
+    const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('仅 RBQM 存在 1'))
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 Markdown' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveAttribute('data-export-error', 'true')
+    expect(alert).toHaveAttribute('data-audit-status', '422')
+    expect(createUrl).not.toHaveBeenCalled()
+  })
+
   it('surfaces an export HTTP 422 and does not download an offline document', async () => {
     vi.mocked(fetch).mockImplementation((input) => {
       const url = String(input)
@@ -276,7 +330,7 @@ describe('ThresholdSourceAuditChecklist', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-FICTION-MIST-001' } })
     await waitFor(() => expect(region).toHaveTextContent('v-mist-2'))
     let captured: Blob | null = null
-    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
       captured = blob as Blob
       return 'blob:static-audit'
     })
@@ -301,6 +355,14 @@ describe('ThresholdSourceAuditChecklist', () => {
     expect(downloaded.items[0].rbqm.dimension).toBe('INFORMED CONSENT')
     expect(downloaded.items[0].rbqm.studyId).toBe('SYN-FICTION-MIST-001')
     expect(downloaded.rbqmSourceMeta.studyId).toBe('SYN-FICTION-MIST-001')
+    fireEvent.click(within(region).getByRole('button', { name: '导出跨源核对 Markdown' }))
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(2))
+    const markdown = await (captured as unknown as Blob).text()
+    expect(markdown).toContain('- studyId: "SYN-FICTION-MIST-001"')
+    expect(markdown).toContain('- configVersion: "v-mist-2"')
+    expect(markdown).toContain('- rbqmOnlyCount: 1')
+    expect(markdown).toContain('- fallbackActive: true')
+    expect(markdown).not.toContain('v-mist-1')
     expect(vi.mocked(fetch).mock.calls.some((call) => String(call[0]).includes('audit-checklist'))).toBe(false)
   })
 
@@ -348,6 +410,9 @@ describe('audit query helpers', () => {
     ])
     expect(buildAuditChecklistPath('SYN-STUDY-001', 'MATCHED', true)).toBe(
       '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=MATCHED',
+    )
+    expect(buildAuditChecklistPath('SYN-STUDY-001', 'MATCHED', true, 'markdown')).toBe(
+      '/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=MATCHED&format=markdown',
     )
     expect(() => assertAuditQuery('REAL-001')).toThrowError(expect.objectContaining({ status: 422, code: 'INVALID_STUDY_ID' }))
     expect(() => assertAuditQuery('SYN-STUDY-OPT-001')).toThrowError(expect.objectContaining({ status: 422, code: 'UNKNOWN_SYNTHETIC_STUDY' }))

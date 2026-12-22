@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from src.ctq.service import PlanError, get_active, list_versions
 from src.rbqm.service import RbqmError, envelope, get_store
@@ -13,6 +13,7 @@ from src.threshold_sources import (
     build_threshold_source_audit,
     parse_audit_query,
     read_threshold_sources,
+    render_threshold_source_audit_markdown,
 )
 
 router = APIRouter()
@@ -111,6 +112,15 @@ def _audit_response(request: Request, *, export_route: bool):
     except PlanError as error:
         return _fail(RbqmError(422, error.code, error.message))
     if query.export:
+        if query.format == "markdown":
+            return Response(
+                status_code=200,
+                content=render_threshold_source_audit_markdown(document),
+                media_type="text/markdown; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="rbqm-threshold-source-audit-{query.study_id}.md"',
+                },
+            )
         return JSONResponse(
             status_code=200,
             content=document,

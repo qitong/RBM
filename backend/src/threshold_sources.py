@@ -7,6 +7,7 @@ store is never copied into the other.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -165,7 +166,7 @@ DIFF_LABELS = {
     "RBQM_ONLY": "仅 RBQM 存在",
 }
 DIFF_FILTERS = frozenset({*DIFF_CATEGORIES, "ALL"})
-AUDIT_QUERY_KEYS = frozenset({"studyId", "diffCategory", "export"})
+AUDIT_QUERY_KEYS = frozenset({"studyId", "diffCategory", "export", "format"})
 _STUDY_ID = re.compile(r"^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$")
 
 
@@ -181,6 +182,7 @@ class AuditQuery:
     study_id: str
     diff_category: str
     export: bool
+    format: str
 
 
 def _collect_recognized(state: dict[str, Any]) -> tuple[str, ...]:
@@ -265,7 +267,12 @@ def parse_audit_query(raw: bytes, *, export_route: bool) -> AuditQuery:
         exporting = True
     else:
         raise AuditQueryError("INVALID_EXPORT_FLAG", "export 只允许字面量 true，已拒绝请求。")
-    return AuditQuery(study_id, diff_category, exporting)
+    export_format = values.get("format", "json")
+    if export_format not in {"json", "markdown"}:
+        raise AuditQueryError("INVALID_EXPORT_FORMAT", "format 只允许字面量 json 或 markdown，已拒绝请求。")
+    if "format" in values and not exporting:
+        raise AuditQueryError("FORMAT_REQUIRES_EXPORT", "format 仅用于跨源核对导出，已拒绝请求。")
+    return AuditQuery(study_id, diff_category, exporting, export_format)
 
 
 def _incomplete(detail: str) -> None:
@@ -524,3 +531,48 @@ def build_threshold_source_audit(
     if exported_at is not None:
         document["exportedAt"] = exported_at
     return document
+
+
+def render_threshold_source_audit_markdown(document: dict[str, Any]) -> str:
+    """Render an exported checklist without reading either threshold store again."""
+    if "exportedAt" not in document:
+        raise ValueError("exported checklist requires exportedAt")
+
+    def scalar(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+    def field(key: str, value: object) -> str:
+        return f"- {key}: {scalar(value)}"
+
+    lines = [
+        f"# {AUDIT_WATERMARK}",
+        "",
+        "## 导出上下文",
+    ]
+    for key in (
+        "studyId", "diffCategory", "exportedAt", "isSynthetic", "dataSourceMode",
+        "readOnly", "physicalSeparationMaintained", "autoSelected",
+        "autoReconcileDisabled", "fallbackActive", "unitMatchPolicy",
+    ):
+        lines.append(field(key, document[key]))
+    lines += ["", "## 双侧来源", "", "### CtQ 计划文件"]
+    for key, value in document["ctqSourceMeta"].items():
+        lines.append(field(key, value))
+    lines += ["", "### RBQM 阈值版本"]
+    for key, value in document["rbqmSourceMeta"].items():
+        lines.append(field(key, value))
+    lines += ["", "## 分类计数"]
+    for key, value in document["summaryCounts"].items():
+        lines.append(field(key, value))
+    lines.append(field("filteredCount", document["filteredCount"]))
+    lines += ["", "## 当前筛选明细"]
+    for index, item in enumerate(document["items"], start=1):
+        lines += ["", f"### {index}"]
+        for key in ("canonicalKey", "indicator", "diffCategory", "diffLabel"):
+            lines.append(field(key, item[key]))
+        for side_key, title in (("ctq", "CtQ 计划文件"), ("rbqm", "RBQM 阈值版本")):
+            lines += ["", f"#### {title}"]
+            for key, value in item[side_key].items():
+                lines.append(field(key, value))
+    lines.append("")
+    return "\n".join(lines)

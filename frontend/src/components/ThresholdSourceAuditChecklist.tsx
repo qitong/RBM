@@ -6,6 +6,7 @@ import {
   auditExportFilename,
   ctqAuditTraceLink,
   exportThresholdSourceAuditChecklist,
+  exportThresholdSourceAuditMarkdown,
   rbqmAuditTraceLink,
   useThresholdSourceAudit,
   type AuditDiffFilter,
@@ -19,6 +20,16 @@ function errorStatus(error: unknown): number | null {
     return error.status
   }
   return null
+}
+
+function downloadAudit(text: string, studyId: string, format: 'json' | 'markdown') {
+  const blob = new Blob([text], { type: format === 'json' ? 'application/json' : 'text/markdown; charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = window.document.createElement('a')
+  anchor.href = url
+  anchor.download = auditExportFilename(studyId, format)
+  anchor.click()
+  URL.revokeObjectURL(url)
 }
 
 function TraceCell({ link, label }: { link: VersionTraceLink; label: string }) {
@@ -129,18 +140,27 @@ export default function ThresholdSourceAuditChecklist() {
             void exportThresholdSourceAuditChecklist(studyId, diffCategory)
               .then(({ text }) => {
                 setExportError(null)
-                const blob = new Blob([text], { type: 'application/json' })
-                const url = URL.createObjectURL(blob)
-                const anchor = window.document.createElement('a')
-                anchor.href = url
-                anchor.download = auditExportFilename(studyId)
-                anchor.click()
-                URL.revokeObjectURL(url)
+                downloadAudit(text, studyId, 'json')
               })
               .catch((error: unknown) => setExportError(error))
           }}
         >
           导出跨源核对 JSON
+        </button>
+        <button
+          type="button"
+          className="px-4 py-2 rounded-lg border border-outline-variant text-sm"
+          disabled={!checklist}
+          onClick={() => {
+            void exportThresholdSourceAuditMarkdown(studyId, diffCategory)
+              .then((text) => {
+                setExportError(null)
+                downloadAudit(text, studyId, 'markdown')
+              })
+              .catch((error: unknown) => setExportError(error))
+          }}
+        >
+          导出跨源核对 Markdown
         </button>
       </div>
       {exportError ? (
