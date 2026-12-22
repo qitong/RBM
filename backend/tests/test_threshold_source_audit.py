@@ -2,7 +2,8 @@
 
 import copy
 import json
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -352,13 +353,32 @@ def test_five_categories_filters_and_export_leave_both_stores_unchanged():
 
 
 def test_markdown_and_json_share_one_study_filter_versions_counts_and_utc_stamp(monkeypatch):
-    class FixedDatetime:
+    def valid_utc_stamp(value):
+        assert isinstance(value, str)
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
+        assert datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z") == value
+        return value
+
+    def markdown_stamp(text):
+        matches = re.findall(r'^- exportedAt: "([^"]+)"$', text, flags=re.MULTILINE)
+        assert len(matches) == 1
+        return valid_utc_stamp(matches[0])
+
+    def without_stamp(text):
+        stamp = markdown_stamp(text)
+        return text.replace(f'- exportedAt: "{stamp}"', '- exportedAt: "<UTC>"', 1)
+
+    class AdvancingDatetime:
+        calls = 0
+
         @staticmethod
         def now(tz):
             assert tz == timezone.utc
-            return datetime(2026, 12, 22, 9, 30, tzinfo=timezone.utc)
+            value = datetime(2026, 12, 22, 9, 30, tzinfo=timezone.utc) + timedelta(seconds=AdvancingDatetime.calls)
+            AdvancingDatetime.calls += 1
+            return value
 
-    monkeypatch.setattr(threshold_source_routes, "datetime", FixedDatetime)
+    monkeypatch.setattr(threshold_source_routes, "datetime", AdvancingDatetime)
     before = _snapshot()
     base = "/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&diffCategory=RBQM_ONLY"
     initial_json = client.get(base + "&format=json")
@@ -368,11 +388,17 @@ def test_markdown_and_json_share_one_study_filter_versions_counts_and_utc_stamp(
     assert initial["ctqSourceMeta"] == {"present": False, "versionId": None, "studyCode": None, "ruleCount": 0}
     assert initial["rbqmSourceMeta"]["configVersion"] == "v1"
     assert initial["summaryCounts"]["rbqmOnlyCount"] == initial["filteredCount"] == 2
-    assert initial_markdown.text == render_threshold_source_audit_markdown(initial)
-    assert initial_markdown.text == client.get(base + "&format=markdown").text
+    initial_json_stamp = valid_utc_stamp(initial["exportedAt"])
+    initial_markdown_stamp = markdown_stamp(initial_markdown.text)
+    assert initial_json_stamp != initial_markdown_stamp
+    assert initial_markdown.text.startswith(f'# {initial["watermark"]}\n')
+    assert initial_markdown.text == render_threshold_source_audit_markdown({**initial, "exportedAt": initial_markdown_stamp})
+    repeated_markdown = client.get(base + "&format=markdown")
+    assert repeated_markdown.status_code == 200
+    assert without_stamp(initial_markdown.text) == without_stamp(repeated_markdown.text)
     assert '"SYN-STUDY-001"' in initial_markdown.text
     assert '"RBQM_ONLY"' in initial_markdown.text
-    assert "- exportedAt: \"2026-12-22T09:30:00Z\"" in initial_markdown.text
+    assert f'- exportedAt: "{initial_markdown_stamp}"' in initial_markdown.text
     assert "- versionId: null" in initial_markdown.text
     assert "- configVersion: \"v1\"" in initial_markdown.text
     assert "v-mist-2" not in initial_markdown.text
@@ -388,7 +414,11 @@ def test_markdown_and_json_share_one_study_filter_versions_counts_and_utc_stamp(
     assert json_response.status_code == markdown_response.status_code == 200
     document = json_response.json()
     markdown = markdown_response.text
-    assert markdown == render_threshold_source_audit_markdown(document)
+    json_stamp = valid_utc_stamp(document["exportedAt"])
+    markdown_export_stamp = markdown_stamp(markdown)
+    assert json_stamp != markdown_export_stamp
+    assert markdown.startswith(f'# {document["watermark"]}\n')
+    assert markdown == render_threshold_source_audit_markdown({**document, "exportedAt": markdown_export_stamp})
     assert document["summaryCounts"]["totalItems"] == 5
     assert document["summaryCounts"]["ctqOnlyCount"] == document["filteredCount"] == 1
     assert document["items"][0]["rbqm"] == {"present": False, "gap": "缺口"}
