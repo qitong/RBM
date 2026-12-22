@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { ThresholdProvider } from '../src/context/ThresholdContext'
 import ThresholdConfig from '../src/components/ThresholdConfig'
+import { ThresholdSourceAuditReviewPage } from '../src/components/ThresholdSourceAuditChecklist'
 import CtqPrelude from '../src/components/CtqPrelude'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
@@ -114,6 +115,11 @@ function Harness({ children }: { children: ReactNode }) {
 }
 
 async function approveFive(port: number) {
+  await approveCtqFive(port)
+  await postRbqmFive(port)
+}
+
+async function approveCtqFive(port: number) {
   const extracted = await send(port, 'POST', '/api/ctq/extract', { protocolText: FIVE_PROTOCOL })
   const candidates = extracted.candidates as Array<{ id: string; kind: string; suggestedWarning: number; suggestedAction: number }>
   const draftId = extracted.draftId
@@ -127,6 +133,9 @@ async function approveFive(port: number) {
       monitoringMethod: 'CENTRAL_REVIEW',
     })),
   })
+}
+
+async function postRbqmFive(port: number) {
   await send(port, 'POST', '/api/rbqm/thresholds', {
     operator: '合成质量员甲',
     rules: [
@@ -165,7 +174,7 @@ describe('cross-store threshold audit checklist', () => {
     expect(region).toHaveTextContent('仅 RBQM 存在 1')
     expect(region).not.toHaveTextContent('v-mist-1')
     expect(region).not.toHaveTextContent('推荐')
-    expect(within(region).getAllByRole('button')).toHaveLength(2)
+    expect(within(region).getByRole('button', { name: '复制清单续审链接' })).toBeEnabled()
 
     const captured: string[] = []
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
@@ -292,6 +301,122 @@ describe('cross-store threshold audit checklist', () => {
     expect((await rawGet(port, '/api/rbqm/risks')).body).toBe(beforeRisks.body)
     cleanup()
   }, 30000)
+
+  it('reopens a live SYN-STUDY-001 CTQ_ONLY link after an RBQM-only version change without writing stores', async () => {
+    proc?.kill()
+    const started = await startApi()
+    port = started.port
+    proc = started.proc
+    await approveFive(port)
+
+    let copied = ''
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => { copied = value } },
+    })
+    render(<Harness><ThresholdConfig /></Harness>)
+    const original = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    fireEvent.change(within(original).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    fireEvent.change(within(original).getByRole('combobox', { name: '差异类别' }), { target: { value: 'CTQ_ONLY' } })
+    await waitFor(() => expect(original).toHaveTextContent('当前筛选 1 条'))
+    fireEvent.click(within(original).getByRole('button', { name: '复制清单续审链接' }))
+    await waitFor(() => expect(copied).toContain('rbqmConfigVersion=v2'))
+    expect(copied).toContain('ctqVersionId=MP-0001')
+    cleanup()
+
+    await postRbqmFive(port)
+    const beforeReopen = {
+      thresholds: (await rawGet(port, '/api/rbqm/thresholds')).body,
+      versions: (await rawGet(port, '/api/ctq/versions')).body,
+      risks: (await rawGet(port, '/api/rbqm/risks')).body,
+    }
+    const path = new URL(copied).pathname + new URL(copied).search
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes><Route path="/" element={<ThresholdSourceAuditReviewPage />} /></Routes>
+        </MemoryRouter>
+      </Harness>,
+    )
+    const reopened = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(reopened).toHaveTextContent('当前筛选 1 条'))
+    expect(reopened).toHaveAttribute('data-study-id', 'SYN-STUDY-001')
+    expect(reopened).toHaveAttribute('data-diff-category', 'CTQ_ONLY')
+    expect(reopened).toHaveTextContent('全部 5')
+    expect(reopened.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(reopened).toHaveTextContent('RBQM 来源版本已变化：链接记录 v2，当前 v3。')
+    expect(reopened).not.toHaveTextContent('CtQ 来源版本已变化')
+    cleanup()
+
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds/audit-checklist?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-002&ctqVersionId=MP-0001']}>
+          <Routes><Route path="/thresholds/audit-checklist" element={<ThresholdSourceAuditReviewPage />} /></Routes>
+        </MemoryRouter>
+      </Harness>,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('CROSS_STUDY_SOURCE_VERSION')
+    expect(screen.queryByRole('region', { name: '跨源阈值只读核对清单' })).toBeNull()
+    cleanup()
+
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={['/thresholds/audit-checklist?studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v-mist-2']}>
+          <Routes><Route path="/thresholds/audit-checklist" element={<ThresholdSourceAuditReviewPage />} /></Routes>
+        </MemoryRouter>
+      </Harness>,
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('CROSS_STUDY_SOURCE_VERSION')
+    expect(screen.queryByRole('region', { name: '跨源阈值只读核对清单' })).toBeNull()
+    expect((await rawGet(port, '/api/rbqm/thresholds')).body).toBe(beforeReopen.thresholds)
+    expect((await rawGet(port, '/api/ctq/versions')).body).toBe(beforeReopen.versions)
+    expect((await rawGet(port, '/api/rbqm/risks')).body).toBe(beforeReopen.risks)
+    cleanup()
+  }, 45000)
+
+  it('notices a previously missing CtQ source on reopening without changing RBQM', async () => {
+    proc?.kill()
+    const started = await startApi()
+    port = started.port
+    proc = started.proc
+    let copied = ''
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => { copied = value } },
+    })
+    render(<Harness><ThresholdConfig /></Harness>)
+    const original = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    fireEvent.change(within(original).getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    fireEvent.change(within(original).getByRole('combobox', { name: '差异类别' }), { target: { value: 'CTQ_ONLY' } })
+    await waitFor(() => expect(original).toHaveTextContent('当前筛选 0 条'))
+    fireEvent.click(within(original).getByRole('button', { name: '复制清单续审链接' }))
+    await waitFor(() => expect(copied).toContain('rbqmConfigVersion=v1'))
+    expect(copied).not.toContain('ctqVersionId=')
+    cleanup()
+
+    await approveCtqFive(port)
+    const beforeReopen = {
+      thresholds: (await rawGet(port, '/api/rbqm/thresholds')).body,
+      versions: (await rawGet(port, '/api/ctq/versions')).body,
+    }
+    const path = new URL(copied).pathname + new URL(copied).search
+    render(
+      <Harness>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes><Route path="/" element={<ThresholdSourceAuditReviewPage />} /></Routes>
+        </MemoryRouter>
+      </Harness>,
+    )
+    const reopened = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(reopened).toHaveTextContent('CtQ 来源版本已变化：链接记录 缺失，当前 MP-0001。'))
+    expect(reopened).toHaveAttribute('data-study-id', 'SYN-STUDY-001')
+    expect(reopened).toHaveAttribute('data-diff-category', 'CTQ_ONLY')
+    expect(reopened).not.toHaveTextContent('RBQM 来源版本已变化')
+    expect(reopened).toHaveTextContent('当前筛选 3 条')
+    expect((await rawGet(port, '/api/rbqm/thresholds')).body).toBe(beforeReopen.thresholds)
+    expect((await rawGet(port, '/api/ctq/versions')).body).toBe(beforeReopen.versions)
+    cleanup()
+  }, 45000)
 
   it('traces SYN-FICTION-MIST-001 historical versions and refuses gaps or mismatches without writing stores', async () => {
     proc?.kill()

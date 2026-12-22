@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
+import App from '../App'
 import { ThresholdProvider } from '../context/ThresholdContext'
 import ThresholdConfig from '../components/ThresholdConfig'
 import ThresholdSourceAuditChecklist from '../components/ThresholdSourceAuditChecklist'
@@ -10,6 +11,7 @@ import {
   assertAuditQuery,
   buildAuditChecklistPath,
   buildAuditExportDocument,
+  buildAuditReviewHref,
   ctqAuditTraceLink,
   parseAuditChecklist,
   renderAuditChecklistMarkdown,
@@ -29,6 +31,17 @@ function Harness({ children }: { children: ReactNode }) {
     <QueryClientProvider client={client}>
       <ThresholdProvider>{children}</ThresholdProvider>
     </QueryClientProvider>
+  )
+}
+
+function renderReviewUrl(search: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[search.startsWith('/?') ? search : `/thresholds/audit-checklist?${search}`]}>
+        <App />
+      </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -121,6 +134,14 @@ function exportDocument(diff: string) {
 
 function mockAudit(input: RequestInfo | URL) {
   const url = String(input)
+  if (url.includes('/api/ctq/versions')) return jsonResponse({ versions: [
+    { versionId: 'MP-0001', studyCode: 'SYN-STUDY-001' },
+    { versionId: 'MP-0002', studyCode: 'SYN-STUDY-001' },
+  ] })
+  if (url.includes('/api/rbqm/thresholds')) return jsonResponse({ data: { versions: [
+    { configVersion: 'v1', studyId: 'SYN-STUDY-001', rules: [] },
+    { configVersion: 'v2', studyId: 'SYN-STUDY-001', rules: [] },
+  ] } })
   if (!url.includes('/audit-checklist')) return jsonResponse({ ok: true, active: null, rules: [] })
   const parsed = new URL(url, 'http://localhost')
   const diff = parsed.searchParams.get('diffCategory') ?? 'ALL'
@@ -186,7 +207,7 @@ describe('ThresholdSourceAuditChecklist', () => {
     const onlyCtq = region.querySelector('[data-canonical-key="site_kri|PROCEDURES TESTS"]') as HTMLElement
     expect(onlyCtq).toHaveTextContent('缺口')
     expect(onlyCtq).not.toHaveTextContent('1.5')
-    expect(within(region).getAllByRole('button')).toHaveLength(2)
+    expect(within(region).getByRole('button', { name: '复制清单续审链接' })).toBeEnabled()
     expect(region).not.toHaveTextContent('recommendedSource')
     expect(region).not.toHaveTextContent('推荐')
 
@@ -196,6 +217,123 @@ describe('ThresholdSourceAuditChecklist', () => {
     expect(region).toHaveTextContent('当前筛选 1 条')
     expect(region.querySelector('[data-canonical-key="site_kri|INFORMED CONSENT"]')).toBeNull()
     expect(region.querySelector('[data-canonical-key="site_kri|PROCEDURES TESTS"]')).toBeTruthy()
+  })
+
+  it('copies the selected study and category with both source versions', async () => {
+    vi.mocked(fetch).mockImplementation((input) => mockAudit(input))
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    render(<Harness><ThresholdSourceAuditChecklist /></Harness>)
+    fireEvent.change(screen.getByRole('combobox', { name: '合成研究' }), { target: { value: 'SYN-STUDY-001' } })
+    fireEvent.change(screen.getByRole('combobox', { name: '差异类别' }), { target: { value: 'CTQ_ONLY' } })
+    const region = screen.getByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('当前筛选 1 条'))
+
+    fireEvent.click(within(region).getByRole('button', { name: '复制清单续审链接' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(new URL(
+      '/?auditReview=1&studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-001&ctqVersionId=MP-0001&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v2',
+      window.location.origin,
+    ).href))
+    expect(region).toHaveTextContent('续审链接已复制')
+  })
+
+  it('copies an index URL within the deployed base path so a static host can reopen it', () => {
+    vi.stubEnv('BASE_URL', '/RBM/')
+    try {
+      expect(buildAuditReviewHref(parseAuditChecklist(documentFor(FIVE, 'CTQ_ONLY')))).toBe(
+        '/RBM/?auditReview=1&studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-001&ctqVersionId=MP-0001&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v2',
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('shows a copy error when the clipboard is unavailable', async () => {
+    vi.mocked(fetch).mockImplementation((input) => mockAudit(input))
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    render(<Harness><ThresholdSourceAuditChecklist /></Harness>)
+    const region = screen.getByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('仅 RBQM 存在 1'))
+    fireEvent.click(within(region).getByRole('button', { name: '复制清单续审链接' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('续审链接复制失败')
+  })
+
+  it('reopens the copied SYN study and CTQ_ONLY filter with current counts', async () => {
+    vi.mocked(fetch).mockImplementation((input) => mockAudit(input))
+    renderReviewUrl('/?auditReview=1&studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-001&ctqVersionId=MP-0001&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v2')
+    const region = await screen.findByRole('region', { name: '跨源阈值只读核对清单' })
+    await waitFor(() => expect(region).toHaveTextContent('当前筛选 1 条'))
+    expect(region).toHaveAttribute('data-study-id', 'SYN-STUDY-001')
+    expect(region).toHaveAttribute('data-diff-category', 'CTQ_ONLY')
+    expect(region).toHaveTextContent('全部 5')
+    expect(region.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(screen.queryByText(/来源版本已变化/)).toBeNull()
+  })
+
+  it('flags only the changed RBQM source version', async () => {
+    vi.mocked(fetch).mockImplementation((input) => mockAudit(input))
+    renderReviewUrl('studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-001&ctqVersionId=MP-0001&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v1')
+    expect(await screen.findByText('RBQM 来源版本已变化：链接记录 v1，当前 v2。')).toBeInTheDocument()
+    expect(screen.queryByText(/CtQ 来源版本已变化/)).toBeNull()
+  })
+
+  it('flags only the changed CtQ source version', async () => {
+    const currentRows = FIVE.map((item) => ({
+      ...item,
+      ctq: (item.ctq as { present: boolean }).present
+        ? { ...(item.ctq as object), versionId: 'MP-0002' }
+        : item.ctq,
+    }))
+    const current = documentFor(currentRows, 'CTQ_ONLY')
+    vi.mocked(fetch).mockImplementation((input) => String(input).includes('/audit-checklist')
+      ? jsonResponse({ data: {
+        ...current,
+        ctqSourceMeta: { ...current.ctqSourceMeta, versionId: 'MP-0002' },
+      } })
+      : mockAudit(input))
+    renderReviewUrl('studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-001&ctqVersionId=MP-0001&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v2')
+    expect(await screen.findByText('CtQ 来源版本已变化：链接记录 MP-0001，当前 MP-0002。')).toBeInTheDocument()
+    expect(screen.queryByText(/RBQM 来源版本已变化/)).toBeNull()
+  })
+
+  it('flags a CtQ source that was missing when the link was copied', async () => {
+    vi.mocked(fetch).mockImplementation((input) => mockAudit(input))
+    renderReviewUrl('studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v2')
+    expect(await screen.findByText('CtQ 来源版本已变化：链接记录 缺失，当前 MP-0001。')).toBeInTheDocument()
+    expect(screen.queryByText(/RBQM 来源版本已变化/)).toBeNull()
+  })
+
+  it.each([
+    ['encoded study', 'studyId=%53YN-STUDY-001&diffCategory=CTQ_ONLY', 'INVALID_AUDIT_REVIEW_QUERY'],
+    ['duplicate study', 'studyId=SYN-STUDY-001&studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY', 'DUPLICATE_AUDIT_REVIEW_PARAM'],
+    ['unknown study', 'studyId=SYN-UNKNOWN-999&diffCategory=CTQ_ONLY', 'UNKNOWN_SYNTHETIC_STUDY'],
+    ['invalid category', 'studyId=SYN-STUDY-001&diffCategory=ctq_only', 'INVALID_DIFF_CATEGORY'],
+    ['partial version', 'studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqVersionId=MP-0001', 'INCOMPLETE_SOURCE_VERSION'],
+    ['unknown parameter', 'studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&extra=1', 'UNKNOWN_AUDIT_REVIEW_PARAM'],
+    ['invalid entry marker', 'auditReview=2&studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY', 'INVALID_AUDIT_REVIEW_QUERY'],
+    ['cross-study CtQ', 'studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&ctqStudyCode=SYN-STUDY-002&ctqVersionId=MP-0001', 'CROSS_STUDY_SOURCE_VERSION'],
+    ['cross-study RBQM', 'studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&rbqmStudyId=SYN-STUDY-002&rbqmConfigVersion=v2', 'CROSS_STUDY_SOURCE_VERSION'],
+  ])('rejects %s links without a default checklist', (_case, search, code) => {
+    renderReviewUrl(search)
+    expect(screen.getByRole('alert')).toHaveTextContent(code)
+    expect(screen.getByRole('alert')).toHaveTextContent('没有改用默认研究')
+    expect(screen.queryByRole('region', { name: '跨源阈值只读核对清单' })).toBeNull()
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/audit-checklist'))).toBe(false)
+  })
+
+  it.each([
+    ['CtQ', 'ctqStudyCode=SYN-STUDY-001&ctqVersionId=MP-0009'],
+    ['RBQM', 'rbqmStudyId=SYN-STUDY-001&rbqmConfigVersion=v-mist-2'],
+  ])('rejects a %s version owned by another study even if the link claims this study', async (_side, sourceQuery) => {
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input)
+      if (url.includes('/api/ctq/versions')) return jsonResponse({ versions: [{ versionId: 'MP-0009', studyCode: 'SYN-STUDY-002' }] })
+      if (url.includes('/api/rbqm/thresholds')) return jsonResponse({ data: { versions: [{ configVersion: 'v-mist-2', studyId: 'SYN-FICTION-MIST-001', rules: [] }] } })
+      return mockAudit(input)
+    })
+    renderReviewUrl(`studyId=SYN-STUDY-001&diffCategory=CTQ_ONLY&${sourceQuery}`)
+    expect(await screen.findByRole('alert')).toHaveTextContent('CROSS_STUDY_SOURCE_VERSION')
+    expect(screen.queryByRole('region', { name: '跨源阈值只读核对清单' })).toBeNull()
   })
 
   it('downloads JSON whose counts match the rows on the page', async () => {

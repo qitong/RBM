@@ -3,6 +3,7 @@ import { ApiError, apiGetStrict } from '../api/client'
 import {
   evaluateThresholdSourceAuditStatic,
   KNOWN_AUDIT_STUDIES,
+  readStaticRbqmThresholdVersion,
   THRESHOLD_SOURCE_AUDIT_WATERMARK,
 } from './thresholdSourceAuditStatic'
 
@@ -551,6 +552,132 @@ export function rbqmAuditTraceLink(studyId: string, side: AuditSide): VersionTra
   } catch {
     return { available: false, reason: '链接不可用' }
   }
+}
+
+export function buildAuditReviewHref(checklist: AuditChecklist): string {
+  const filter = assertAuditQuery(checklist.studyId, checklist.diffCategory)
+  const params = ['auditReview=1', `studyId=${checklist.studyId}`, `diffCategory=${filter}`]
+  if (checklist.ctqSourceMeta.present) {
+    const study = checklist.ctqSourceMeta.studyCode
+    const version = checklist.ctqSourceMeta.versionId
+    const trace = parseCtqVersionTraceQuery(`studyCode=${study}&versionId=${version}`)
+    if (trace.kind !== 'ok' || trace.study !== checklist.studyId) {
+      rejectQuery('INVALID_CTQ_SOURCE_VERSION', 'CtQ 来源研究或版本与清单不匹配，已拒绝生成续审链接。')
+    }
+    params.push(`ctqStudyCode=${study}`, `ctqVersionId=${version}`)
+  }
+  if (checklist.rbqmSourceMeta.present) {
+    const study = checklist.rbqmSourceMeta.studyId
+    const version = checklist.rbqmSourceMeta.configVersion
+    const trace = parseRbqmVersionTraceQuery(`studyId=${study}&configVersion=${version}`)
+    if (trace.kind !== 'ok' || trace.study !== checklist.studyId) {
+      rejectQuery('INVALID_RBQM_SOURCE_VERSION', 'RBQM 来源研究或版本与清单不匹配，已拒绝生成续审链接。')
+    }
+    params.push(`rbqmStudyId=${study}`, `rbqmConfigVersion=${version}`)
+  }
+  const base = import.meta.env.BASE_URL.replace(/\/$/, '')
+  return `${base}/?${params.join('&')}`
+}
+
+export type AuditReviewParse =
+  | { kind: 'ok'; studyId: string; diffCategory: AuditDiffFilter; ctq: string | null; rbqm: string | null }
+  | { kind: 'reject'; code: string; message: string }
+
+export function parseAuditReviewQuery(search: string): AuditReviewParse {
+  const reject = (code: string, message: string): AuditReviewParse => ({ kind: 'reject', code, message })
+  const raw = rawSearchBody(search)
+  if (!raw || raw.includes('%') || raw.includes('+') || /\s/.test(raw)) {
+    return reject('INVALID_AUDIT_REVIEW_QUERY', '清单续审链接参数格式非法，已拒绝请求。')
+  }
+  const allowed = new Set(['auditReview', 'studyId', 'diffCategory', 'ctqStudyCode', 'ctqVersionId', 'rbqmStudyId', 'rbqmConfigVersion'])
+  const values: Record<string, string> = {}
+  for (const part of raw.split('&')) {
+    if (!part || !part.includes('=')) return reject('INVALID_AUDIT_REVIEW_QUERY', '清单续审链接参数格式非法，已拒绝请求。')
+    const [key, ...rest] = part.split('=')
+    const value = rest.join('=')
+    if (!key || !value || value.includes('=')) return reject('INVALID_AUDIT_REVIEW_QUERY', '清单续审链接参数格式非法，已拒绝请求。')
+    if (!allowed.has(key)) return reject('UNKNOWN_AUDIT_REVIEW_PARAM', '清单续审链接含未知参数，已拒绝请求。')
+    if (key in values) return reject('DUPLICATE_AUDIT_REVIEW_PARAM', '清单续审链接含重复参数，已拒绝请求。')
+    values[key] = value
+  }
+  if (!values.studyId || !values.diffCategory) {
+    return reject('INCOMPLETE_AUDIT_REVIEW_QUERY', '清单续审链接缺少研究或差异类别，已拒绝请求。')
+  }
+  if ('auditReview' in values && values.auditReview !== '1') {
+    return reject('INVALID_AUDIT_REVIEW_QUERY', '清单续审链接入口参数非法，已拒绝请求。')
+  }
+  let diffCategory: AuditDiffFilter
+  try {
+    diffCategory = assertAuditQuery(values.studyId, values.diffCategory)
+  } catch (error) {
+    if (error instanceof AuditQueryError) return reject(error.code, error.message)
+    throw error
+  }
+  const sourceVersion = (
+    studyKey: 'ctqStudyCode' | 'rbqmStudyId',
+    versionKey: 'ctqVersionId' | 'rbqmConfigVersion',
+    trace: (query: string) => VersionTraceParse,
+    traceStudyKey: 'studyCode' | 'studyId',
+    traceVersionKey: 'versionId' | 'configVersion',
+  ): string | null | AuditReviewParse => {
+    const study = values[studyKey]
+    const version = values[versionKey]
+    if (!study && !version) return null
+    if (!study || !version) return reject('INCOMPLETE_SOURCE_VERSION', '清单续审链接来源研究与版本必须成对提供，已拒绝请求。')
+    if (study !== values.studyId) return reject('CROSS_STUDY_SOURCE_VERSION', '清单续审链接引用了另一研究的来源版本，已拒绝请求。')
+    const parsed = trace(`${traceStudyKey}=${study}&${traceVersionKey}=${version}`)
+    if (parsed.kind !== 'ok') return reject('INVALID_SOURCE_VERSION', '清单续审链接来源版本格式非法，已拒绝请求。')
+    return parsed.version
+  }
+  const ctq = sourceVersion('ctqStudyCode', 'ctqVersionId', parseCtqVersionTraceQuery, 'studyCode', 'versionId')
+  if (ctq !== null && typeof ctq !== 'string') return ctq
+  const rbqm = sourceVersion('rbqmStudyId', 'rbqmConfigVersion', parseRbqmVersionTraceQuery, 'studyId', 'configVersion')
+  if (rbqm !== null && typeof rbqm !== 'string') return rbqm
+  return { kind: 'ok', studyId: values.studyId, diffCategory, ctq, rbqm }
+}
+
+function versionRows(payload: unknown, key: 'versions' | 'data'): unknown[] {
+  const body = key === 'data' && payload && typeof payload === 'object' && 'data' in payload
+    ? (payload as { data: unknown }).data
+    : payload
+  if (!body || typeof body !== 'object' || !('versions' in body) || !Array.isArray(body.versions)) {
+    throw new AuditQueryError('SOURCE_VERSION_LOOKUP_FAILED', '来源版本目录格式不正确，已拒绝续审。')
+  }
+  return body.versions
+}
+
+function requireSourceVersion(rows: unknown[], study: string, version: string, studyKey: 'studyCode' | 'studyId', versionKey: 'versionId' | 'configVersion') {
+  const candidates = rows.filter((row) => row && typeof row === 'object' && !Array.isArray(row) && (row as Record<string, unknown>)[versionKey] === version)
+  const matching = candidates.filter((row) => (row as Record<string, unknown>)[studyKey] === study)
+  if (matching.length === 1) return
+  if (matching.length === 0 && candidates.length > 0) {
+    throw new AuditQueryError('CROSS_STUDY_SOURCE_VERSION', '清单续审链接引用了另一研究的来源版本，已拒绝请求。')
+  }
+  throw new AuditQueryError('UNKNOWN_SOURCE_VERSION', '清单续审链接引用的来源版本未知或不唯一，已拒绝请求。')
+}
+
+export async function validateAuditReviewVersions(review: Extract<AuditReviewParse, { kind: 'ok' }>): Promise<void> {
+  const { studyId, ctq, rbqm } = review
+  if (staticFallbackEnabled()) {
+    if (ctq !== null) throw new AuditQueryError('UNKNOWN_SOURCE_VERSION', '离线快照没有对应的 CtQ 来源版本，已拒绝请求。')
+    if (rbqm !== null && !readStaticRbqmThresholdVersion(studyId, rbqm)) {
+      const foreign = KNOWN_AUDIT_STUDIES.some((study) => study !== studyId && readStaticRbqmThresholdVersion(study, rbqm))
+      throw new AuditQueryError(foreign ? 'CROSS_STUDY_SOURCE_VERSION' : 'UNKNOWN_SOURCE_VERSION', '离线快照没有对应研究的 RBQM 来源版本，已拒绝请求。')
+    }
+    return
+  }
+  await Promise.all([
+    ctq === null ? Promise.resolve() : apiGetStrict<unknown>('/api/ctq/versions').then((payload) => {
+      requireSourceVersion(versionRows(payload, 'versions'), studyId, ctq, 'studyCode', 'versionId')
+    }),
+    rbqm === null ? Promise.resolve() : apiGetStrict<unknown>('/api/rbqm/thresholds').then((payload) => {
+      const rows = versionRows(payload, 'data')
+      requireSourceVersion(rows, studyId, rbqm, 'studyId', 'configVersion')
+      if (!resolveRbqmVersionRecord(rows, studyId, rbqm)) {
+        throw new AuditQueryError('UNKNOWN_SOURCE_VERSION', 'RBQM 来源版本内容不完整，已拒绝请求。')
+      }
+    }),
+  ])
 }
 
 export interface RbqmVersionRecord {
