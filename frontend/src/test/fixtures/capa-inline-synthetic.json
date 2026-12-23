@@ -1,0 +1,107 @@
+{
+  "risks": [
+    {
+      "id": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "scope": "site_kri",
+      "title": "证据齐备仍待人工关闭",
+      "status": "Effectiveness_Check",
+      "rootCause": "合成根因：签署顺序已核对。",
+      "assignee": "合成CRA-甲",
+      "effectivenessNote": "合成复核：随后两次访视未再超限。",
+      "taskId": "TASK-CAPA-READY",
+      "capaId": "CAPA-READY"
+    },
+    {
+      "id": "RSK-CAPA-READY-NO-LINK",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-105",
+      "scope": "site_kri",
+      "title": "三字段齐备但没有关联记录",
+      "status": "Detected",
+      "rootCause": "合成根因：已有人工说明。",
+      "assignee": "合成CRA-乙",
+      "effectivenessNote": "合成复核：待人工关闭。",
+      "taskId": null,
+      "capaId": null
+    },
+    {
+      "id": "RSK-CAPA-MULTI",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "scope": "site_kri",
+      "title": "多项证据同时缺失",
+      "status": "Under_RCA",
+      "rootCause": "   ",
+      "assignee": null,
+      "effectivenessNote": "",
+      "taskId": "TASK-CAPA-MULTI",
+      "capaId": "CAPA-MULTI"
+    }
+  ],
+  "actions": [
+    {
+      "id": "CAPA-READY",
+      "riskId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "status": "open",
+      "summary": "合成 CAPA：待人工关闭。"
+    },
+    {
+      "id": "CAPA-MULTI",
+      "riskId": "RSK-CAPA-MULTI",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "status": "open",
+      "summary": ""
+    },
+    {
+      "id": "CAPA-CROSS-STUDY",
+      "riskId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-002",
+      "siteId": "SYN-SITE-101",
+      "summary": "跨研究内容不得展示"
+    },
+    {
+      "id": "CAPA-NON-SYN",
+      "riskId": "RSK-CAPA-READY",
+      "studyId": "REAL-STUDY-001",
+      "siteId": "REAL-SITE-001",
+      "summary": "非合成内容不得展示"
+    }
+  ],
+  "tasks": [
+    {
+      "taskId": "TASK-CAPA-READY",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "title": "合成待人工关闭任务",
+      "dueDate": "2026-12-01T00:00:00Z"
+    },
+    {
+      "taskId": "TASK-CAPA-MULTI",
+      "relatedAlertId": "RSK-CAPA-MULTI",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "title": "合成多缺口任务",
+      "dueDate": null
+    },
+    {
+      "taskId": "TASK-CROSS-STUDY",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-002",
+      "siteId": "SYN-SITE-101",
+      "dueDate": "2026-12-02T00:00:00Z"
+    },
+    {
+      "taskId": "TASK-NON-SYN",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "REAL-STUDY-001",
+      "siteId": "REAL-SITE-001",
+      "dueDate": "2026-12-03T00:00:00Z"
+    }
+  ]
+}
