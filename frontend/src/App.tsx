@@ -4,6 +4,7 @@ import { ThresholdProvider } from './context/ThresholdContext'
 import GlobalDashboard from './components/GlobalDashboard'
 import AlertTracking from './components/AlertTracking'
 import ThresholdConfig from './components/ThresholdConfig'
+import { ThresholdSourceAuditReviewPage } from './components/ThresholdSourceAuditChecklist'
 import SiteDeepDive from './components/SiteDeepDive'
 import Benchmark from './components/Benchmark'
 import CorrelationScatter from './components/CorrelationScatter'
@@ -38,6 +39,7 @@ const TAB_TITLES: Record<string, string> = {
   '/audit': '\u5ba1\u8ba1\u8ffd\u8e2a',
   '/reports': '\u62a5\u544a\u4e2d\u5fc3',
   '/ctq-plan': '监测计划审阅',
+  '/thresholds/audit-checklist': '跨源阈值续审清单',
   '/review': '监查复盘',
   '/reviews': '监查复盘',
   '/resource-optimizer': '资源约束阈值寻优',
@@ -60,9 +62,14 @@ function NavItem({ to, icon: Icon, label, end }: { to: string; icon: React.Compo
   )
 }
 
+function RootEntry() {
+  const { search } = useLocation()
+  return search ? <ThresholdSourceAuditReviewPage /> : <Navigate to="/dashboard" replace />
+}
+
 function App() {
   const location = useLocation()
-  const title = TAB_TITLES[location.pathname]
+  const title = (location.pathname === '/' && location.search ? '跨源阈值续审清单' : TAB_TITLES[location.pathname])
     ?? (location.pathname.startsWith('/sites/') ? '\u4E2D\u5FC3\u6DF1\u5EA6\u5206\u6790'
       : location.pathname.startsWith('/investigators/') ? '\u7814\u7A76\u8005\u8BE6\u60C5'
       : location.pathname.startsWith('/forecast/') ? '\u98CE\u9669\u9884\u6D4B'
@@ -114,10 +121,11 @@ function App() {
 
           <div className="flex-1 overflow-auto p-8 relative">
             <Routes>
-              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/" element={<RootEntry />} />
               <Route path="/dashboard" element={<GlobalDashboard />} />
               <Route path="/alerts" element={<AlertTracking />} />
               <Route path="/thresholds" element={<ThresholdConfig />} />
+              <Route path="/thresholds/audit-checklist" element={<ThresholdSourceAuditReviewPage />} />
               <Route path="/sites/:siteId" element={<SiteDeepDive />} />
               <Route path="/benchmark" element={<Benchmark />} />
               <Route path="/correlation" element={<CorrelationScatter />} />

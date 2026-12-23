@@ -1,14 +1,20 @@
 import { useState } from 'react'
-import { Link, useInRouterContext } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { Link, useInRouterContext, useLocation } from 'react-router-dom'
 import {
   AUDIT_DIFF_CATEGORIES,
   AUDIT_DIFF_LABELS,
   auditExportFilename,
+  buildAuditReviewHref,
   ctqAuditTraceLink,
   exportThresholdSourceAuditChecklist,
   exportThresholdSourceAuditMarkdown,
+  parseAuditReviewQuery,
   rbqmAuditTraceLink,
   useThresholdSourceAudit,
+  validateAuditReviewVersions,
+  AuditQueryError,
+  type AuditReviewParse,
   type AuditDiffFilter,
   type AuditSide,
   type VersionTraceLink,
@@ -74,14 +80,21 @@ function LimitCells({ side, versionKey }: { side: AuditSide; versionKey: 'versio
   )
 }
 
-export default function ThresholdSourceAuditChecklist() {
-  const [studyId, setStudyId] = useState<string>(KNOWN_AUDIT_STUDIES[0])
-  const [diffCategory, setDiffCategory] = useState<AuditDiffFilter>('ALL')
+export default function ThresholdSourceAuditChecklist({ initialStudyId = KNOWN_AUDIT_STUDIES[0], initialDiffCategory = 'ALL', reviewVersions }: {
+  initialStudyId?: string
+  initialDiffCategory?: AuditDiffFilter
+  reviewVersions?: { ctq: string | null; rbqm: string | null }
+} = {}) {
+  const [studyId, setStudyId] = useState<string>(initialStudyId)
+  const [diffCategory, setDiffCategory] = useState<AuditDiffFilter>(initialDiffCategory)
   const [exportError, setExportError] = useState<unknown>(null)
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'error' | null>(null)
   const query = useThresholdSourceAudit(studyId, diffCategory)
   const checklist = query.data
   const studies = checklist?.availableStudies?.length ? checklist.availableStudies : [...KNOWN_AUDIT_STUDIES]
   const counts = checklist?.summaryCounts
+  const ctqVersion = checklist?.ctqSourceMeta.present ? checklist.ctqSourceMeta.versionId ?? null : null
+  const rbqmVersion = checklist?.rbqmSourceMeta.present ? checklist.rbqmSourceMeta.configVersion ?? null : null
 
   return (
     <section
@@ -107,6 +120,7 @@ export default function ThresholdSourceAuditChecklist() {
             value={studyId}
             onChange={(event) => {
               setExportError(null)
+              setCopyStatus(null)
               setStudyId(event.target.value)
             }}
           >
@@ -123,6 +137,7 @@ export default function ThresholdSourceAuditChecklist() {
             value={diffCategory}
             onChange={(event) => {
               setExportError(null)
+              setCopyStatus(null)
               setDiffCategory(event.target.value as AuditDiffFilter)
             }}
           >
@@ -132,6 +147,26 @@ export default function ThresholdSourceAuditChecklist() {
             ))}
           </select>
         </label>
+        <button
+          type="button"
+          className="px-4 py-2 rounded-lg border border-outline-variant text-sm"
+          disabled={!checklist}
+          onClick={() => {
+            if (!checklist) return
+            void (async () => {
+              try {
+                const href = new URL(buildAuditReviewHref(checklist), window.location.origin).href
+                if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+                await navigator.clipboard.writeText(href)
+                setCopyStatus('copied')
+              } catch {
+                setCopyStatus('error')
+              }
+            })()
+          }}
+        >
+          复制清单续审链接
+        </button>
         <button
           type="button"
           className="px-4 py-2 rounded-lg border border-outline-variant text-sm"
@@ -163,6 +198,8 @@ export default function ThresholdSourceAuditChecklist() {
           导出跨源核对 Markdown
         </button>
       </div>
+      {copyStatus === 'copied' && <p role="status">续审链接已复制</p>}
+      {copyStatus === 'error' && <p role="alert">续审链接复制失败</p>}
       {exportError ? (
         <p role="alert" data-export-error="true" data-audit-status={errorStatus(exportError) ?? 'network'}>
           {`跨源核对清单没有导出（${errorStatus(exportError) ?? '网络错误'}）。没有改用离线快照填上。`}
@@ -171,6 +208,16 @@ export default function ThresholdSourceAuditChecklist() {
       {counts && (
         <p className="text-sm text-on-surface mb-4" data-audit-summary="true">
           {`全部 ${counts.totalItems} · 数值与单位一致 ${counts.matchedCount} · 界限数值不一致 ${counts.thresholdMismatchCount} · 单位不一致 ${counts.unitMismatchCount} · 仅 CtQ 存在 ${counts.ctqOnlyCount} · 仅 RBQM 存在 ${counts.rbqmOnlyCount} · 当前筛选 ${checklist?.filteredCount ?? 0} 条`}
+        </p>
+      )}
+      {checklist && reviewVersions && studyId === initialStudyId && ctqVersion !== reviewVersions.ctq && (
+        <p role="status" data-source-version-change="ctq">
+          {`CtQ 来源版本已变化：链接记录 ${reviewVersions.ctq ?? '缺失'}，当前 ${ctqVersion ?? '缺失'}。`}
+        </p>
+      )}
+      {checklist && reviewVersions && studyId === initialStudyId && rbqmVersion !== reviewVersions.rbqm && (
+        <p role="status" data-source-version-change="rbqm">
+          {`RBQM 来源版本已变化：链接记录 ${reviewVersions.rbqm ?? '缺失'}，当前 ${rbqmVersion ?? '缺失'}。`}
         </p>
       )}
       {query.isLoading && <p className="text-sm text-on-surface">正在读取跨源核对清单</p>}
@@ -216,4 +263,38 @@ export default function ThresholdSourceAuditChecklist() {
       )}
     </section>
   )
+}
+
+export function ThresholdSourceAuditReviewPage() {
+  const { search } = useLocation()
+  const parsed = parseAuditReviewQuery(search)
+  if (parsed.kind === 'reject') {
+    return (
+      <section aria-label="跨源阈值续审链接" data-audit-review="reject">
+        <p role="alert">{`${parsed.code}：${parsed.message}没有改用默认研究。`}</p>
+      </section>
+    )
+  }
+  return <ValidatedAuditReview key={search} review={parsed} />
+}
+
+function ValidatedAuditReview({ review }: { review: Extract<AuditReviewParse, { kind: 'ok' }> }) {
+  const validation = useQuery({
+    queryKey: ['audit-review-version-validation', review.studyId, review.ctq, review.rbqm],
+    queryFn: async () => {
+      await validateAuditReviewVersions(review)
+      return true
+    },
+    retry: false,
+  })
+  if (validation.isPending) return <p role="status">正在核对清单链接中的来源版本</p>
+  if (validation.isError) {
+    const code = validation.error instanceof AuditQueryError ? validation.error.code : 'SOURCE_VERSION_LOOKUP_FAILED'
+    return (
+      <section aria-label="跨源阈值续审链接" data-audit-review="reject">
+        <p role="alert">{`${code}：来源版本核对失败，已拒绝请求。没有改用默认研究。`}</p>
+      </section>
+    )
+  }
+  return <ThresholdSourceAuditChecklist initialStudyId={review.studyId} initialDiffCategory={review.diffCategory} reviewVersions={{ ctq: review.ctq, rbqm: review.rbqm }} />
 }
