@@ -79,7 +79,35 @@
       "studyId": "SYN-STUDY-001",
       "siteId": "SYN-SITE-101",
       "title": "合成待人工关闭任务",
+      "status": "In Progress",
       "dueDate": "2026-12-01T00:00:00Z"
+    },
+    {
+      "taskId": "TASK-CAPA-TODO",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "title": "合成待处理任务",
+      "status": "To Do",
+      "dueDate": "2026-12-10T00:00:00Z"
+    },
+    {
+      "taskId": "TASK-CAPA-RESOLVED",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "title": "合成已解决任务",
+      "status": "Resolved",
+      "dueDate": "2026-12-11T00:00:00Z"
+    },
+    {
+      "taskId": "TASK-CAPA-UNKNOWN",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "title": "合成未知状态任务",
+      "status": "SYN-NOVEL-STATE",
+      "dueDate": "2026-12-12T00:00:00Z"
     },
     {
       "taskId": "TASK-CAPA-MULTI",
@@ -87,14 +115,33 @@
       "studyId": "SYN-STUDY-001",
       "siteId": "SYN-SITE-101",
       "title": "合成多缺口任务",
+      "status": null,
       "dueDate": null
+    },
+    {
+      "taskId": "TASK-CAPA-BLANK",
+      "relatedAlertId": "RSK-CAPA-MULTI",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-101",
+      "title": "合成空状态任务",
+      "status": "   ",
+      "dueDate": ""
     },
     {
       "taskId": "TASK-CROSS-STUDY",
       "relatedAlertId": "RSK-CAPA-READY",
       "studyId": "SYN-STUDY-002",
       "siteId": "SYN-SITE-101",
+      "status": "Resolved",
       "dueDate": "2026-12-02T00:00:00Z"
+    },
+    {
+      "taskId": "TASK-WRONG-SITE",
+      "relatedAlertId": "RSK-CAPA-READY",
+      "studyId": "SYN-STUDY-001",
+      "siteId": "SYN-SITE-999",
+      "status": "To Do",
+      "dueDate": "2026-12-04T00:00:00Z"
     },
     {
       "taskId": "TASK-NON-SYN",
