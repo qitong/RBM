@@ -156,14 +156,36 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     const data = query.json.data as { items: Array<Record<string, unknown>> }
     const ready = data.items.find((item) => item.riskId === 'RSK-CAPA-READY')!
     expect(ready.actions).toMatchObject([{ id: 'CAPA-READY', summary: '合成 CAPA：待人工关闭。' }])
-    expect(ready.tasks).toMatchObject([{ taskId: 'TASK-CAPA-READY', dueDate: '2026-12-01T00:00:00Z' }])
+    expect(ready.tasks).toMatchObject([
+      { taskId: 'TASK-CAPA-READY', status: 'In Progress', dueDate: '2026-12-01T00:00:00Z' },
+      { taskId: 'TASK-CAPA-RESOLVED', status: 'Resolved', dueDate: '2026-12-11T00:00:00Z' },
+      { taskId: 'TASK-CAPA-TODO', status: 'To Do', dueDate: '2026-12-10T00:00:00Z' },
+      { taskId: 'TASK-CAPA-UNKNOWN', status: 'SYN-NOVEL-STATE', dueDate: '2026-12-12T00:00:00Z' },
+    ])
     expect(archiveMarkdown.body).toContain(`- rootCause: ${ready.rootCause}`)
     expect(archiveMarkdown.body).toContain(`summary=${(ready.actions as Array<{ summary: string }>)[0].summary}`)
     expect(archiveMarkdown.body).toContain(`dueDate=${(ready.tasks as Array<{ dueDate: string }>)[0].dueDate}`)
+    for (const task of ready.tasks as Array<{ taskId: string; status: string; dueDate: string }>) {
+      const line = archiveMarkdown.body.split('\n').find((text) => text.startsWith(`- task: taskId=${task.taskId} ·`))
+      expect(line).toContain(`status=${task.status}`)
+      expect(line).toContain(`dueDate=${task.dueDate}`)
+    }
+    const multi = data.items.find((item) => item.riskId === 'RSK-CAPA-MULTI')!
+    expect(multi.tasks).toMatchObject([
+      { taskId: 'TASK-CAPA-BLANK', status: '   ', dueDate: '' },
+      { taskId: 'TASK-CAPA-MULTI', status: null, dueDate: null },
+    ])
+    const blankLine = archiveMarkdown.body.split('\n').find((text) => text.startsWith('- task: taskId=TASK-CAPA-BLANK ·'))
+    const nullLine = archiveMarkdown.body.split('\n').find((text) => text.startsWith('- task: taskId=TASK-CAPA-MULTI ·'))
+    expect(blankLine).toContain('status=   ')
+    expect(blankLine).toContain('dueDate=')
+    expect(nullLine).toContain('status=null')
+    expect(nullLine).toContain('dueDate=null')
     expect(archiveMarkdown.body).toContain('### RSK-CAPA-READY-NO-LINK')
     expect(archiveMarkdown.body).toContain('### RSK-CAPA-MULTI')
     expect(archiveMarkdown.body).not.toContain('跨研究内容不得展示')
     expect(archiveMarkdown.body).not.toContain('非合成内容不得展示')
+    expect(archiveMarkdown.body).not.toContain('TASK-WRONG-SITE')
 
     const readyRow = screen.getByTestId('capa-evidence-row-RSK-CAPA-READY')
     fireEvent.click(within(readyRow).getByRole('button', { name: '展开证据 RSK-CAPA-READY' }))
@@ -172,10 +194,16 @@ describe('CAPA inline evidence with the live synthetic API', () => {
       expect(readyDetail).toHaveTextContent(String(value))
     }
     expect(readyDetail).toHaveTextContent('待人工复核关闭')
+    expect(readyDetail).not.toHaveTextContent('逾期')
+    for (const task of ready.tasks as Array<{ taskId: string; status: string; dueDate: string }>) {
+      const shownStatus = task.status === 'SYN-NOVEL-STATE' ? '未知状态（原始值：SYN-NOVEL-STATE）' : task.status
+      expect(within(readyDetail).getByText(`${task.taskId} · 原始状态：${shownStatus} · 到期日：${task.dueDate}`)).toBeInTheDocument()
+    }
     expect(readyDetail).not.toHaveTextContent('跨研究内容不得展示')
     expect(readyDetail).not.toHaveTextContent('非合成内容不得展示')
     expect(readyDetail).not.toHaveTextContent('TASK-CROSS-STUDY')
     expect(readyDetail).not.toHaveTextContent('TASK-NON-SYN')
+    expect(readyDetail).not.toHaveTextContent('TASK-WRONG-SITE')
 
     fireEvent.click(screen.getByRole('button', { name: '导出闭环待办 JSON' }))
     await waitFor(() => expect(blobs).toHaveLength(1))
@@ -203,6 +231,8 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     expect(multiDetail).toHaveTextContent('缺有效性验证')
     expect(multiDetail).toHaveTextContent('摘要未录入')
     expect(multiDetail).toHaveTextContent('到期日未录入')
+    expect(within(multiDetail).getByText('TASK-CAPA-MULTI · 原始状态：状态未录入 · 到期日：到期日未录入')).toBeInTheDocument()
+    expect(within(multiDetail).getByText('TASK-CAPA-BLANK · 原始状态：状态未录入 · 到期日：到期日未录入')).toBeInTheDocument()
     expect(multiDetail).not.toHaveTextContent('待人工复核关闭')
 
     fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'close_allowed' } })
