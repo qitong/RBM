@@ -7,6 +7,7 @@ import { DataSourceProvider } from '../context/DataSourceContext'
 import App from '../App'
 import CapaEvidenceBoard from '../components/CapaEvidenceBoard'
 import offlineSnapshot from '../../public/api/rbqm-offline.json'
+import inlineSeed from './fixtures/capa-inline-synthetic.json'
 import allMarkdown from './fixtures/capa-evidence-all.md?raw'
 import studyMarkdown from './fixtures/capa-evidence-study.md?raw'
 import readyMarkdown from './fixtures/capa-evidence-ready-empty.md?raw'
@@ -74,6 +75,21 @@ function installApi(options?: { fail?: boolean; status?: number }) {
       disclaimer: data.disclaimer,
       data,
     })
+  }))
+}
+
+function installInlineApi() {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const url = new URL(raw, 'http://localhost')
+    const data = buildCapaEvidenceReadiness(
+      inlineSeed.risks,
+      inlineSeed.actions,
+      inlineSeed.tasks,
+      url.searchParams.get('studyId'),
+      url.searchParams.getAll('readiness'),
+    )
+    return jsonResponse({ ok: true, isSynthetic: true, dataSourceMode: 'synthetic', fallbackActive: false, data })
   }))
 }
 
@@ -433,6 +449,57 @@ describe('CAPA evidence static contract', () => {
 })
 
 describe('CapaEvidenceBoard', () => {
+  it('expands the ready SYN risk with the query evidence and a human close reminder', async () => {
+    installInlineApi()
+    renderBoard()
+    const row = await screen.findByTestId('capa-evidence-row-RSK-CAPA-READY')
+    expect(screen.queryByTestId('capa-evidence-detail-RSK-CAPA-READY')).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: '展开证据 RSK-CAPA-READY' }))
+    const detail = screen.getByTestId('capa-evidence-detail-RSK-CAPA-READY')
+    expect(detail).toHaveTextContent('合成根因：签署顺序已核对。')
+    expect(detail).toHaveTextContent('合成CRA-甲')
+    expect(detail).toHaveTextContent('合成复核：随后两次访视未再超限。')
+    expect(detail).toHaveTextContent('合成 CAPA：待人工关闭。')
+    expect(detail).toHaveTextContent('2026-12-01T00:00:00Z')
+    expect(detail).toHaveTextContent('待人工复核关闭')
+    expect(detail).not.toHaveTextContent('跨研究内容不得展示')
+    expect(detail).not.toHaveTextContent('非合成内容不得展示')
+    expect(detail).not.toHaveTextContent('TASK-CROSS-STUDY')
+    expect(detail).not.toHaveTextContent('TASK-NON-SYN')
+    fireEvent.click(within(row).getByRole('button', { name: '收起证据 RSK-CAPA-READY' }))
+    expect(screen.queryByTestId('capa-evidence-detail-RSK-CAPA-READY')).not.toBeInTheDocument()
+  })
+
+  it('shows missing links and empty fields as gaps, then filters without inventing closure', async () => {
+    installInlineApi()
+    renderBoard()
+    const noLink = await screen.findByTestId('capa-evidence-row-RSK-CAPA-READY-NO-LINK')
+    fireEvent.click(within(noLink).getByRole('button', { name: '展开证据 RSK-CAPA-READY-NO-LINK' }))
+    const noLinkDetail = screen.getByTestId('capa-evidence-detail-RSK-CAPA-READY-NO-LINK')
+    expect(noLinkDetail).toHaveTextContent('无关联 CAPA')
+    expect(noLinkDetail).toHaveTextContent('无关联任务')
+    expect(noLinkDetail).toHaveTextContent('当前状态不允许关闭')
+    expect(noLinkDetail).not.toHaveTextContent('待人工复核关闭')
+
+    const multi = screen.getByTestId('capa-evidence-row-RSK-CAPA-MULTI')
+    fireEvent.click(within(multi).getByRole('button', { name: '展开证据 RSK-CAPA-MULTI' }))
+    const multiDetail = screen.getByTestId('capa-evidence-detail-RSK-CAPA-MULTI')
+    expect(multiDetail).toHaveTextContent('缺人工根因')
+    expect(multiDetail).toHaveTextContent('缺责任人/CAPA')
+    expect(multiDetail).toHaveTextContent('缺有效性验证')
+    expect(multiDetail).toHaveTextContent('摘要未录入')
+    expect(multiDetail).toHaveTextContent('到期日未录入')
+    const gapSummary = within(multiDetail).getByText('证据缺口').parentElement
+    expect(gapSummary).toHaveTextContent('CAPA-MULTI 摘要未录入')
+    expect(gapSummary).toHaveTextContent('TASK-CAPA-MULTI 到期日未录入')
+    expect(multiDetail).not.toHaveTextContent('待人工复核关闭')
+
+    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'close_allowed' } })
+    expect(await screen.findByTestId('capa-evidence-row-RSK-CAPA-READY')).toBeInTheDocument()
+    expect(screen.queryByTestId('capa-evidence-row-RSK-CAPA-MULTI')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('capa-evidence-detail-RSK-CAPA-READY-NO-LINK')).not.toBeInTheDocument()
+  })
+
   it('shows a loading state while the request is pending', () => {
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
     renderBoard()
@@ -454,7 +521,7 @@ describe('CapaEvidenceBoard', () => {
     expect(screen.getByTestId('capa-kpi-evidence')).toHaveTextContent('0')
     expect(screen.getByTestId('capa-kpi-close')).toHaveTextContent('0')
     const items = screen.getByTestId('capa-evidence-items')
-    expect(within(items).getAllByText('RSK-KRI-101').length).toBeGreaterThan(0)
+    expect(within(items).getByRole('button', { name: '展开证据 RSK-KRI-101' })).toBeInTheDocument()
     expect(within(items).getAllByText('缺人工根因、缺责任人/CAPA、缺有效性验证').length).toBe(6)
     expect(screen.getAllByText('三项闭环证据齐备').length).toBeGreaterThan(0)
     expect(screen.getAllByText('当前状态允许人工关闭').length).toBeGreaterThan(0)

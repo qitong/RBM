@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { ApiError } from '../api/client'
 import {
   CAPA_EVIDENCE_BANNER_TEXT,
@@ -198,7 +198,7 @@ export default function CapaEvidenceBoard() {
             筛选上下文：研究 {board.studyFilter} · 就绪 {board.readinessFilter ?? 'ALL'}
           </p>
           <CategoryList board={board} />
-          <ItemTable board={board} />
+          <ItemTable key={`${board.studyFilter}:${board.readinessFilter ?? 'ALL'}`} board={board} />
         </>
       )}
     </section>
@@ -228,6 +228,7 @@ function CategoryList({ board }: { board: CapaEvidenceData }) {
 }
 
 function ItemTable({ board }: { board: CapaEvidenceData }) {
+  const [expandedRiskId, setExpandedRiskId] = useState<string | null>(null)
   if (board.items.length === 0) {
     return <p data-testid="capa-evidence-empty">当前筛选下没有开放合成风险。</p>
   }
@@ -245,18 +246,88 @@ function ItemTable({ board }: { board: CapaEvidenceData }) {
           </tr>
         </thead>
         <tbody>
-          {board.items.map((item) => (
-            <tr key={item.riskId} data-testid={`capa-evidence-row-${item.riskId}`} className="border-t border-slate-100">
-              <td className="px-3 py-2 font-medium">{item.riskId}</td>
-              <td className="px-3 py-2">{item.studyId}</td>
-              <td className="px-3 py-2">{item.status}</td>
-              <td className="px-3 py-2">{item.readinessLabels.join('、')}</td>
-              <td className="px-3 py-2">{item.actions.map((action) => action.id).join('、') || '无关联 CAPA'}</td>
-              <td className="px-3 py-2">{item.tasks.map((task) => task.taskId).join('、') || '无关联任务'}</td>
-            </tr>
-          ))}
+          {board.items.map((item) => {
+            const expanded = expandedRiskId === item.riskId
+            return (
+              <Fragment key={item.riskId}>
+                <tr data-testid={`capa-evidence-row-${item.riskId}`} className="border-t border-slate-100">
+                  <td className="px-3 py-2 font-medium">
+                    <button
+                      type="button"
+                      className="text-left text-sky-800 underline underline-offset-2"
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? `capa-evidence-detail-${item.riskId}` : undefined}
+                      onClick={() => setExpandedRiskId(expanded ? null : item.riskId)}
+                    >
+                      {expanded ? '收起证据' : '展开证据'} {item.riskId}
+                    </button>
+                  </td>
+                  <td className="px-3 py-2">{item.studyId}</td>
+                  <td className="px-3 py-2">{item.status}</td>
+                  <td className="px-3 py-2">{item.readinessLabels.join('、')}</td>
+                  <td className="px-3 py-2">{item.actions.map((action) => action.id).join('、') || '无关联 CAPA'}</td>
+                  <td className="px-3 py-2">{item.tasks.map((task) => task.taskId).join('、') || '无关联任务'}</td>
+                </tr>
+                {expanded && (
+                  <tr id={`capa-evidence-detail-${item.riskId}`} data-testid={`capa-evidence-detail-${item.riskId}`} className="border-t border-slate-100 bg-slate-50">
+                    <td colSpan={6} className="px-4 py-4"><EvidenceDetail item={item} /></td>
+                  </tr>
+                )}
+              </Fragment>
+            )
+          })}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+function recorded(value: string | null, gap: string): string {
+  return value?.trim() ? value : gap
+}
+
+function EvidenceDetail({ item }: { item: CapaEvidenceData['items'][number] }) {
+  const closeGaps = CAPA_READINESS_CATALOG
+    .filter((row) => item.readinessCodes.includes(row.code) && CAPA_GAP_READINESS_CODES.includes(row.code as typeof CAPA_GAP_READINESS_CODES[number]))
+    .map((row) => row.label)
+  const gaps = [
+    ...closeGaps,
+    ...(item.actions.length === 0 ? ['无关联 CAPA'] : []),
+    ...(item.tasks.length === 0 ? ['无关联任务'] : []),
+    ...item.actions.filter((action) => !action.summary?.trim()).map((action) => `${action.id} 摘要未录入`),
+    ...item.tasks.filter((task) => !task.dueDate?.trim()).map((task) => `${task.taskId} 到期日未录入`),
+  ]
+  return (
+    <div role="region" aria-label={`闭环证据 ${item.riskId}`} className="space-y-3 text-sm text-slate-800">
+      <dl className="grid gap-3 md:grid-cols-2">
+        <div><dt className="font-medium">人工根因</dt><dd>{recorded(item.rootCause, '未录入（缺人工根因）')}</dd></div>
+        <div><dt className="font-medium">责任人</dt><dd>{recorded(item.assignee, '未录入（缺责任人/CAPA）')}</dd></div>
+        <div><dt className="font-medium">有效性说明</dt><dd>{recorded(item.effectivenessNote, '未录入（缺有效性验证）')}</dd></div>
+        <div><dt className="font-medium">证据缺口</dt><dd>{gaps.join('、') || '关闭字段与关联记录无缺口'}</dd></div>
+      </dl>
+      <div>
+        <h3 className="font-medium">关联 CAPA</h3>
+        {item.actions.length === 0 ? <p>无关联 CAPA</p> : (
+          <ul className="list-inside list-disc">
+            {item.actions.map((action) => (
+              <li key={action.id}>{action.id} · 摘要：{recorded(action.summary, '摘要未录入')}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div>
+        <h3 className="font-medium">关联任务</h3>
+        {item.tasks.length === 0 ? <p>无关联任务</p> : (
+          <ul className="list-inside list-disc">
+            {item.tasks.map((task) => (
+              <li key={task.taskId}>{task.taskId} · 到期日：{recorded(task.dueDate, '到期日未录入')}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <p className="font-medium text-amber-900">
+        {item.closeAllowed ? '当前状态允许人工关闭，待人工复核关闭。' : '当前状态不允许关闭，仍待人工复核。'}
+      </p>
     </div>
   )
 }
