@@ -12,7 +12,9 @@ import {
 } from '../api/hooks'
 import { SYNTHETIC_MIST_PROTOCOL } from '../ctq/syntheticMistProtocol'
 import CtqPlanArchive, { type CtqArchiveTraceRequest } from '../ctq/CtqPlanArchive'
+import CtqUsdmPreviewPanel from '../ctq/CtqUsdmPreviewPanel'
 import CtqVersionPreviewPanel from '../ctq/CtqVersionPreviewPanel'
+import type { UsdmDraftResponse } from '../ctq/usdmPreview'
 import { SYNTHETIC_SD_PROTOCOL } from '../ctq/versionPreview'
 import { parseCtqVersionTraceQuery } from '../thresholdSources/thresholdSourceAudit'
 
@@ -72,6 +74,7 @@ export default function CtqPrelude() {
   const activeQuery = useActiveMonitoringPlan()
   const versionsQuery = useCtqVersions()
   const queryClient = useQueryClient()
+  const [inputMode, setInputMode] = useState<'text' | 'usdm'>('text')
   const [protocolText, setProtocolText] = useState('')
   const [draft, setDraft] = useState<CtqDraft | null>(null)
   const [decisions, setDecisions] = useState<Record<string, DecisionDraft>>({})
@@ -133,6 +136,13 @@ export default function CtqPrelude() {
     } finally {
       setBusy(false)
     }
+  }
+
+  function onUsdmDraftCreated(next: UsdmDraftResponse) {
+    setActionError(null)
+    setDraft(next)
+    setDecisions(blankDecisions(next.candidates))
+    setActionNote(`已从合成 USDM 预检显式转入草稿 ${next.draftId}（未批准），生效计划没有变化`)
   }
 
   async function onApprove() {
@@ -280,25 +290,54 @@ export default function CtqPrelude() {
       <CtqPlanArchive versions={versions} trace={trace} />
 
       <section className="ctq-screen-only flex flex-col gap-3">
-        <label className="flex flex-col gap-2 text-body">
-          合成方案文本
-          <textarea
-            aria-label="合成方案文本"
-            className="border rounded-lg p-3 min-h-40 text-body"
-            style={{ borderColor: 'var(--color-border)' }}
-            value={protocolText}
-            onChange={(event) => setProtocolText(event.target.value)}
-          />
-        </label>
-        <div className="flex flex-wrap gap-3">
-          <button type="button" className="btn-secondary" onClick={() => setProtocolText(SYNTHETIC_MIST_PROTOCOL)}>
-            填入合成样例
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="方案输入模式">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === 'text'}
+            className={inputMode === 'text' ? 'btn-primary' : 'btn-secondary'}
+            data-testid="ctq-mode-text"
+            onClick={() => setInputMode('text')}
+          >
+            中文纯文本方案提取
           </button>
-          <button type="button" className="btn-secondary" onClick={() => setProtocolText(SYNTHETIC_SD_PROTOCOL)}>
-            填入合成 SD 样例
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === 'usdm'}
+            className={inputMode === 'usdm' ? 'btn-primary' : 'btn-secondary'}
+            data-testid="ctq-mode-usdm"
+            onClick={() => setInputMode('usdm')}
+          >
+            合成 USDM JSON 最小子集预检（实验性）
           </button>
-          <button type="button" className="btn-primary" disabled={busy} onClick={onExtract}>提取候选</button>
         </div>
+
+        {inputMode === 'text' ? (
+          <>
+            <label className="flex flex-col gap-2 text-body">
+              合成方案文本
+              <textarea
+                aria-label="合成方案文本"
+                className="border rounded-lg p-3 min-h-40 text-body"
+                style={{ borderColor: 'var(--color-border)' }}
+                value={protocolText}
+                onChange={(event) => setProtocolText(event.target.value)}
+              />
+            </label>
+            <div className="flex flex-wrap gap-3">
+              <button type="button" className="btn-secondary" onClick={() => setProtocolText(SYNTHETIC_MIST_PROTOCOL)}>
+                填入合成样例
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => setProtocolText(SYNTHETIC_SD_PROTOCOL)}>
+                填入合成 SD 样例
+              </button>
+              <button type="button" className="btn-primary" disabled={busy} onClick={onExtract}>提取候选</button>
+            </div>
+          </>
+        ) : (
+          <CtqUsdmPreviewPanel busy={busy} onDraftCreated={onUsdmDraftCreated} />
+        )}
       </section>
 
       {draft && (

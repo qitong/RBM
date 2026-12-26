@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>合成 CDISC USDM v4.0 最小对齐子集只读预检与显式转草稿（实验性原型）</title>
+  <style>
+    :root {
+      --bg: #fafafa;
+      --card: #ffffff;
+      --ink: #1b2430;
+      --muted: #526071;
+      --border: #d9e1ea;
+      --accent: #0f4c81;
+      --warn-bg: #fff8e6;
+      --warn-border: #e0b44c;
+      --code-bg: #f3f5f8;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      line-height: 1.65;
+      max-width: 58rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem 3rem;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    h1, h2, h3 { color: var(--ink); line-height: 1.3; }
+    h1 { font-size: 1.75rem; margin-bottom: 0.4rem; }
+    h2 { font-size: 1.25rem; margin-top: 2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; }
+    h3 { font-size: 1.05rem; margin-top: 1.25rem; }
+    .badge {
+      display: inline-block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--warn-border);
+      background: var(--warn-bg);
+      color: #6b4e00;
+      margin-right: 0.4rem;
+    }
+    .callout {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 8px;
+      padding: 0.9rem 1.1rem;
+      margin: 1rem 0;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.2rem;
+      margin: 0.9rem 0;
+    }
+    code {
+      background: var(--code-bg);
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-size: 0.84rem;
+      line-height: 1.5;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.8rem 0;
+      background: var(--card);
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 0.5rem 0.7rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #f2f6fa; font-weight: 600; }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <span class="badge">实验性原型 · experimental: true</span>
+      <span class="badge">仅 SYN-* 完全合成数据</span>
+      <span class="badge">非 CDISC CORE 认证</span>
+    </div>
+    <h1>合成 CDISC USDM v4.0 最小对齐子集只读预检与显式转草稿</h1>
+    <p class="muted">
+      模块编号：<code>RBM-1228-F3</code>（<code>qitong/RBM#75</code>） · 静态只读说明文档 · 页面入口：本机前端 <code>/ctq-plan</code>
+    </p>
+  </header>
+
+  <section class="callout">
+    <strong>实验性边界与非认证声明（prototypeDisclaimer）</strong><br>
+    本能力为 <strong>USDM v4.0 最小对齐子集实验性原型，非完整 CDISC CORE 认证</strong>，不构成临床试验监管符合性或完整 USDM Schema 校验器。
+    系统仅接受完全虚构合成研究（研究编号须以 <code>SYN-</code> 开头），坚持<strong>零 LLM 调用、零自动阈值推导/补全、零自动批准、零真实方案/患者数据接入</strong>，
+    且只读预检接口对 CtQ JSON 存储文件与 RBQM 阈值库执行<strong>字节级零写回</strong>。
+  </section>
+
+  <h2>1. 原型定位与模块边界</h2>
+  <div class="card">
+    <ul>
+      <li><strong>后端独立模块</strong>：<code>backend/src/ctq/usdm_preview.py</code>（纯确定性本地校验与映射）及 <code>backend/src/api/ctq_routes.py</code> 新增路由；不改动 <code>extractor.py</code> 与 <code>rbqm/threshold_sources.py</code>。</li>
+      <li><strong>前端独立入口</strong>：<code>/ctq-plan</code>（<code>frontend/src/components/CtqPrelude.tsx</code>）完全保留既有中文纯文本方案提取路径与内置虚构样例按钮，新增“合成 USDM JSON 最小子集预检（实验性）”模式选项卡。</li>
+      <li><strong>两段式人工门控</strong>：先执行只读结构化预检（<code>approvalStatus: "preview_only"</code>，零写入）；仅当预检通过且用户显式点击“显式转入未批准草稿”时，才生成 <code>approvalStatus: "unapproved"</code> 草稿，并完全复用既有 <code>POST /api/ctq/drafts/{draftId}/approve</code> 人工审批流程。</li>
+      <li><strong>RBQM 隔离</strong>：无论是预检还是转草稿，均<strong>绝不</strong>写入 RBQM 阈值库或覆盖生效监测计划指针。</li>
+    </ul>
+  </div>
+
+  <h2>2. 支持字段与最小扩展契约（USDM v4.0 最小对齐子集）</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>JSON 路径</th>
+        <th>是否必需</th>
+        <th>契约规则</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>usdmVersion</code></td>
+        <td>必需</td>
+        <td>必须精确等于字面量 <code>"4.0"</code>（无前后空白）。</td>
+      </tr>
+      <tr>
+        <td><code>study.id</code> / <code>study.studyIdentifiers</code></td>
+        <td>至少提供一项</td>
+        <td>必须匹配 <code>^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$</code>（如 <code>SYN-USDM-DEMO-001</code>）；若同时提供则须一致，否则返回 <code>422</code>。</td>
+      </tr>
+      <tr>
+        <td><code>study.title</code> / <code>study.studyTitle</code> / <code>study.officialTitle</code></td>
+        <td>至少提供一项</td>
+        <td>非空字符串（≤ 300 字符）；不可含禁用真实药名/方案标记（如 <code>semaglutide</code> / <code>司美格鲁肽</code>）。</td>
+      </tr>
+      <tr>
+        <td><code>study.rbmExtensions.criticalData[]</code></td>
+        <td>可选</td>
+        <td>字段：<code>id</code>（如 <code>CD-01</code>）、<code>title</code>、<code>quote</code>（或 <code>sourceQuote</code>）、<code>rbmCategoryId</code>（8 大既有 RBM 类别或其域/Token 映射）。不允许携带数值阈值。</td>
+      </tr>
+      <tr>
+        <td><code>study.rbmExtensions.ctq[]</code></td>
+        <td>可选</td>
+        <td>字段：<code>id</code>（如 <code>CP-01</code>）、<code>title</code>、<code>quote</code>、<code>rbmCategoryId</code>、<code>linkedCd</code>（关键数据编号数组，断链返回 <code>422 BROKEN_LINK</code>）。不允许携带数值阈值。</td>
+      </tr>
+      <tr>
+        <td><code>study.rbmExtensions.kri[]</code></td>
+        <td>可选</td>
+        <td>字段：<code>id</code>（如 <code>KRI-01</code>）、<code>title</code>、<code>quote</code>、<code>rbmCategoryId</code>、<code>linkedProcess</code>（引用 <code>ctq</code> 编号，断链返回 <code>422 BROKEN_LINK</code>）、<code>unit</code>、可选 <code>suggestedWarning</code>/<code>suggestedAction</code>（须同时提供或同时留空，满足 <code>0 &lt;= warning &lt; action</code>；百分比单位须 ≤ 100）。</td>
+      </tr>
+      <tr>
+        <td><code>study.rbmExtensions.qtl[]</code></td>
+        <td>可选</td>
+        <td>字段：<code>id</code>（如 <code>QTL-01</code>）、<code>title</code>、<code>quote</code>、可选 <code>rbmCategoryId</code>、<code>unit</code>、可选 <code>suggestedWarning</code>/<code>suggestedAction</code>（非负有限数值，百分比单位须 ≤ 100，若同时提供须 <code>warning &lt; action</code>）。</td>
+      </tr>
+      <tr>
+        <td>其他合法顶层 / <code>study</code> USDM 字段</td>
+        <td>可选（透明保留）</td>
+        <td>如 <code>systemName</code>、<code>studyDesigns</code>、<code>epochs</code>、<code>encounters</code>、<code>objectives</code>、<code>scheduleTimelines</code> 等，<strong>不静默丢弃也不无故阻断</strong>，统一按字段路径收集至响应的 <code>unmappedFields[]</code> 中明示提示。</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    <strong>确定性 <code>sourceHash</code> 算法</strong>：对解析校验后的 USDM JSON 对象执行键名字典序排序与紧凑序列化（<code>sort_keys=True, separators=(",", ":")</code>），再计算 UTF-8 SHA-256 十六进制摘要。
+    相同逻辑内容无论缩进格式如何，在预检与转草稿阶段均产出完全一致的 <code>sourceHash</code>。
+  </p>
+
+  <h2>3. 主要接口契约</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>接口</th>
+        <th>用途与写入边界</th>
+        <th>请求与核心响应字段</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>POST /api/ctq/usdm/preview</code></td>
+        <td><strong>纯只读结构化预检</strong>。<br>对 CtQ JSON 存储文件与 RBQM 阈值库<strong>字节级零写回</strong>；不支持 URL 查询参数。</td>
+        <td>
+          <strong>请求体（三选一）</strong>：<code>{"usdmText": "&lt;JSON 字符串&gt;"}</code>、<code>{"usdmJson": { ... }}</code> 或直接传入 USDM JSON 对象。<br>
+          <strong>200 响应</strong>：<code>ok: true</code>、<code>valid</code>、<code>code</code>（<code>PREVIEW_OK</code> 或 <code>NO_CANDIDATES</code>）、<code>experimental: true</code>、<code>prototypeDisclaimer</code>、<code>approvalStatus: "preview_only"</code>、<code>readOnly: true</code>、<code>writesBack: false</code>、<code>autoApplied: false</code>、<code>canCreateDraft</code>、<code>sourceHash</code>、<code>mappedCandidates</code>、<code>unlinkedCriticalData</code>、<code>unmappedFields</code>、<code>summary</code>。<br>
+          <strong>422 响应</strong>：非法 JSON、非 <code>SYN-*</code>、断链、非有限数值/负阈值/大整数溢出、嵌套超限等确定性拒绝，<code>writesBack: false</code>。
+        </td>
+      </tr>
+      <tr>
+        <td><code>POST /api/ctq/usdm/drafts</code></td>
+        <td><strong>显式转入未批准草稿</strong>。<br>使用与预检完全相同的确定性校验器，仅生成 <code>approvalStatus: "unapproved"</code> 草稿，绝不自动批准、绝不写入 RBQM 阈值库。</td>
+        <td>
+          <strong>请求体</strong>：同 <code>/api/ctq/usdm/preview</code>。<br>
+          <strong>200 响应</strong>：返回 <code>draftId</code>（<code>DR-xxxx</code>）、<code>approvalStatus: "unapproved"</code>、<code>sourceHash</code>、<code>candidates</code>、<code>unlinkedCriticalData</code>、<code>experimental: true</code>、<code>prototypeDisclaimer</code>、<code>usdmVersion: "4.0"</code>、<code>sourceFormat: "usdm_v4_minimal_subset"</code>、<code>autoApplied: false</code>、<code>unmappedFields</code>。<br>
+          <strong>422 响应</strong>：校验失败或缺少候选（<code>NO_CANDIDATES</code>）时确定性拒绝，零写回。
+        </td>
+      </tr>
+      <tr>
+        <td><code>POST /api/ctq/drafts/{draftId}/approve</code></td>
+        <td><strong>既有人工审批门控</strong>。<br>必须由审阅人显式提供 <code>operator</code>、每条候选的 <code>accept</code>、监测方式与审定阈值，才生成已批准版本 <code>MP-xxxx</code>。</td>
+        <td>完全复用既有 CtQ 审批、驳回（<code>/reject</code>）、回滚（<code>/active/rollback</code>）与只读归档（<code>/versions/{id}/export</code>）机制。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>4. 完全合成（SYN）正例、边界与反例</h2>
+
+  <h3>4.1 SYN 正例（内置 <code>SYN-USDM-DEMO-001</code>）</h3>
+  <pre>{
+  "usdmVersion": "4.0",
+  "systemName": "SYN-USDM-AUTHOR",
+  "study": {
+    "id": "SYN-USDM-DEMO-001",
+    "title": "虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例，非真实临床试验）",
+    "studyIdentifiers": [{ "id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001" }],
+    "studyDesigns": [{ "id": "SD-01", "name": "SYN-Parallel-2Arm", "model": "Parallel" }],
+    "epochs": [{ "id": "EP-01", "name": "Screening" }, { "id": "EP-02", "name": "Treatment" }],
+    "encounters": [{ "id": "EN-01", "name": "Visit 1" }, { "id": "EN-02", "name": "Visit 2" }],
+    "rbmExtensions": {
+      "criticalData": [
+        { "id": "CD-01", "title": "虚构同意签署日期", "rbmCategoryId": "INFORMED CONSENT", "quote": "须在任何合成研究步骤之前完成虚构知情同意签署" }
+      ],
+      "ctq": [
+        { "id": "CP-01", "title": "虚构同意签署时限", "rbmCategoryId": "INFORMED CONSENT", "linkedCd": ["CD-01"], "quote": "须在随机前 7 日内完成虚构同意签署" }
+      ],
+      "kri": [
+        { "id": "KRI-01", "title": "逾期签署比例", "rbmCategoryId": "INFORMED CONSENT", "linkedProcess": "CP-01", "quote": "中心每月逾期签署人数/随机人数", "suggestedWarning": 4, "suggestedAction": 9, "unit": "百分比" }
+      ],
+      "qtl": [
+        { "id": "QTL-01", "title": "全研究重要偏离比例", "rbmCategoryId": "OTHER", "quote": "重要偏离的虚构志愿者数/随机人数", "suggestedWarning": 3, "suggestedAction": 6, "unit": "百分比" }
+      ]
+    }
+  }
+}</pre>
+  <p class="muted">
+    预期：<code>/preview</code> 返回 <code>200</code>（<code>valid: true</code>、<code>approvalStatus: "preview_only"</code>、<code>writesBack: false</code>），并将 <code>systemName</code>、<code>study.studyDesigns</code>、<code>study.epochs</code>、<code>study.encounters</code> 透明列示于 <code>unmappedFields</code>；点击“显式转入未批准草稿”调用 <code>/drafts</code> 生成 <code>DR-xxxx</code>（<code>approvalStatus: "unapproved"</code>），仍需人工调用 <code>/approve</code> 方可生效。
+  </p>
+
+  <h3>4.2 SYN 边界场景</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>场景</th>
+        <th><code>/preview</code> 行为</th>
+        <th><code>/drafts</code> 行为</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>携带合法额外 USDM 字段（<code>epochs</code> / <code>encounters</code> / <code>studyDesigns</code> 等）</td>
+        <td>不阻断预检，所有未映射字段透明列于 <code>unmappedFields</code> 并标注 <code>knownUsdmField: true</code>。</td>
+        <td>正常生成未批准草稿，并在返回体中继续透明附带 <code>unmappedFields</code>。</td>
+      </tr>
+      <tr>
+        <td>缺少 <code>rbmExtensions</code> 或 4 类候选数组全空</td>
+        <td>返回 <code>200</code>、<code>valid: false</code>、<code>code: "NO_CANDIDATES"</code>、<code>canCreateDraft: false</code>、<code>mappedCandidates: []</code>，同时仍展示 <code>unmappedFields</code> 与 <code>sourceHash</code>；<strong>严禁自动发明规则或补阈值</strong>。</td>
+        <td>确定性返回 HTTP <code>422</code>（<code>code: "NO_CANDIDATES"</code>），零写回。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>4.3 SYN 反例（Fail-Closed HTTP 422 且零写回）</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>失败场景</th>
+        <th>确定性错误码</th>
+        <th>存储影响</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>非法 JSON 语法、空输入或重复 JSON 键</td>
+        <td><code>INVALID_JSON</code> / <code>DUPLICATE_JSON_KEY</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td><code>usdmVersion</code> 缺失或非 <code>"4.0"</code></td>
+        <td><code>UNSUPPORTED_USDM_VERSION</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td>非 <code>SYN-*</code> 研究编号（如 <code>NCT01234567</code>、<code>REAL-001</code> 或带空格）</td>
+        <td><code>NON_SYNTHETIC_STUDY_CODE</code> / <code>MISSING_SYNTHETIC_STUDY_CODE</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td>包含真实药名/方案标记（如 <code>semaglutide</code> / <code>司美格鲁肽</code>）</td>
+        <td><code>FORBIDDEN_SOURCE_MARKER</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td><code>linkedCd</code> 或 <code>linkedProcess</code> 引用不存在的候选编号</td>
+        <td><code>BROKEN_LINK</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td>负阈值、<code>warning &gt;= action</code>、百分比 &gt; 100、半边阈值、布尔/字符串阈值</td>
+        <td><code>INVALID_THRESHOLD</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td><code>NaN</code> / <code>Infinity</code> / 超大整数（如 400 位整数）</td>
+        <td><code>NON_FINITE_NUMBER</code> / <code>NUMERIC_OVERFLOW</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td>JSON 嵌套深度超过上限（&gt; 12 层）或体积超过 256 KB</td>
+        <td><code>NESTING_DEPTH_EXCEEDED</code> / <code>PAYLOAD_TOO_LARGE</code></td>
+        <td>零写回</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>5. 可重复本地验证命令</h2>
+  <pre># 后端单测（含 USDM 正例/边界/反例与字节级零写回断言）
+cd backend &amp;&amp; pytest
+
+# 前端类型检查、单测、黑盒测试（含 USDM 端到端黑盒测试）与构建
+cd frontend &amp;&amp; npx tsc -p tsconfig.app.json --noEmit &amp;&amp; npm test &amp;&amp; npm run blackbox &amp;&amp; npm run build</pre>
+</body>
+</html>
