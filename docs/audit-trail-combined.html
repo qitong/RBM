@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>双存储只读审计轨迹联合视图与归档（RBM-1228-F1）</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --rbqm-bg: #eff6ff;
+      --rbqm-fg: #1d4ed8;
+      --ctq-bg: #f5f3ff;
+      --ctq-fg: #6d28d9;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --warn-fg: #92400e;
+      --ok-bg: #ecfdf5;
+      --ok-fg: #065f46;
+      --err-bg: #fef2f2;
+      --err-fg: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 20px 64px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+    .page {
+      max-width: 980px;
+      margin: 0 auto;
+    }
+    header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      line-height: 1.3;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    h3 {
+      margin: 16px 0 8px;
+      font-size: 15px;
+    }
+    p { margin: 8px 0; color: var(--muted); }
+    .notice {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-fg);
+      border-radius: 8px;
+      padding: 12px 16px;
+      font-size: 13px;
+      margin-top: 12px;
+    }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 26px;
+      margin-bottom: 18px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+    .store-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .badge-rbqm { background: var(--rbqm-bg); color: var(--rbqm-fg); }
+    .badge-ctq { background: var(--ctq-bg); color: var(--ctq-fg); }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge-err { background: var(--err-bg); color: var(--err-fg); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: #0f172a;
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px 16px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 9px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #f8fafc;
+      font-weight: 600;
+      color: var(--text);
+    }
+    ul {
+      margin: 8px 0;
+      padding-left: 20px;
+      color: var(--muted);
+    }
+    li { margin-bottom: 4px; }
+    footer {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 24px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <h1>双存储只读审计轨迹联合视图与确定性 JSON / Markdown 归档</h1>
+      <p>
+        模块编号：<code>RBM-1228-F1</code> · 页面入口：<code>/audit</code> ·
+        状态标识：<code>isSynthetic = true</code> · <code>readOnly = true</code> · <code>writesBack = false</code>
+      </p>
+      <div class="notice">
+        <strong>非 21 CFR Part 11 生产认证与完全合成数据声明：</strong>
+        本模块仅面向完全合成研究（<code>SYN-*</code>）方法学核对与只读归档演示。
+        RBQM 风险库与 CtQ 监测计划保持<strong>物理独立存储</strong>，联合视图仅为内存只读组装，不合并两套存储、不生成 AI 审计摘要、不写回任何业务状态，且<strong>不构成 21 CFR Part 11 或监管生产电子记录认证系统</strong>。
+      </div>
+    </header>
+
+    <section>
+      <h2>1. 功能定位与物理独立边界</h2>
+      <p>
+        临床试验 RBQM 原型中存在两套职责与持久化方式不同的审计来源。本模块在不改变两套存储物理边界的前提下，
+        于只读查询层联合组装统一时间线，并在导出时提供完整溯源字段（<code>before</code>、<code>after</code>、<code>details</code>、<code>configVersion</code>、<code>inputBatchHash</code>、<code>sourceHash</code>、<code>versionId</code>）。
+      </p>
+      <div class="grid">
+        <div class="store-card">
+          <span class="badge badge-rbqm">sourceStore: "rbqm" · RBQM 风险库</span>
+          <ul>
+            <li>物理位置：<code>backend/src/rbqm/service.py</code> 内存态 <code>Store</code>。</li>
+            <li>覆盖事件：阈值版本设置（<code>UPDATE_THRESHOLD</code>）、风险触发（<code>RISK_DETECTED</code>）、状态跃迁/工单/闭环（<code>STATE_TRANSITION</code> / <code>CREATE_TASK</code> / <code>RESOLVE_TASK</code> / <code>CLOSE_ALERT</code>）、研究级候选记录与确认（<code>CANDIDATE_RECORDED</code> / <code>CANDIDATE_CONFIRMED</code>）。</li>
+            <li>读取方式：通过 <code>Store.audit_source_snapshot()</code> 深拷贝读取，不推进时钟 <code>_tick</code>、不改写状态。</li>
+          </ul>
+        </div>
+        <div class="store-card">
+          <span class="badge badge-ctq">sourceStore: "ctq" · CtQ 监测计划</span>
+          <ul>
+            <li>物理位置：<code>RBM_CTQ_STORE</code>（默认 <code>var/ctq-monitoring-plan.json</code>）本地持久化 JSON 文件。</li>
+            <li>覆盖事件：方案提取（<code>extract</code>）、人工批准（<code>approve</code>）、人工驳回（<code>reject</code>）、版本回滚（<code>rollback</code>）。</li>
+            <li>读取方式：直接只读读取持久化文件；文件缺失、为空或事件为空时显式返回 <code>ctqEventCount = 0</code> 与空态提示，绝不创建文件、不写回、不伪造事件。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. 主要 API 契约</h2>
+      <p>
+        既有端点 <code>GET /api/rbqm/audit</code> 保持 100% 向后兼容不变；以下三个只读端点共享同一套严格参数解析器、双存储读取器与排序规则，保证页面联合视图、JSON 归档与 Markdown 归档同查询结果完全一致。
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>方法与路径</th>
+            <th>用途</th>
+            <th>响应格式与关键字段</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>GET /api/rbqm/audit/combined</code></td>
+            <td>前端 <code>/audit</code> 双存储只读联合视图查询</td>
+            <td>标准合成信封（<code>ok</code>、<code>isSynthetic</code>、<code>fallbackActive: false</code>、<code>data</code>），内含 <code>physicalSeparationMaintained: true</code>、<code>part11Certified: false</code>、<code>rbqmEventCount</code>、<code>ctqEventCount</code>、<code>ctqStoreEmpty</code>、<code>events[]</code>。</td>
+          </tr>
+          <tr>
+            <td><code>GET /api/rbqm/audit/export.json</code></td>
+            <td>确定性只读 JSON 审计归档下载</td>
+            <td><code>application/json; charset=utf-8</code> + <code>Content-Disposition: attachment</code>，含合成非临床水印 <code>watermark</code>、UTC 导出时间 <code>exportedAt</code>、筛选条件、双存储计数与完整事件数组。</td>
+          </tr>
+          <tr>
+            <td><code>GET /api/rbqm/audit/export.md</code></td>
+            <td>确定性只读 Markdown 审计归档下载</td>
+            <td><code>text/markdown; charset=utf-8</code> + <code>Content-Disposition: attachment</code>，含合成水印标题、UTC 导出时间、来源计数、完整转义的时间线表格与动态围栏 <code>before</code> / <code>after</code> / <code>details</code> JSON 明细。</td>
+          </tr>
+          <tr>
+            <td><code>GET /api/rbqm/audit</code></td>
+            <td>既有单源 RBQM 兼容端点（未改动）</td>
+            <td>维持原 <code>{ events, logs }</code> 契约，供历史测试与既有调用方零回归使用。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>查询筛选参数与排序规则</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>参数</th>
+            <th>合法取值（严格字面量，拒绝 <code>%</code> / <code>+</code> 编码绕过与重复传参）</th>
+            <th>非法时返回</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>studyId</code></td>
+            <td>可选单值，须匹配 <code>^SYN-[A-Za-z0-9][A-Za-z0-9._-]*$</code></td>
+            <td><code>422 NON_SYNTHETIC_STUDY</code></td>
+          </tr>
+          <tr>
+            <td><code>sourceStore</code></td>
+            <td>可选单值：<code>all</code>（默认）| <code>rbqm</code> | <code>ctq</code></td>
+            <td><code>422 INVALID_SOURCE_STORE</code></td>
+          </tr>
+          <tr>
+            <td><code>action</code></td>
+            <td>可选单值：RBQM（<code>UPDATE_THRESHOLD</code>、<code>RISK_DETECTED</code>、<code>STATE_TRANSITION</code>、<code>CREATE_TASK</code>、<code>RESOLVE_TASK</code>、<code>CLOSE_ALERT</code>、<code>CANDIDATE_RECORDED</code>、<code>CANDIDATE_CONFIRMED</code>）或 CtQ（<code>extract</code>、<code>approve</code>、<code>reject</code>、<code>rollback</code>）</td>
+            <td><code>422 INVALID_AUDIT_ACTION</code></td>
+          </tr>
+          <tr>
+            <td><code>entityId</code></td>
+            <td>可选单值，须匹配 <code>^[A-Za-z0-9._-]+$</code>（匹配风险 ID、版本 ID、草稿 ID、任务/CAPA ID 或事件 ID）</td>
+            <td><code>422 INVALID_ENTITY_ID</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        <strong>确定性排序：</strong>统一归一化为 UTC 时间戳降序排列；同时间戳时按 <code>eventId</code> 降序，再按来源存储优先级（<code>rbqm</code> &gt; <code>ctq</code>）稳定破平。
+      </p>
+    </section>
+
+    <section>
+      <h2>3. 完全合成（SYN）正例、边界与反例</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>分类</th>
+            <th>示例请求 / 场景</th>
+            <th>预期确定性行为</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="badge badge-ok">SYN 正例</span></td>
+            <td><code>GET /api/rbqm/audit/combined</code>（同时存在 <code>SYN-STUDY-001</code> RBQM 事件与 <code>SYN-FICTION-MIST-001</code> RBQM + CtQ 事件）</td>
+            <td>返回双源联合时间线，每条记录带 <code>sourceStore: "rbqm" | "ctq"</code>、<code>before/after</code>、<code>configVersion/inputBatchHash/sourceHash/versionId</code>；<code>export.json</code> 与 <code>export.md</code> 同查询 100% 一致并带合成水印与 UTC 时间戳。</td>
+          </tr>
+          <tr>
+            <td><span class="badge badge-ok">SYN 正例</span></td>
+            <td><code>GET /api/rbqm/audit/combined?studyId=SYN-FICTION-MIST-001</code></td>
+            <td>同时命中 <code>SYN-FICTION-MIST-001</code> 的 RBQM 风险事件（如 <code>AUD-0005 / RSK-KRI-01</code>）与 CtQ <code>extract/approve/reject/rollback</code> 事件。</td>
+          </tr>
+          <tr>
+            <td><span class="badge badge-ctq">SYN 边界</span></td>
+            <td>CtQ 持久化文件缺失或为空文件</td>
+            <td>返回 <code>200</code>，<code>ctqEventCount = 0</code>、<code>ctqStoreEmpty = true</code> 与显式空态提示，绝不伪造 CtQ 事件，也不创建持久化文件。</td>
+          </tr>
+          <tr>
+            <td><span class="badge badge-ctq">SYN 边界</span></td>
+            <td>驳回/回滚理由包含逗号、换行、<code>|</code>、<code>`</code>、<code>&lt;script&gt;</code>、<code>#</code> 等特殊字符</td>
+            <td><code>export.md</code> 表格行内转义全部 Markdown 特殊字符并展平换行，JSON 明细块采用动态长度反引号围栏包裹，不破坏文档结构。</td>
+          </tr>
+          <tr>
+            <td><span class="badge badge-ctq">SYN 边界</span></td>
+            <td><code>GET /api/rbqm/audit/export.md?studyId=SYN-STUDY-999</code>（0 条匹配）</td>
+            <td>返回 <code>200</code> 确定性空归档（含合成水印、<code>totalCount: 0</code>、<code>rbqmEventCount: 0</code>、<code>ctqEventCount: 0</code> 及 0 条记录提示）。</td>
+          </tr>
+          <tr>
+            <td><span class="badge badge-err">SYN 反例</span></td>
+            <td><code>?studyId=REAL-CLINICAL-01</code> / <code>?sourceStore=merged</code> / <code>?sourceStore=rbqm&amp;sourceStore=ctq</code> / <code>?studyId=SYN-STUDY-001&amp;studyId=SYN-FICTION-MIST-001</code></td>
+            <td>Fail-closed 确定性返回 <code>422</code>（<code>NON_SYNTHETIC_STUDY</code> / <code>INVALID_SOURCE_STORE</code> / <code>DUPLICATE_QUERY_PARAM</code>），且 RBQM 内存态与 CtQ 磁盘文件字节级零写回。</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>4. 前端 <code>/audit</code> 交互与归档下载约束</h2>
+      <ul>
+        <li>展示双存储只读联合时间线，每行清晰标识 <code>RBQM 风险库</code> / <code>CtQ 监测计划</code> 来源徽标、研究号、事件 ID、主体/版本 ID、操作类型与操作描述。</li>
+        <li>点击任意行展开完整溯源面板：<code>configVersion</code>、<code>inputBatchHash</code>、<code>sourceHash</code>、<code>versionId</code> 及格式化 <code>before</code>、<code>after</code>、<code>details</code>。</li>
+        <li>已彻底移除旧版客户端 6 列无水印 CSV（<code>simulateExport</code>），改为调用后端 <code>/api/rbqm/audit/export.json</code> 与 <code>/api/rbqm/audit/export.md</code>。</li>
+        <li>下载失败或响应校验不通过时，页面显式渲染错误告警，绝不生成空文件，也绝不切换离线静态 JSON 回退。</li>
+      </ul>
+      <pre><code># 示例：查询 SYN-FICTION-MIST-001 双存储联合审计并导出 Markdown 归档
+curl -sS "http://127.0.0.1:8000/api/rbqm/audit/combined?studyId=SYN-FICTION-MIST-001"
+curl -sS "http://127.0.0.1:8000/api/rbqm/audit/export.json?studyId=SYN-FICTION-MIST-001" -o audit.json
+curl -sS "http://127.0.0.1:8000/api/rbqm/audit/export.md?studyId=SYN-FICTION-MIST-001" -o audit.md</code></pre>
+    </section>
+
+    <footer>
+      完全合成研究原型静态只读说明文档 · 零外部依赖 · 零敏感密钥 · 零真实临床数据 · 非 21 CFR Part 11 生产认证
+    </footer>
+  </div>
+</body>
+</html>

@@ -18,6 +18,13 @@ from src.rbqm.capa_evidence import (
     encode_readiness_filter,
     render_capa_evidence_markdown,
 )
+from src.rbqm.combined_audit import (
+    build_combined_audit,
+    build_combined_audit_export_json,
+    combined_audit_filename,
+    parse_combined_audit_query,
+    render_combined_audit_markdown,
+)
 from src.rbqm.resource_optimizer import evaluate_resource_optimizer
 from src.rbqm.review_pack import render_review_markdown
 from src.rbqm.review_summary import render_review_summary_markdown
@@ -317,6 +324,71 @@ def capa_evidence_readiness(request: Request):
 @router.get("/api/rbqm/audit")
 def audit():
     return envelope(get_store().audits())
+
+
+@router.get("/api/rbqm/audit/combined")
+def audit_combined(request: Request):
+    try:
+        filters = parse_combined_audit_query(_scope_query_string(request))
+        document = build_combined_audit(
+            get_store(),
+            study_id=filters["studyId"],
+            source_store=str(filters["sourceStore"] or "all"),
+            action=filters["action"],
+            entity_id=filters["entityId"],
+        )
+        return envelope(document)
+    except RbqmError as error:
+        return _fail(error)
+
+
+@router.get("/api/rbqm/audit/export.json")
+def audit_export_json(request: Request):
+    try:
+        filters = parse_combined_audit_query(_scope_query_string(request))
+        document = build_combined_audit(
+            get_store(),
+            study_id=filters["studyId"],
+            source_store=str(filters["sourceStore"] or "all"),
+            action=filters["action"],
+            entity_id=filters["entityId"],
+        )
+        exported = build_combined_audit_export_json(document, exported_at=_utc_export_stamp())
+        filename = str(exported["filename"])
+        return JSONResponse(
+            status_code=200,
+            content=exported,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except RbqmError as error:
+        return _fail(error)
+
+
+@router.get("/api/rbqm/audit/export.md")
+def audit_export_markdown(request: Request):
+    try:
+        filters = parse_combined_audit_query(_scope_query_string(request))
+        document = build_combined_audit(
+            get_store(),
+            study_id=filters["studyId"],
+            source_store=str(filters["sourceStore"] or "all"),
+            action=filters["action"],
+            entity_id=filters["entityId"],
+        )
+        exported_at = _utc_export_stamp()
+        filename = combined_audit_filename(
+            study_id=filters["studyId"],
+            source_store=str(filters["sourceStore"] or "all"),
+            extension="md",
+        )
+        markdown = render_combined_audit_markdown(document, exported_at=exported_at)
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except RbqmError as error:
+        return _fail(error)
 
 
 @router.get("/api/rbqm/thresholds")

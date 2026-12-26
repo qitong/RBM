@@ -1,0 +1,446 @@
+"""SYN positive, boundary, and fail-closed tests for dual-store combined audit."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.api.main import app
+from src.ctq import service as ctq_service
+from src.ctq.service import reset_store as reset_ctq, store_path as ctq_store_path
+from src.rbqm.combined_audit import (
+    COMBINED_AUDIT_WATERMARK,
+    CTQ_EMPTY_NOTICE,
+    NON_PART11_NOTICE,
+    render_combined_audit_markdown,
+)
+from src.rbqm.service import get_store, reset_store as reset_rbqm
+
+FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_mist_protocol.txt"
+MIST_PROTOCOL = FIXTURE.read_text(encoding="utf-8")
+UTC_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _clean_stores(tmp_path, monkeypatch):
+    monkeypatch.setenv("RBM_CTQ_STORE", str(tmp_path / "ctq-monitoring-plan.json"))
+    reset_ctq()
+    reset_rbqm()
+    yield
+    reset_ctq()
+    reset_rbqm()
+
+
+def _freeze() -> dict:
+    store = get_store()
+    path = ctq_store_path()
+    return {
+        "ctq_exists": path.exists(),
+        "ctq_bytes": path.read_bytes() if path.exists() else None,
+        "ctq_drafts": copy.deepcopy(ctq_service._STORE.drafts),
+        "ctq_versions": copy.deepcopy(ctq_service._STORE.versions),
+        "ctq_order": list(ctq_service._STORE.version_order),
+        "ctq_events": copy.deepcopy(ctq_service._STORE.events),
+        "ctq_seq": dict(ctq_service._STORE._seq),
+        "rbqm_tick": store._tick,
+        "rbqm_state": copy.deepcopy(store._state),
+        "rbqm_obs": copy.deepcopy(store._exceedance_observations),
+    }
+
+
+def _raw_get(path: str, query: bytes) -> tuple[int, bytes]:
+    status: dict[str, int] = {}
+    chunks: list[bytes] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status["code"] = message["status"]
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    scope = {
+        "type": "http",
+        "asgi": {"spec_version": "2.3", "version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("latin-1"),
+        "query_string": query,
+        "headers": [(b"host", b"testserver")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    asyncio.run(app(scope, receive, send))
+    return status["code"], b"".join(chunks)
+
+
+def _seed_ctq_lifecycle(
+    *,
+    reject_reason: str = "合成驳回：等待次月复核",
+    rollback_reason: str = "合成回滚：恢复首版界限",
+) -> dict[str, str]:
+    d1 = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    v1 = client.post(
+        f"/api/ctq/drafts/{d1['draftId']}/approve",
+        json={
+            "operator": "审阅员-合成甲",
+            "decisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 4,
+                    "actionThreshold": 9,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                },
+                {"candidateId": "QTL-01", "accept": False},
+            ],
+        },
+    ).json()
+
+    d2 = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    v2 = client.post(
+        f"/api/ctq/drafts/{d2['draftId']}/approve",
+        json={
+            "operator": "审阅员-合成乙",
+            "decisions": [
+                {
+                    "candidateId": "KRI-01",
+                    "accept": True,
+                    "warningThreshold": 3,
+                    "actionThreshold": 8,
+                    "monitoringMethod": "CENTRAL_REVIEW",
+                },
+                {"candidateId": "QTL-01", "accept": False},
+            ],
+        },
+    ).json()
+
+    rb = client.post(
+        "/api/ctq/active/rollback",
+        json={
+            "operator": "审阅员-合成丙",
+            "reason": rollback_reason,
+            "studyCode": "SYN-FICTION-MIST-001",
+        },
+    )
+    assert rb.status_code == 200, rb.text
+
+    d3 = client.post("/api/ctq/extract", json={"protocolText": MIST_PROTOCOL}).json()
+    rej = client.post(
+        f"/api/ctq/drafts/{d3['draftId']}/reject",
+        json={"operator": "审阅员-合成丁", "reason": reject_reason},
+    )
+    assert rej.status_code == 200, rej.text
+
+    return {
+        "draft1": d1["draftId"],
+        "version1": v1["activeVersionId"],
+        "draft2": d2["draftId"],
+        "version2": v2["activeVersionId"],
+        "draft3": d3["draftId"],
+    }
+
+
+def test_syn_positive_dual_store_union_and_export_consistency():
+    ids = _seed_ctq_lifecycle()
+    # Add an RBQM transition on SYN-STUDY-001 so both stores have fresh mutations
+    tr = client.post(
+        "/api/rbqm/risks/RSK-KRI-101/transitions",
+        json={
+            "toStatus": "Under_RCA",
+            "operator": "中央监查员-合成",
+            "operatorRole": "central_monitor",
+            "rootCause": "合成根因：知情同意日期顺序核对",
+        },
+    )
+    assert tr.status_code == 200
+
+    legacy_before = client.get("/api/rbqm/audit").json()
+    frozen = _freeze()
+
+    resp = client.get("/api/rbqm/audit/combined")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["isSynthetic"] is True
+    assert body["fallbackActive"] is False
+    data = body["data"]
+    assert data["physicalSeparationMaintained"] is True
+    assert data["readOnly"] is True
+    assert data["writesBack"] is False
+    assert data["part11Certified"] is False
+    assert data["aiSummaryDisabled"] is True
+    assert data["watermark"] == COMBINED_AUDIT_WATERMARK
+    assert data["nonPart11Notice"] == NON_PART11_NOTICE
+    assert data["ctqStoreEmpty"] is False
+    assert data["ctqEmptyNotice"] is None
+    assert set(data["availableStudies"]) >= {"SYN-STUDY-001", "SYN-FICTION-MIST-001"}
+
+    # 6 RBQM events (5 initial + 1 transition) + 7 CtQ events (3 extract + 2 approve + 1 rollback + 1 reject)
+    assert data["rbqmEventCount"] == 6
+    assert data["ctqEventCount"] == 7
+    assert data["totalCount"] == 13
+    assert len(data["events"]) == 13
+
+    # Every event explicitly declares physical sourceStore and preserves provenance
+    stores_seen = {item["sourceStore"] for item in data["events"]}
+    assert stores_seen == {"rbqm", "ctq"}
+    for item in data["events"]:
+        assert item["sourceStore"] in ("rbqm", "ctq")
+        assert isinstance(item["before"], dict)
+        assert isinstance(item["after"], dict)
+        assert isinstance(item["details"], dict)
+        if item["sourceStore"] == "rbqm":
+            assert item["sourceStoreLabel"] == "RBQM 风险库"
+            assert item["configVersion"] is not None
+            assert item["inputBatchHash"] is not None
+            assert item["sourceHash"] is None
+        else:
+            assert item["sourceStoreLabel"] == "CtQ 监测计划"
+            assert item["action"] in ("extract", "approve", "reject", "rollback")
+            assert item["sourceHash"] is not None
+            assert item["configVersion"] is None
+            assert item["inputBatchHash"] is None
+
+    # SYN-FICTION-MIST-001 spans BOTH stores (RBQM AUD-0005 on RSK-KRI-01 + 7 CtQ events)
+    mist = client.get("/api/rbqm/audit/combined?studyId=SYN-FICTION-MIST-001").json()["data"]
+    assert mist["rbqmEventCount"] == 1
+    assert mist["ctqEventCount"] == 7
+    assert mist["totalCount"] == 8
+    assert {e["action"] for e in mist["events"] if e["sourceStore"] == "ctq"} == {
+        "extract",
+        "approve",
+        "reject",
+        "rollback",
+    }
+
+    # SYN-STUDY-001 has RBQM events only (0 CtQ events)
+    study1 = client.get("/api/rbqm/audit/combined?studyId=SYN-STUDY-001").json()["data"]
+    assert study1["rbqmEventCount"] == 5
+    assert study1["ctqEventCount"] == 0
+
+    # Source store, action, and entityId filters
+    only_ctq = client.get("/api/rbqm/audit/combined?sourceStore=ctq").json()["data"]
+    assert only_ctq["rbqmEventCount"] == 0
+    assert only_ctq["ctqEventCount"] == 7
+
+    only_rollback = client.get("/api/rbqm/audit/combined?action=rollback").json()["data"]
+    assert only_rollback["totalCount"] == 1
+    assert only_rollback["events"][0]["versionId"] == ids["version1"]
+    assert only_rollback["events"][0]["before"]["activeVersionId"] == ids["version2"]
+    assert only_rollback["events"][0]["after"]["activeVersionId"] == ids["version1"]
+
+    by_entity = client.get(f"/api/rbqm/audit/combined?entityId={ids['version1']}").json()["data"]
+    assert {item["action"] for item in by_entity["events"]} == {"approve", "rollback"}
+
+    # JSON export and Markdown export match combined query 100%
+    json_res = client.get("/api/rbqm/audit/export.json?studyId=SYN-FICTION-MIST-001")
+    assert json_res.status_code == 200
+    assert "attachment;" in json_res.headers["content-disposition"]
+    assert "rbm-synthetic-combined-audit-SYN-FICTION-MIST-001-all.json" in json_res.headers["content-disposition"]
+    exported_json = json_res.json()
+    assert exported_json["ok"] is True
+    assert exported_json["format"] == "json"
+    assert exported_json["fallbackActive"] is False
+    assert UTC_STAMP_RE.match(exported_json["exportedAt"])
+    assert exported_json["events"] == mist["events"]
+    assert exported_json["rbqmEventCount"] == mist["rbqmEventCount"]
+    assert exported_json["ctqEventCount"] == mist["ctqEventCount"]
+
+    md_res = client.get("/api/rbqm/audit/export.md?studyId=SYN-FICTION-MIST-001")
+    assert md_res.status_code == 200
+    assert md_res.headers["content-type"].startswith("text/markdown")
+    assert "rbm-synthetic-combined-audit-SYN-FICTION-MIST-001-all.md" in md_res.headers["content-disposition"]
+    md_text = md_res.text
+    assert md_text.startswith(f"# {COMBINED_AUDIT_WATERMARK}\n")
+    stamp_match = re.search(r"- exportedAt: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", md_text)
+    assert stamp_match is not None
+    expected_md = render_combined_audit_markdown(mist, exported_at=stamp_match.group(1))
+    assert md_text == expected_md
+
+    # Legacy GET /api/rbqm/audit untouched & byte-level zero writeback on both stores
+    assert client.get("/api/rbqm/audit").json() == legacy_before
+    assert _freeze() == frozen
+
+
+def test_boundary_empty_ctq_store_never_fabricates_events_or_creates_file():
+    # Case 1: CtQ file does not exist
+    assert not ctq_store_path().exists()
+    frozen_missing = _freeze()
+    res = client.get("/api/rbqm/audit/combined")
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["ctqEventCount"] == 0
+    assert data["ctqStoreEmpty"] is True
+    assert data["ctqEmptyNotice"] == CTQ_EMPTY_NOTICE
+    assert data["stores"]["ctq"]["storeStatus"] == "missing_file"
+    assert all(e["sourceStore"] == "rbqm" for e in data["events"])
+    assert not ctq_store_path().exists()
+    assert _freeze() == frozen_missing
+
+    # Case 2: CtQ file exists but is 0 bytes
+    ctq_store_path().parent.mkdir(parents=True, exist_ok=True)
+    ctq_store_path().write_text("", encoding="utf-8")
+    frozen_empty = _freeze()
+    res_empty = client.get("/api/rbqm/audit/combined")
+    assert res_empty.status_code == 200
+    empty_data = res_empty.json()["data"]
+    assert empty_data["ctqEventCount"] == 0
+    assert empty_data["ctqStoreEmpty"] is True
+    assert empty_data["stores"]["ctq"]["storeStatus"] == "empty_file"
+    assert _freeze() == frozen_empty
+
+    # Case 3: CtQ file has malformed JSON -> safe 200 with 0 CtQ events, zero mutation
+    ctq_store_path().write_text("{broken-json", encoding="utf-8")
+    frozen_bad = _freeze()
+    res_bad = client.get("/api/rbqm/audit/combined")
+    assert res_bad.status_code == 200
+    bad_data = res_bad.json()["data"]
+    assert bad_data["ctqEventCount"] == 0
+    assert bad_data["ctqStoreEmpty"] is True
+    assert bad_data["stores"]["ctq"]["storeStatus"] == "malformed_json"
+    assert _freeze() == frozen_bad
+
+
+def test_boundary_markdown_escaping_and_zero_match_empty_archive():
+    tricky_reject = "包含,逗号|竖线\n换行与`反引号`和```围栏```以及[链接](x)*斜体*<script>alert(1)</script>"
+    tricky_rollback = "回滚#标题\r\n第二行|单元格_下划线"
+    _seed_ctq_lifecycle(reject_reason=tricky_reject, rollback_reason=tricky_rollback)
+
+    frozen = _freeze()
+    md_res = client.get("/api/rbqm/audit/export.md?sourceStore=ctq")
+    assert md_res.status_code == 200
+    md = md_res.text
+
+    # Table rows must remain single-line and pipe-escaped
+    table_lines = [line for line in md.splitlines() if line.startswith("| ") and "EV-" in line]
+    assert len(table_lines) == 7
+    for row in table_lines:
+        # Unescaped pipes count must always be 9 (8 columns + outer borders)
+        unescaped_pipes = len(re.findall(r"(?<!\\)\|", row))
+        assert unescaped_pipes == 9
+    assert r"\|竖线" in md
+    assert r"\`反引号\`" in md
+    assert r"\<script\>" in md
+    # Dynamic backtick fence protects triple backticks inside JSON payload
+    assert "````json" in md
+
+    # Zero-match query returns deterministic empty archive for both JSON and Markdown
+    empty_json = client.get("/api/rbqm/audit/export.json?studyId=SYN-STUDY-999")
+    assert empty_json.status_code == 200
+    ej = empty_json.json()
+    assert ej["totalCount"] == 0
+    assert ej["rbqmEventCount"] == 0
+    assert ej["ctqEventCount"] == 0
+    assert ej["events"] == []
+    assert ej["watermark"] == COMBINED_AUDIT_WATERMARK
+
+    empty_md = client.get("/api/rbqm/audit/export.md?studyId=SYN-STUDY-999")
+    assert empty_md.status_code == 200
+    assert COMBINED_AUDIT_WATERMARK in empty_md.text
+    assert "- totalCount: 0" in empty_md.text
+    assert "匹配 0 条审计事件（确定性空归档）" in empty_md.text
+
+    assert _freeze() == frozen
+
+
+def test_deterministic_timestamp_normalization_and_tiebreak_order():
+    _seed_ctq_lifecycle()
+    # Inject same-timestamp mixed Z vs +00:00 events in memory/disk to verify UTC ordering
+    store = get_store()
+    store._state["events"].append({
+        "eventId": "AUD-9999",
+        "type": "THRESHOLD_SET",
+        "at": "2027-01-01T12:00:00Z",
+        "actorRole": "rbqm_lead",
+        "actorName": "合成测试员",
+        "fromStatus": None,
+        "toStatus": None,
+        "configVersion": "v1",
+        "riskId": None,
+        "taskId": None,
+        "capaId": None,
+        "inputBatchHash": store.input_batch_hash,
+        "note": "同秒测试 RBQM",
+        "before": {},
+        "after": {"configVersion": "v1"},
+    })
+    raw = json.loads(ctq_store_path().read_text(encoding="utf-8"))
+    raw["events"].append({
+        "eventId": "EV-9999",
+        "type": "reject",
+        "at": "2027-01-01T12:00:00+00:00",
+        "operator": "合成测试员",
+        "draftId": "DR-0001",
+        "reason": "同秒测试 CtQ",
+        "studyCode": "SYN-FICTION-MIST-001",
+        "sourceHash": "abc123",
+    })
+    raw["events"].append({
+        "eventId": "EV-9998",
+        "type": "reject",
+        "at": "2027-01-01T12:00:00.500000+00:00",
+        "operator": "合成测试员",
+        "draftId": "DR-0001",
+        "reason": "半秒更晚 CtQ",
+        "studyCode": "SYN-FICTION-MIST-001",
+        "sourceHash": "abc123",
+    })
+    ctq_store_path().write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    frozen = _freeze()
+    events = client.get("/api/rbqm/audit/combined").json()["data"]["events"]
+    top3 = [(e["eventId"], e["sourceStore"]) for e in events[:3]]
+    # EV-9998 (12:00:00.5) > EV-9999 (12:00:00, "EV-9999" > "AUD-9999") > AUD-9999 (12:00:00)
+    assert top3 == [("EV-9998", "ctq"), ("EV-9999", "ctq"), ("AUD-9999", "rbqm")]
+    assert _freeze() == frozen
+
+
+@pytest.mark.parametrize(
+    "raw_query,expected_code",
+    [
+        (b"studyId=REAL-CLINICAL-01", "NON_SYNTHETIC_STUDY"),
+        (b"studyId=STUDY-001", "NON_SYNTHETIC_STUDY"),
+        (b"studyId=SYN-", "NON_SYNTHETIC_STUDY"),
+        (b"studyId=SYN-STUDY-001%20", "NON_SYNTHETIC_STUDY"),
+        (b"sourceStore=merged", "INVALID_SOURCE_STORE"),
+        (b"sourceStore=RBQM", "INVALID_SOURCE_STORE"),
+        (b"sourceStore=%72bqm", "INVALID_SOURCE_STORE"),
+        (b"action=DELETE_ALL", "INVALID_AUDIT_ACTION"),
+        (b"action=APPROVE", "INVALID_AUDIT_ACTION"),
+        (b"entityId=", "INVALID_ENTITY_ID"),
+        (b"entityId=../secret", "INVALID_ENTITY_ID"),
+        (b"entityId=RSK%2001", "INVALID_ENTITY_ID"),
+        (b"unknownKey=1", "UNKNOWN_QUERY_PARAM"),
+        (b"studyId=SYN-STUDY-001&studyId=SYN-FICTION-MIST-001", "DUPLICATE_QUERY_PARAM"),
+        (b"sourceStore=rbqm&sourceStore=ctq", "DUPLICATE_QUERY_PARAM"),
+        (b"action=approve&action=reject", "DUPLICATE_QUERY_PARAM"),
+        (b"entityId=RSK-KRI-01&entityId=MP-0001", "DUPLICATE_QUERY_PARAM"),
+        (b"studyId", "INVALID_AUDIT_QUERY"),
+    ],
+)
+def test_negative_fail_closed_422_and_zero_writeback_across_all_endpoints(raw_query, expected_code):
+    _seed_ctq_lifecycle()
+    frozen = _freeze()
+
+    for path in ("/api/rbqm/audit/combined", "/api/rbqm/audit/export.json", "/api/rbqm/audit/export.md"):
+        status, raw_body = _raw_get(path, raw_query)
+        assert status == 422, f"{path}?{raw_query!r} returned {status}: {raw_body!r}"
+        payload = json.loads(raw_body.decode("utf-8"))
+        assert payload["ok"] is False
+        assert payload["code"] == expected_code
+        assert payload["isSynthetic"] is True
+
+    assert _freeze() == frozen

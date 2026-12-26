@@ -1,6 +1,32 @@
 import { useQuery } from '@tanstack/react-query'
 import { fetchBudgetBrief } from '../rbqm/budgetBriefStatic'
 import { fetchCapaEvidence } from '../rbqm/capaEvidenceStatic'
+import {
+  COMBINED_AUDIT_ACTIONS,
+  COMBINED_AUDIT_WATERMARK,
+  CTQ_EMPTY_NOTICE,
+  NON_PART11_NOTICE,
+  buildCombinedAuditPath,
+  buildCombinedAuditQuery,
+  combinedAuditFilename,
+  fetchCombinedAudit,
+  fetchCombinedAuditJsonExport,
+  fetchCombinedAuditMarkdownExport,
+  formatCombinedAuditError,
+  isCombinedAuditData,
+  isCombinedAuditEvent,
+  isCombinedAuditJsonExport,
+  triggerArchiveDownload,
+  type AuditSourceStore,
+  type AuditSourceStoreFilter,
+  type CombinedAuditAction,
+  type CombinedAuditData,
+  type CombinedAuditEvent,
+  type CombinedAuditFilters,
+  type CombinedAuditJsonExport,
+  type CombinedAuditMarkdownExport,
+  type CombinedAuditStoreMeta,
+} from '../rbqm/combinedAudit'
 import { ApiError, apiGet, apiGetStrict, apiSendStrict } from './client'
 import {
   SYNTHETIC_OPTIMIZER_STUDY_ID,
@@ -371,6 +397,45 @@ export function useAuditLogs() {
       throw new Error('audit contract mismatch')
     },
   })
+}
+
+export function useCombinedAudit(filters?: CombinedAuditFilters) {
+  const path = buildCombinedAuditPath('/api/rbqm/audit/combined', filters)
+  return useQuery({
+    queryKey: ['rbqm-combined-audit', path],
+    queryFn: () => fetchCombinedAudit(filters),
+    placeholderData: (previousData) => previousData,
+  })
+}
+
+export {
+  COMBINED_AUDIT_ACTIONS,
+  COMBINED_AUDIT_WATERMARK,
+  CTQ_EMPTY_NOTICE,
+  NON_PART11_NOTICE,
+  buildCombinedAuditPath,
+  buildCombinedAuditQuery,
+  combinedAuditFilename,
+  fetchCombinedAudit,
+  fetchCombinedAuditJsonExport,
+  fetchCombinedAuditMarkdownExport,
+  formatCombinedAuditError,
+  isCombinedAuditData,
+  isCombinedAuditEvent,
+  isCombinedAuditJsonExport,
+  triggerArchiveDownload,
+}
+
+export type {
+  AuditSourceStore,
+  AuditSourceStoreFilter,
+  CombinedAuditAction,
+  CombinedAuditData,
+  CombinedAuditEvent,
+  CombinedAuditFilters,
+  CombinedAuditJsonExport,
+  CombinedAuditMarkdownExport,
+  CombinedAuditStoreMeta,
 }
 
 function unwrapContract<T>(payload: unknown): T {
