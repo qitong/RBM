@@ -19,6 +19,12 @@ from src.ctq.service import (
     reject_draft,
     rollback_active,
 )
+from src.ctq.usdm_preview import (
+    PROTOTYPE_DISCLAIMER,
+    UsdmValidationError,
+    parse_usdm_bytes_for_draft,
+    preview_usdm_bytes,
+)
 from src.ctq.version_preview import (
     BLOCKING_LABEL,
     PreviewBlockedError,
@@ -235,3 +241,53 @@ async def version_preview(request: Request):
         return preview_version_impact(payload)
     except PreviewBlockedError as error:
         return _from_preview_blocked(error)
+
+
+def _from_usdm_error(error: UsdmValidationError) -> JSONResponse:
+    return JSONResponse(status_code=error.status, content={
+        "ok": False,
+        "valid": False,
+        "code": error.code,
+        "message": error.message,
+        "experimental": True,
+        "prototypeDisclaimer": PROTOTYPE_DISCLAIMER,
+        "dataSourceMode": "synthetic",
+        "isSynthetic": True,
+        "readOnly": True,
+        "writesBack": False,
+        "autoApplied": False,
+        "disclaimer": DISCLAIMER,
+    })
+
+
+@router.post("/api/ctq/usdm/preview")
+async def usdm_preview(request: Request):
+    try:
+        if request.url.query:
+            raise UsdmValidationError("UNKNOWN_QUERY_PARAM", "USDM 只读预检请求不支持 URL 查询参数")
+        raw_bytes = await request.body()
+        return preview_usdm_bytes(raw_bytes)
+    except UsdmValidationError as error:
+        return _from_usdm_error(error)
+
+
+@router.post("/api/ctq/usdm/drafts")
+async def usdm_create_draft(request: Request):
+    try:
+        if request.url.query:
+            raise UsdmValidationError("UNKNOWN_QUERY_PARAM", "USDM 转草稿请求不支持 URL 查询参数")
+        raw_bytes = await request.body()
+        parsed = parse_usdm_bytes_for_draft(raw_bytes)
+    except UsdmValidationError as error:
+        return _from_usdm_error(error)
+
+    draft = create_draft(parsed)
+    return {
+        **draft,
+        "experimental": True,
+        "prototypeDisclaimer": PROTOTYPE_DISCLAIMER,
+        "usdmVersion": parsed["usdmVersion"],
+        "sourceFormat": "usdm_v4_minimal_subset",
+        "autoApplied": False,
+        "unmappedFields": parsed["unmappedFields"],
+    }
