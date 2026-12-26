@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - run: pip install -c constraints-ci.txt -e ".[dev]"
       - run: pytest
 
   frontend:
@@ -34,7 +34,7 @@ jobs:
           python-version: "3.12"
       - name: Install the API used by the black-box test
         working-directory: backend
-        run: pip install -e ".[dev]"
+        run: pip install -c constraints-ci.txt -e ".[dev]"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
