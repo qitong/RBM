@@ -1,6 +1,7 @@
+import json
 import re
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -58,6 +59,7 @@ class ThresholdRuleIn(BaseModel):
 class ThresholdVersionIn(BaseModel):
     operator: str
     operatorRole: str = "rbqm_lead"
+    studyId: str | None = None
     rules: list[ThresholdRuleIn] = Field(default_factory=list)
 
 
@@ -233,7 +235,27 @@ def _utc_export_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class _DuplicateJsonKeyError(ValueError):
+    def __init__(self, key: str) -> None:
+        super().__init__(f"Duplicate JSON object key: {key}")
+        self.key = key
+
+
+def _reject_non_finite_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise _DuplicateJsonKeyError(key)
+        obj[key] = value
+    return obj
+
+
 def _fail(error: RbqmError) -> JSONResponse:
+    config_version, input_batch_hash = get_store().metadata()
     return JSONResponse(status_code=error.status, content={
         "ok": False,
         "code": error.code,
@@ -245,8 +267,8 @@ def _fail(error: RbqmError) -> JSONResponse:
         "isSynthetic": True,
         "disclaimer": DISCLAIMER,
         "fallbackActive": False,
-        "configVersion": get_store().config_version,
-        "inputBatchHash": get_store().input_batch_hash,
+        "configVersion": config_version,
+        "inputBatchHash": input_batch_hash,
     })
 
 
@@ -325,15 +347,74 @@ def thresholds():
 
 
 @router.post("/api/rbqm/thresholds")
-def save_thresholds(body: ThresholdVersionIn):
+async def save_thresholds(request: Request):
+    raw_bytes = await request.body()
+    store = get_store()
     try:
-        saved = get_store().save_thresholds(
-            body.operator,
-            body.operatorRole,
-            [rule.model_dump() for rule in body.rules],
+        try:
+            payload = json.loads(
+                raw_bytes.decode("utf-8"),
+                parse_constant=_reject_non_finite_json_constant,
+                object_pairs_hook=_reject_duplicate_json_keys,
+            )
+        except _DuplicateJsonKeyError as error:
+            raise RbqmError(
+                422,
+                "THRESHOLD_INVALID",
+                "阈值版本请求体包含重复 JSON 键，当前版本保持不变。",
+                current_status=store.config_version,
+                field_errors=[{"field": error.key, "code": "DUPLICATE_JSON_KEY"}],
+            ) from error
+        except (UnicodeDecodeError, ValueError, TypeError) as error:
+            raise RbqmError(
+                422,
+                "THRESHOLD_INVALID",
+                "阈值版本请求体包含非法 JSON 或非有限数值，当前版本保持不变。",
+                current_status=store.config_version,
+                field_errors=[{"field": "body", "code": "INVALID_JSON"}],
+            ) from error
+        if not isinstance(payload, dict):
+            raise RbqmError(
+                422,
+                "THRESHOLD_INVALID",
+                "阈值版本请求体必须为 JSON 对象，当前版本保持不变。",
+                current_status=store.config_version,
+                field_errors=[{"field": "body", "code": "INVALID_PAYLOAD"}],
+            )
+        operator = payload.get("operator")
+        operator_role = payload["operatorRole"] if "operatorRole" in payload else "rbqm_lead"
+        rules = payload.get("rules")
+        if "studyId" in payload:
+            raw_study_id = payload["studyId"]
+            if raw_study_id is None:
+                raise RbqmError(
+                    422,
+                    "THRESHOLD_INVALID",
+                    "阈值版本未保存，当前版本保持不变。",
+                    current_status=store.config_version,
+                    field_errors=[{"field": "studyId", "code": "NON_SYNTHETIC_STUDY"}],
+                )
+            study_id = raw_study_id
+        else:
+            study_id = None
+        saved = store.save_thresholds(
+            operator,
+            operator_role,
+            rules,
+            study_id=study_id,
         )
     except RbqmError as error:
         return _fail(error)
+    except ValueError as error:
+        return _fail(
+            RbqmError(
+                422,
+                "THRESHOLD_INVALID",
+                "阈值版本未保存，当前版本保持不变。",
+                current_status=store.config_version,
+                field_errors=[{"field": "body", "code": "VALUE_ERROR"}],
+            )
+        )
     return envelope(saved)
 
 
