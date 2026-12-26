@@ -511,27 +511,55 @@ def _collect_ctq_events() -> tuple[list[dict[str, Any]], set[str], str]:
         to_version_id = _non_empty_str(event.get("toVersionId"))
         active_version_id = _non_empty_str(event.get("activeVersionId"))
         source_hash = _non_empty_str(event.get("sourceHash"))
-        reason = event.get("reason") if isinstance(event.get("reason"), str) else None
-        operator = _non_empty_str(event.get("operator"))
+        raw_reason = event.get("reason")
+        reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
+        raw_operator = event.get("operator")
+        operator = _non_empty_str(raw_operator)
 
-        if event_type in ("extract", "reject") and draft_id is None:
+        if source_hash is None:
             raise RbqmError(
                 422,
                 "CTQ_STORE_INVALID_SCHEMA",
-                "CtQ 监测计划存储文件事件条目缺少 draftId，联合审计与归档已按 fail-closed 拒绝。",
+                "CtQ 监测计划存储文件事件条目缺少非空 sourceHash，联合审计与归档已按 fail-closed 拒绝。",
             )
-        if event_type == "approve" and (draft_id is None or version_id is None):
-            raise RbqmError(
-                422,
-                "CTQ_STORE_INVALID_SCHEMA",
-                "CtQ 监测计划存储文件批准事件缺少 draftId 或 versionId，联合审计与归档已按 fail-closed 拒绝。",
-            )
-        if event_type == "rollback" and (from_version_id is None or to_version_id is None):
-            raise RbqmError(
-                422,
-                "CTQ_STORE_INVALID_SCHEMA",
-                "CtQ 监测计划存储文件回滚事件缺少 fromVersionId 或 toVersionId，联合审计与归档已按 fail-closed 拒绝。",
-            )
+        if event_type == "extract":
+            if draft_id is None or (raw_operator is not None and operator is None):
+                raise RbqmError(
+                    422,
+                    "CTQ_STORE_INVALID_SCHEMA",
+                    "CtQ 监测计划存储文件提取事件缺少 draftId 或 operator 非法，联合审计与归档已按 fail-closed 拒绝。",
+                )
+        elif event_type == "approve":
+            if (
+                operator is None
+                or draft_id is None
+                or version_id is None
+                or (event.get("previousVersionId") is not None and prev_version_id is None)
+            ):
+                raise RbqmError(
+                    422,
+                    "CTQ_STORE_INVALID_SCHEMA",
+                    "CtQ 监测计划存储文件批准事件缺少 operator、draftId 或 versionId，联合审计与归档已按 fail-closed 拒绝。",
+                )
+        elif event_type == "reject":
+            if (
+                operator is None
+                or draft_id is None
+                or reason is None
+                or (event.get("activeVersionId") is not None and active_version_id is None)
+            ):
+                raise RbqmError(
+                    422,
+                    "CTQ_STORE_INVALID_SCHEMA",
+                    "CtQ 监测计划存储文件驳回事件缺少 operator、draftId 或 reason，联合审计与归档已按 fail-closed 拒绝。",
+                )
+        else:
+            if operator is None or from_version_id is None or to_version_id is None or reason is None:
+                raise RbqmError(
+                    422,
+                    "CTQ_STORE_INVALID_SCHEMA",
+                    "CtQ 监测计划存储文件回滚事件缺少 operator、fromVersionId、toVersionId 或 reason，联合审计与归档已按 fail-closed 拒绝。",
+                )
 
         studies.add(study_code)
 

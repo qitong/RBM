@@ -346,11 +346,28 @@ def test_negative_corrupted_invalid_or_unreadable_ctq_file_fails_closed(monkeypa
         '{"events": "not-a-list"}',
         '{"events": ["bad-entry"]}',
         '{"events": [{}]}',
-        '{"events": [{"eventId": "EV-0001", "type": "unknown", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001"}]}',
-        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "not-a-timestamp", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001"}]}',
-        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "2026-12-26T00:00:00Z", "studyCode": "REAL-001", "draftId": "DR-0001"}]}',
-        '{"events": [{"eventId": "EV-0001", "type": "approve", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001"}]}',
-        '{"events": [{"eventId": "EV-0001", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "fromVersionId": "MP-0002"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "unknown", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "not-a-timestamp", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "2026-12-26T00:00:00Z", "studyCode": "REAL-001", "draftId": "DR-0001", "sourceHash": "h1"}]}',
+        # extract missing or blank sourceHash
+        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001", "sourceHash": "   "}]}',
+        # approve missing versionId, missing/blank operator, or missing sourceHash
+        '{"events": [{"eventId": "EV-0002", "type": "approve", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "draftId": "DR-0001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0002", "type": "approve", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001", "versionId": "MP-0001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0002", "type": "approve", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "", "draftId": "DR-0001", "versionId": "MP-0001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0002", "type": "approve", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "draftId": "DR-0001", "versionId": "MP-0001"}]}',
+        # reject missing/blank reason, missing operator, or missing sourceHash
+        '{"events": [{"eventId": "EV-0003", "type": "reject", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "draftId": "DR-0001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0003", "type": "reject", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "draftId": "DR-0001", "reason": "  ", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0003", "type": "reject", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001", "reason": "合成驳回", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0003", "type": "reject", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "draftId": "DR-0001", "reason": "合成驳回"}]}',
+        # rollback missing toVersionId, missing operator, missing/blank reason, or missing sourceHash
+        '{"events": [{"eventId": "EV-0004", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "fromVersionId": "MP-0002", "reason": "合成回滚", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0004", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "fromVersionId": "MP-0002", "toVersionId": "MP-0001", "reason": "合成回滚", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0004", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "fromVersionId": "MP-0002", "toVersionId": "MP-0001", "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0004", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "fromVersionId": "MP-0002", "toVersionId": "MP-0001", "reason": 123, "sourceHash": "h1"}]}',
+        '{"events": [{"eventId": "EV-0004", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "operator": "审阅员", "fromVersionId": "MP-0002", "toVersionId": "MP-0001", "reason": "合成回滚"}]}',
     )
     for invalid_payload in invalid_schema_payloads:
         ctq_store_path().write_text(invalid_payload, encoding="utf-8")
