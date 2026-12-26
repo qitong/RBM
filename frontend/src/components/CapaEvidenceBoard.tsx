@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import {
   CAPA_EVIDENCE_BANNER_TEXT,
@@ -46,39 +46,56 @@ export default function CapaEvidenceBoard() {
   const [gapFilters, setGapFilters] = useState<string[]>([])
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
+  const exportRequestToken = useRef(0)
   const activeFilter = gapFilters.length > 0 ? gapFilters : readiness
   const query = useCapaEvidence(studyId, activeFilter)
   const board = query.data?.data
 
+  useEffect(() => () => {
+    exportRequestToken.current += 1
+  }, [])
+
+  function invalidatePendingExport() {
+    exportRequestToken.current += 1
+    setExporting(false)
+    setExportError(null)
+  }
+
   async function exportJson() {
+    const requestToken = ++exportRequestToken.current
     setExporting(true)
     setExportError(null)
     try {
       const fresh = await fetchCapaEvidence(studyId, activeFilter)
+      if (requestToken !== exportRequestToken.current) return
       const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
       const payload = { ...fresh.data, exportedAt }
       const filename = capaEvidenceFilename(fresh.data.studyFilter, fresh.data.readinessFilter, 'json')
       downloadBlob(filename, new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }))
     } catch (error) {
+      if (requestToken !== exportRequestToken.current) return
       setExportError(formatCapaError(error, '无法导出 CAPA 闭环待办 JSON，未生成本地文件。'))
     } finally {
-      setExporting(false)
+      if (requestToken === exportRequestToken.current) setExporting(false)
     }
   }
 
   async function exportMarkdown() {
+    const requestToken = ++exportRequestToken.current
     setExporting(true)
     setExportError(null)
     try {
       const exported: CapaEvidenceMarkdownExport = await fetchCapaEvidenceMarkdown(studyId, activeFilter)
+      if (requestToken !== exportRequestToken.current) return
       downloadBlob(
         exported.filename,
         new Blob([exported.markdown], { type: 'text/markdown;charset=utf-8' }),
       )
     } catch (error) {
+      if (requestToken !== exportRequestToken.current) return
       setExportError(formatCapaError(error, '无法导出 CAPA 闭环待办 Markdown，未生成本地文件。'))
     } finally {
-      setExporting(false)
+      if (requestToken === exportRequestToken.current) setExporting(false)
     }
   }
 
@@ -109,8 +126,8 @@ export default function CapaEvidenceBoard() {
             data-testid="capa-evidence-study"
             value={studyId}
             onChange={(event) => {
+              invalidatePendingExport()
               setStudyId(event.target.value)
-              setExportError(null)
             }}
           >
             <option value="ALL">ALL 全部合成研究</option>
@@ -126,9 +143,9 @@ export default function CapaEvidenceBoard() {
             data-testid="capa-evidence-readiness"
             value={readiness ?? ''}
             onChange={(event) => {
+              invalidatePendingExport()
               setReadiness(event.target.value === '' ? null : event.target.value)
               setGapFilters([])
-              setExportError(null)
             }}
           >
             <option value="">全部就绪状态</option>
@@ -149,6 +166,7 @@ export default function CapaEvidenceBoard() {
                   data-testid={`capa-evidence-gap-${row.code}`}
                   checked={gapFilters.includes(row.code)}
                   onChange={(event) => {
+                    invalidatePendingExport()
                     setReadiness(null)
                     setGapFilters((current) => {
                       const next = event.target.checked
@@ -156,7 +174,6 @@ export default function CapaEvidenceBoard() {
                         : current.filter((code) => code !== row.code)
                       return CAPA_GAP_READINESS_CODES.filter((code) => next.includes(code))
                     })
-                    setExportError(null)
                   }}
                 />
                 {row.label}
