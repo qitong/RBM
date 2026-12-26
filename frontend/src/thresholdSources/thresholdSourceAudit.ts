@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ApiError, apiGetStrict } from '../api/client'
+import { isStaticFallbackEnabled } from '../api/staticFallback'
 import {
   evaluateThresholdSourceAuditStatic,
   KNOWN_AUDIT_STUDIES,
@@ -405,7 +406,7 @@ export function buildAuditExportDocument(checklist: AuditChecklist, exportedAt: 
 }
 
 export function staticFallbackEnabled(): boolean {
-  return import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+  return isStaticFallbackEnabled()
 }
 
 const CTQ_VERSION_ID = /^MP-\d{4}$/
