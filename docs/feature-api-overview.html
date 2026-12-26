@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>qitong/RBM 功能与接口总览 · main@3454aa5b</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --brand: #0f766e;
+      --brand-soft: #f0fdfa;
+      --brand-border: #99f6e4;
+      --ok-bg: #ecfdf5;
+      --ok-text: #065f46;
+      --ok-border: #a7f3d0;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --warn-border: #fde68a;
+      --danger-bg: #fff1f2;
+      --danger-text: #9f1239;
+      --danger-border: #fecdd3;
+      --info-bg: #eff6ff;
+      --info-text: #1e40af;
+      --info-border: #bfdbfe;
+      --code-bg: #f1f5f9;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 14px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 24px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+
+    .brand-meta {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--brand);
+      background: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      padding: 3px 8px;
+      border-radius: 999px;
+      width: fit-content;
+    }
+
+    .toc {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .toc-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      font-weight: 600;
+      margin: 4px 8px 6px;
+    }
+
+    .toc a {
+      text-decoration: none;
+      color: var(--text-secondary);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .toc a:hover {
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .content {
+      padding: 28px 36px 64px;
+      max-width: 1180px;
+      width: 100%;
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px 28px;
+      margin-bottom: 20px;
+    }
+
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-sub {
+      margin: 0 0 16px;
+      color: var(--text-secondary);
+      font-size: 14px;
+    }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text-secondary);
+    }
+
+    .pill-ok { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok-border); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-border); }
+    .pill-danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
+    .pill-info { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
+
+    .disclaimer {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 13px;
+    }
+
+    .disclaimer strong { color: #78350f; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin: 18px 0 26px;
+    }
+
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+
+    .kpi-value {
+      font-size: 22px;
+      font-weight: 700;
+      font-family: var(--mono);
+      color: var(--text);
+      line-height: 1.2;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 26px;
+      margin-bottom: 20px;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 18px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    h3 {
+      margin: 18px 0 8px;
+      font-size: 15px;
+      color: var(--text);
+    }
+
+    p { margin: 0 0 10px; }
+
+    ul {
+      margin: 6px 0 12px;
+      padding-left: 20px;
+    }
+
+    li { margin-bottom: 5px; }
+
+    code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--code-bg);
+      padding: 1.5px 5px;
+      border-radius: 5px;
+      color: #0f172a;
+      word-break: break-word;
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+
+    .domain-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      background: #fcfdff;
+    }
+
+    .domain-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+
+    .domain-card .pr-tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--brand);
+      background: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      border-radius: 6px;
+      padding: 1px 6px;
+      margin-bottom: 8px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-top: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      text-align: left;
+    }
+
+    thead {
+      background: var(--surface-muted);
+    }
+
+    th, td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #f8fafc; }
+
+    .method {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      letter-spacing: 0.02em;
+    }
+
+    .m-get { background: var(--info-bg); color: var(--info-text); border: 1px solid var(--info-border); }
+    .m-post { background: var(--ok-bg); color: var(--ok-text); border: 1px solid var(--ok-border); }
+
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin: 10px 0 12px;
+    }
+
+    .filter-bar input,
+    .filter-bar select {
+      font-family: var(--sans);
+      font-size: 13px;
+      padding: 7px 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .filter-bar input { min-width: 240px; flex: 1; max-width: 380px; }
+
+    .filter-count {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+
+    .callout {
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 12px 0;
+      font-size: 13px;
+      border: 1px solid var(--info-border);
+      background: var(--info-bg);
+      color: var(--info-text);
+    }
+
+    .callout-danger {
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+      color: var(--danger-text);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+
+    .layer-box {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      background: var(--surface);
+    }
+
+    .layer-box h3 { margin-top: 0; }
+
+    .hidden-row { display: none; }
+
+    @media (max-width: 920px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar {
+        position: static;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .content { padding: 18px 16px 48px; }
+    }
+
+    @media print {
+      body { background: #fff; font-size: 11.5px; }
+      .sidebar, .filter-bar { display: none !important; }
+      .layout { display: block; }
+      .content { max-width: none; padding: 0; }
+      section, .hero, .domain-card, .kpi { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" aria-label="文档目录">
+      <div class="brand">
+        <div class="brand-title">qitong/RBM 文档总览</div>
+        <span class="brand-meta">main@3454aa5b</span>
+      </div>
+      <nav class="toc">
+        <div class="toc-label">目录导航</div>
+        <a href="#overview">1. 一眼摘要与基线</a>
+        <a href="#scope-matrix">2. 交付范围与状态矩阵</a>
+        <a href="#capabilities">3. 六大核心能力域</a>
+        <a href="#frontend-routes">4. 前端路由清单（23 条）</a>
+        <a href="#backend-apis">5. 后端 API 全量清单（45+4）</a>
+        <a href="#markdown-contract">6. Markdown 导出协议对照</a>
+        <a href="#security-boundaries">7. 三层只读与安全边界</a>
+        <a href="#ci-pages">8. CI 门禁与 Pages 发布</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div>核对日期：2026-12-26（CST）</div>
+        <div>同源文档：<code>docs/FEATURE_API_OVERVIEW.md</code></div>
+        <div>完全合成演示 · 零外链资源</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="hero" id="overview">
+        <h1>qitong/RBM 功能与接口总览</h1>
+        <p class="hero-sub">
+          基于 GitHub <code>main</code> 提交 <code>3454aa5b97a97c80e8f7d38e49c0a6450f03243e</code>（2026-12-25T11:02:50+08:00，合并至 PR #66）逐一核对源码整理。本页为自包含静态审阅文档，可直接离线打开或打印。
+        </p>
+        <div class="meta-strip">
+          <span class="pill pill-ok">已合入 main：PR #3–#66</span>
+          <span class="pill pill-warn">在审 Draft PR：#68（未合入）</span>
+          <span class="pill pill-danger">已暂缓：#30 · 排除：#19 自动 RCA</span>
+          <span class="pill pill-info">GitHub Pages：仅静态合成前端（无 FastAPI）</span>
+        </div>
+        <div class="disclaimer" role="note">
+          <strong>非临床与完全合成声明：</strong>本仓库全部研究、中心、指标、复盘、CAPA 与资源寻优示例均使用 <code>SYN-*</code> 虚构标识或固定随机种子（<code>seed=42</code>）模拟数据。<strong>不是临床生产系统、不是监管符合性说明，也不声称任何临床或监管最优。</strong>真实方案、患者资料、桌面未提交克隆（<code>Desktop/RBQM-y/RBM2</code>）及外部模型均不进入链路。
+        </div>
+      </header>
+
+      <div class="kpi-grid" aria-label="源码盘点指标">
+        <div class="kpi">
+          <div class="kpi-value">23</div>
+          <div class="kpi-label">前端路由（<code>App.tsx</code>）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value">45</div>
+          <div class="kpi-label">主应用 FastAPI 路由</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value">4</div>
+          <div class="kpi-label">受控试用只读白名单路径</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value">2</div>
+          <div class="kpi-label">物理分离阈值存储（CtQ / RBQM）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-value">3</div>
+          <div class="kpi-label">固定授权百分比规则（KRI-01/02/03）</div>
+        </div>
+      </div>
+
+      <section id="scope-matrix">
+        <h2>2. 交付范围与状态矩阵 <span class="pill pill-info">严格区分基线与非基线</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:150px;">状态分类</th>
+                <th style="width:240px;">对象 / 编号</th>
+                <th>当前真实状态（以 <code>main@3454aa5b</code> 为准）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="pill pill-ok">已合入 main</span></td>
+                <td><strong>PR #3–#66</strong><br><code>3454aa5b97a97c80e8f7d38e49c0a6450f03243e</code></td>
+                <td>覆盖 CtQ 监测计划（提取/审批/回滚/3 条固定百分比规则/版本预演/归档打印）、RBQM 闭环与重复越界候选、单条与研究级复盘汇总、CAPA 闭环证据看板/客观缺口交集/行内闭环证据展开、跨源阈值差异核对清单/深链/续审链接、资源寻优与跨预算简报及受控试用安全边界。</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-warn">在审 Draft PR</span></td>
+                <td><strong>PR #68</strong> <code>[Pending/Not in Baseline]</code><br><code>qitong/rbm-capa-task-source-status</code></td>
+                <td>CAPA 行内显示关联任务原始状态与到期日（Refs #67）。<strong>尚未合入 <code>main@3454aa5b</code></strong>；当前主干行内展开仅展示关联任务 ID 与到期日，不含任务原始状态展示。</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-danger">已暂缓</span></td>
+                <td><strong>Issue #30</strong><br><code>RBM-1207-T82-S1</code></td>
+                <td>企业 SSO/MFA 共享只读合成试用契约与 systemd 受控回滚对齐。现行状态 <code>ownerDecision=deferred</code>、<code>directionAgreed=false</code>、<code>planEligible=false</code>、<code>readyToBuild=false</code>；<strong>严禁开发、推送本地预备分支、建 PR、合并或部署</strong>。</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-danger">明确排除</span></td>
+                <td><strong>Issue #19 自动 RCA</strong><br>自动关闭 / 中心质量评分排名</td>
+                <td>仅已合入只读复盘（PR #24）与只读四栏 RCA 证据链/6 类客观证据缺口展示（PR #31）；自动根因推断、自动关闭与中心质量评分排名均明确排除（<code>autoInferenceDisabled: true</code>, <code>siteScoringDisabled: true</code>）。</td>
+              </tr>
+              <tr>
+                <td><span class="pill">边界外</span></td>
+                <td>GitHub Pages / 共享主机 / 真实临床数据</td>
+                <td>GitHub Pages 仅托管构建后的静态前端演示，无后端 API；<code>rbm-synthetic-trial</code> 试用进程未部署共享主机；CtQ 与 RBQM 两套阈值存储保持物理分离，不自动合并、不自动择一。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="capabilities">
+        <h2>3. 六大核心能力域（<code>main@3454aa5b</code>）</h2>
+        <div class="card-grid">
+          <article class="domain-card">
+            <span class="pr-tag">PR #3 · #9 · #17 · #35 · #42 · #46</span>
+            <h3>3.1 CtQ 监测计划、百分比规则、版本预演与归档</h3>
+            <ul>
+              <li>虚构方案提取生成未批准草稿，人工逐条采纳/驳回并批准后形成版本；仅 <code>SD</code> 规则同步预设，百分比保留原单位。</li>
+              <li><strong>固定 3 条授权百分比规则（硬编码不可扩展）</strong>：<code>KRI-01/overdue_consent_rate</code>、<code>KRI-02/query_overdue_pct</code>、<code>KRI-03/visit_out_of_window_pct</code>，值域 <code>[0, 100]</code>、<code>0 &lt;= warning &lt; action &lt;= 100</code>、上界闭区间（<code>&gt;=</code>），未知第 4 条规则 422 失败关闭。</li>
+              <li>PR #17 已补齐 <code>checkApprovedMetric</code> 失败关闭与单位/研究校验；<code>/thresholds</code> 逾期签署卡片仍独立使用 <code>judgeOverdueConsentRate</code>。</li>
+              <li>支持只读版本影响预演（混单位/跨研究/非直接前驱回滚返回 422 及 <code>无法对比（单位或研究不匹配）</code>）与已批准版本 JSON/Markdown 归档及打印视图。</li>
+            </ul>
+          </article>
+
+          <article class="domain-card">
+            <span class="pr-tag">PR #6 · #14 · #18</span>
+            <h3>3.2 RBQM 风险证据闭环与重复越界候选</h3>
+            <ul>
+              <li>状态机：<code>Detected</code> → <code>Triaged</code> / <code>Under_RCA</code> → <code>Action_In_Progress</code> / <code>Escalated</code> → <code>Effectiveness_Check</code> → <code>Closed</code>。</li>
+              <li>人工关闭强门禁：必须处于 <code>Effectiveness_Check</code> 且 <code>rootCause</code>、<code>assignee</code>、<code>effectivenessNote</code> 三项齐备，否则返回 <code>CLOSE_GUARD</code> 或 <code>ILLEGAL_TRANSITION</code> 且状态不变。</li>
+              <li>同一合成中心、同一中心级指标行动越界 ≥2 次仅生成 1 条 <code>pending_confirmation</code> 研究级候选；单次/预警/破盲敏感行不生成；确认后不自动新增研究级 QTL。</li>
+            </ul>
+          </article>
+
+          <article class="domain-card">
+            <span class="pr-tag">PR #24 · #31 · #33 · #38 · #43</span>
+            <h3>3.3 监查复盘与研究级复盘汇总看板</h3>
+            <ul>
+              <li>统一口径聚合开放/存量 <code>SYN-*</code> 风险与 <code>pending_confirmation</code> 候选（不含已确认候选）；缺少 <code>exceedanceCount</code> 或 <code>generatedAt</code> 的记录隔离至不可打开列表。</li>
+              <li>按绑定历史 RBQM 阈值版本呈现四栏只读 RCA 证据链与固定 6 类客观缺口（历史阈值不可溯源、根因/处置摘要/有效性验证/审计留痕/候选观测缺失）。</li>
+              <li>支持 <code>/api/rbqm/reviews</code> 互异多值 <code>studyId</code>/<code>siteId</code> OR 筛选、<code>review-summary</code> 汇总穿透与 JSON/Markdown 导出；严格字面量布尔校验（仅 <code>true</code>/<code>false</code>）。</li>
+            </ul>
+          </article>
+
+          <article class="domain-card">
+            <span class="pr-tag">PR #48 · #55 · #58 · #66</span>
+            <h3>3.4 CAPA 闭环证据看板、客观缺口交集与行内展开</h3>
+            <ul>
+              <li>入口 <code>/capa/evidence</code>，复用关闭门禁三字段将开放合成风险分为 5 类：<code>evidence_complete</code>、<code>close_allowed</code>（仅单选）及 3 类客观缺口 <code>missing_root_cause</code>、<code>missing_owner_capa</code>、<code>missing_effectiveness</code>（支持多选交集 AND）。</li>
+              <li>多选混入非缺口态、重复传入同一 <code>readiness</code>、编码参数或未知研究一律返回 HTTP 422。</li>
+              <li>PR #66 支持行内展开人工根因、责任人、有效性说明、关联 CAPA（ID+摘要）与关联任务（ID+到期日）。<em>（PR #68 关联任务原始状态仍在审，未入基线。）</em></li>
+            </ul>
+          </article>
+
+          <article class="domain-card">
+            <span class="pr-tag">PR #25 · #44 · #56 · #62 · #64</span>
+            <h3>3.5 两套阈值跨源差异清单、版本深链与续审链接</h3>
+            <ul>
+              <li>CtQ 计划文件与 RBQM 阈值版本物理分离、不合并、不自动择一；单位按原文字面比较（<code>"百分比"</code> ≠ <code>"%"</code>）。</li>
+              <li>五类差异：<code>MATCHED</code>、<code>THRESHOLD_MISMATCH</code>、<code>UNIT_MISMATCH</code>、<code>CTQ_ONLY</code>、<code>RBQM_ONLY</code>；支持 JSON 与 <code>text/markdown</code> 导出。</li>
+              <li>提供同研究同版本只读追溯深链（<code>/ctq-plan?studyCode=&amp;versionId=</code> 与 <code>/thresholds?studyId=&amp;configVersion=</code>）及可分享续审链接（<code>/?auditReview=1&amp;...</code> / <code>/thresholds/audit-checklist</code>），自动校验来源版本目录并提示版本变化。</li>
+            </ul>
+          </article>
+
+          <article class="domain-card">
+            <span class="pr-tag">PR #36 · #50 · #54 · #60</span>
+            <h3>3.6 资源约束合成阈值寻优与跨预算简报</h3>
+            <ul>
+              <li>固定合成基准 <code>SYN-STUDY-OPT-001</code>（<code>seed=42</code>），按整数 <code>maxSignals</code> 预算同屏对比全中档、贪婪、局部搜索与 6×3（<code>3^6=729</code>）精确穷举基准；硬约束底线指标禁降宽档，低于保底返回 <code>feasible: false</code>。</li>
+              <li>跨预算简报支持默认 4 档预设、严格递增 <code>budgets</code> 列表或 <code>minBudget</code>/<code>maxBudget</code>/<code>step</code> 区间（最多 80 档），非法/逆序/步长不对齐/超限一律 422。</li>
+              <li>前端 <code>BudgetBriefPanel</code> 对 Markdown 导出失败展示显式错误与重试按钮，并通过客户端请求令牌丢弃切换条件后迟到的陈旧下载响应。</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section id="frontend-routes">
+        <h2>4. 前端页面路由清单（<code>frontend/src/App.tsx</code> · 23 条）</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:44px;">#</th>
+                <th style="width:230px;">路由路径</th>
+                <th style="width:150px;">页面标题</th>
+                <th style="width:210px;">组件</th>
+                <th>查询参数与行为说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>1</td><td><code>/</code></td><td>跨源阈值续审清单 / 重定向</td><td><code>RootEntry</code></td><td>带查询参数时渲染 <code>ThresholdSourceAuditReviewPage</code>；无查询参数时重定向 <code>/dashboard</code>。</td></tr>
+              <tr><td>2</td><td><code>/dashboard</code></td><td>全局风险大屏</td><td><code>GlobalDashboard</code></td><td>合成研究与中心全局风险概览。</td></tr>
+              <tr><td>3</td><td><code>/alerts</code></td><td>预警跟踪与闭环</td><td><code>AlertTracking</code></td><td>预警清单与证据闭环状态迁移（写操作仅本地 FastAPI 可用）。</td></tr>
+              <tr><td>4</td><td><code>/thresholds</code></td><td>预警阈值配置</td><td><code>ThresholdConfig</code></td><td>SD 滑块、<code>KRI-01</code> 百分比卡片、跨源核对清单；支持 <code>?studyId=&amp;configVersion=</code> 只读 RBQM 版本追溯。</td></tr>
+              <tr><td>5</td><td><code>/thresholds/audit-checklist</code></td><td>跨源阈值续审清单</td><td><code>ThresholdSourceAuditReviewPage</code></td><td>跨源续审链接专用入口；校验研究/差异类/来源版本，非法或跨研究 fail-closed 拒绝。</td></tr>
+              <tr><td>6</td><td><code>/sites/:siteId</code></td><td>中心深度分析</td><td><code>SiteDeepDive</code></td><td>单个合成中心指标与 PD 深度视图。</td></tr>
+              <tr><td>7</td><td><code>/benchmark</code></td><td>中心间横向对比</td><td><code>Benchmark</code></td><td>入组进度与 PD Z-Score 横向趋势对照。</td></tr>
+              <tr><td>8</td><td><code>/correlation</code></td><td>PD × Query 相关性</td><td><code>CorrelationScatter</code></td><td>PD 与 Query 相关性散点分析。</td></tr>
+              <tr><td>9</td><td><code>/investigators</code></td><td>研究者画像</td><td><code>InvestigatorList</code></td><td>合成研究者列表。</td></tr>
+              <tr><td>10</td><td><code>/investigators/:invId</code></td><td>研究者详情</td><td><code>InvestigatorProfile</code></td><td>单个合成研究者详细指标。</td></tr>
+              <tr><td>11</td><td><code>/forecast/:siteId</code></td><td>风险预测</td><td><code>ForecastChart</code></td><td>单中心 PD/AE 线性趋势预测图。</td></tr>
+              <tr><td>12</td><td><code>/capa</code></td><td>CAPA 效率分析</td><td><code>CapaEfficiency</code></td><td>模拟 CAPA 关闭率与周期时长统计。</td></tr>
+              <tr><td>13</td><td><code>/capa/evidence</code></td><td>CAPA 闭环证据</td><td><code>CapaEvidenceBoard</code></td><td>开放风险闭环证据完备度、客观三缺口交集筛选、行内证据展开与 JSON/Markdown 导出。</td></tr>
+              <tr><td>14</td><td><code>/tasks</code></td><td>工单中心</td><td><code>TaskCenter</code></td><td>合成监查工单列表。</td></tr>
+              <tr><td>15</td><td><code>/subjects</code></td><td>受试者画像</td><td><code>SubjectProfiles</code></td><td>合成受试者级演示画像。</td></tr>
+              <tr><td>16</td><td><code>/data-quality</code></td><td>数据质量</td><td><code>DataQuality</code></td><td>合成数据质量指标视图。</td></tr>
+              <tr><td>17</td><td><code>/risk-forecast</code></td><td>风险预测</td><td><code>RiskForecast</code></td><td>风险预测总览面板。</td></tr>
+              <tr><td>18</td><td><code>/audit</code></td><td>审计追踪</td><td><code>AuditTrail</code></td><td>RBQM 风险与阈值变更审计轨迹。</td></tr>
+              <tr><td>19</td><td><code>/reports</code></td><td>报告中心</td><td><code>ReportCenter</code></td><td>合成演示报告视图。</td></tr>
+              <tr><td>20</td><td><code>/ctq-plan</code></td><td>监测计划审阅</td><td><code>CtqPrelude</code></td><td>方案提取/审批/回滚、版本影响预演、归档与打印；支持 <code>?studyCode=&amp;versionId=</code> 只读 CtQ 版本追溯。</td></tr>
+              <tr><td>21</td><td><code>/review</code></td><td>监查复盘</td><td><code>ReviewPack</code></td><td>研究级复盘汇总看板、缺口联动、单条四栏 RCA 证据链与 JSON/Markdown 导出。</td></tr>
+              <tr><td>22</td><td><code>/reviews</code></td><td>监查复盘</td><td><code>ReviewPack</code></td><td><code>/review</code> 别名路由。</td></tr>
+              <tr><td>23</td><td><code>/resource-optimizer</code></td><td>资源约束阈值寻优</td><td><code>ResourceOptimizer</code></td><td>单预算寻优基准对照 + 跨预算档位简报、失败重试与竞态丢弃导出。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="backend-apis">
+        <h2>5. 后端 HTTP API 全量清单（45 条主路由 + 4 条试用白名单）</h2>
+        <p>所有主应用路由仅在本机启动 FastAPI（<code>uvicorn src.api.main:app</code>）时提供；GitHub Pages 不托管任何 HTTP API。</p>
+        <div class="filter-bar" role="search" aria-label="筛选 API 路由">
+          <input id="api-search" type="search" placeholder="输入路径、分组或关键词筛选（如 markdown / capa / ctq / 422）…" autocomplete="off">
+          <select id="api-group" aria-label="按分组筛选">
+            <option value="ALL">全部分组（49 条）</option>
+            <option value="demo">模拟 EDC 读取（main.py · 12）</option>
+            <option value="ctq">CtQ 监测计划（ctq_routes.py · 9）</option>
+            <option value="rbqm">RBQM 闭环/复盘/CAPA/寻优（rbqm_routes.py · 21）</option>
+            <option value="threshold">跨源阈值核对（threshold_source_routes.py · 3）</option>
+            <option value="trial">受控只读试用白名单（trial/server.py · 4）</option>
+          </select>
+          <span class="filter-count" id="api-count">显示 49 / 49 条</span>
+        </div>
+
+        <div class="table-wrap">
+          <table id="api-table">
+            <thead>
+              <tr>
+                <th style="width:82px;">方法</th>
+                <th style="width:290px;">路径</th>
+                <th style="width:120px;">所属模块</th>
+                <th>参数、行为与失败关闭要点</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!-- main.py (12) -->
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/health</code></td><td><code>main.py</code></td><td>健康检查，返回 <code>{"status": "ok"}</code>。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/sites</code></td><td><code>main.py</code></td><td>返回 <code>seed=42</code> 合成中心列表。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/sites/{site_id}</code></td><td><code>main.py</code></td><td>返回单个合成中心详情；不存在 404。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/sites/{site_id}/metrics</code></td><td><code>main.py</code></td><td>返回单中心月度指标；不存在 404。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/sites/{site_id}/forecast</code></td><td><code>main.py</code></td><td><code>horizon=3</code>；返回 PD/AE 历史与线性预测；不存在 404。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/benchmark</code></td><td><code>main.py</code></td><td>中心入组进度与 PD Z-Score 趋势分析。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/correlation</code></td><td><code>main.py</code></td><td>中心 PD 总量与 Query 总量相关性计算。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/investigators</code></td><td><code>main.py</code></td><td>返回 <code>seed=42</code> 合成研究者列表。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/investigators/{inv_id}</code></td><td><code>main.py</code></td><td>单个合成研究者详情；不存在 404。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/investigators/{inv_id}/metrics</code></td><td><code>main.py</code></td><td>单个合成研究者指标；不存在 404。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/capa/efficiency</code></td><td><code>main.py</code></td><td>老演示口径的模拟 CAPA 周期与关闭率统计。</td></tr>
+              <tr data-group="demo"><td><span class="method m-get">GET</span></td><td><code>/api/capa</code></td><td><code>main.py</code></td><td>返回 <code>seed=42</code> 模拟 CAPA 记录列表。</td></tr>
+
+              <!-- ctq_routes.py (9) -->
+              <tr data-group="ctq"><td><span class="method m-post">POST</span></td><td><code>/api/ctq/extract</code></td><td><code>ctq_routes.py</code></td><td>提交 <code>{protocolText}</code> 提取未批准候选；非法 422、异常 500，不返回静态计划。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-post">POST</span></td><td><code>/api/ctq/drafts/{draft_id}/approve</code></td><td><code>ctq_routes.py</code></td><td>演示写操作（无鉴权）；提交 <code>{operator, decisions[]}</code> 批准草稿生成版本，仅 SD 规则写入预设。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-post">POST</span></td><td><code>/api/ctq/drafts/{draft_id}/reject</code></td><td><code>ctq_routes.py</code></td><td>演示写操作；提交 <code>{operator, reason}</code> 驳回草稿，不影响当前生效版本。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-post">POST</span></td><td><code>/api/ctq/active/rollback</code></td><td><code>ctq_routes.py</code></td><td>演示写操作；提交 <code>{operator, reason, studyCode?}</code> 回滚至上一已批准版本；无上一版报错且指针不变。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-get">GET</span></td><td><code>/api/ctq/active</code></td><td><code>ctq_routes.py</code></td><td>可选 <code>?studyCode=</code>；只读读取当前生效的已批准监测计划。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-get">GET</span></td><td><code>/api/ctq/versions</code></td><td><code>ctq_routes.py</code></td><td>可选 <code>?studyCode=</code>；只读列出监测计划版本历史。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-get">GET</span></td><td><code>/api/ctq/versions/{version_id}/export</code></td><td><code>ctq_routes.py</code></td><td>可选小写字面量 <code>format=json|markdown</code> 与 <code>studyCode</code>；仅限已批准 <code>SYN-*</code> 版本，草稿/编码/不匹配 422；<code>markdown</code> 返回 <code>text/markdown</code>。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-get">GET</span></td><td><code>/api/ctq/version-preview/scenarios</code></td><td><code>ctq_routes.py</code></td><td>可选单值 <code>?studyId=</code>；只读列出预演场景；重复/未知参数 422。</td></tr>
+              <tr data-group="ctq"><td><span class="method m-post">POST</span></td><td><code>/api/ctq/version-preview</code></td><td><code>ctq_routes.py</code></td><td>只读版本影响预演（禁 URL 查询参数）；仅支持固定 3 条授权 <code>%</code> 规则与 SD 规则，不自动生效；混单位/跨研究/非直接前驱回滚 422。</td></tr>
+
+              <!-- rbqm_routes.py (21) -->
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/study</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回 <code>envelope</code> 包装的合成研究总览。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/risks</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回研究级 QTL 与中心级 KRI 合成风险列表。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/risks/{risk_id}</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回单条合成风险详情与关联记录。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-post">POST</span></td><td><code>/api/rbqm/risks/{risk_id}/transitions</code></td><td><code>rbqm_routes.py</code></td><td>演示写操作；关闭须处于 <code>Effectiveness_Check</code> 且三项闭环证据齐备，否则 <code>CLOSE_GUARD</code> / <code>ILLEGAL_TRANSITION</code>。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/tasks</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回 RBQM 关联监查任务列表。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/actions</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回 RBQM 关联 CAPA 行动列表。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/capa/efficiency</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回 RBQM Store 口径的 CAPA 效率统计。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/capa/evidence-readiness</code></td><td><code>rbqm_routes.py</code></td><td>可选 <code>studyId</code>、<code>readiness</code>（单选 5 态或重复键多选客观 3 缺口交集）、<code>format=json|markdown</code>；重复同值/非缺口多选/编码 422；<code>markdown</code> 返回 <code>text/markdown</code>。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/audit</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回 RBQM 审计事件日志。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/thresholds</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回 RBQM 阈值历史版本（与 CtQ 物理分离）。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-post">POST</span></td><td><code>/api/rbqm/thresholds</code></td><td><code>rbqm_routes.py</code></td><td>演示写操作；保存新版 RBQM 阈值，不写回 CtQ 计划存储。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/sites/comparison</code></td><td><code>rbqm_routes.py</code></td><td>只读；合成中心对比数据。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/review-summary</code></td><td><code>rbqm_routes.py</code></td><td>可选单值 <code>studyId</code>（已知 <code>SYN-*</code>）与 <code>format=json|markdown</code>；<strong><code>markdown</code> 返回 <code>application/json</code> 包装含 <code>markdown</code> 字段</strong>；重复/编码/未知研究 422。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/reviews</code></td><td><code>rbqm_routes.py</code></td><td>支持互异多值 <code>studyId</code>/<code>siteId</code> OR 筛选，<code>hasEvidenceGap=true|false</code>（仅字面量），<code>evidenceGapCode</code>；重复同值/未知参数 422。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/reviews/{subject_id}/export</code></td><td><code>rbqm_routes.py</code></td><td>可选单值 <code>format=json|markdown</code>；<strong><code>markdown</code> 返回 <code>application/json</code> 包装含 <code>markdown</code> 字段</strong>；编码路径/非法参数 422。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/reviews/{subject_id}</code></td><td><code>rbqm_routes.py</code></td><td>只读；返回单条四栏 RCA 证据链复盘详情。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/study-candidates</code></td><td><code>rbqm_routes.py</code></td><td>只读；待确认与已确认研究级候选列表。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-post">POST</span></td><td><code>/api/rbqm/site-exceedances</code></td><td><code>rbqm_routes.py</code></td><td>演示写操作；同中心同指标行动越界 ≥2 次仅生成 1 条待确认研究级候选（单次/预警/破盲行不生成）。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-post">POST</span></td><td><code>/api/rbqm/study-candidates/{candidate_id}/confirm</code></td><td><code>rbqm_routes.py</code></td><td>演示写操作；人工确认候选，不新增研究级 QTL。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/resource-optimizer/budget-brief</code></td><td><code>rbqm_routes.py</code></td><td><code>studyId=SYN-STUDY-OPT-001</code>，默认 4 档或 <code>budgets</code> / <code>minBudget+maxBudget(+step)</code>（≤80 档），<code>format=json|markdown</code>（返回 <code>text/markdown</code>）；逆序/步长不齐/编码 422。</td></tr>
+              <tr data-group="rbqm"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/resource-optimizer</code></td><td><code>rbqm_routes.py</code></td><td><code>studyId=SYN-STUDY-OPT-001</code>、正整数 <code>maxSignals</code>；6×3 精确基准与硬约束寻优；非注册基准或非法预算 422，低于保底 <code>feasible: false</code>。</td></tr>
+
+              <!-- threshold_source_routes.py (3) -->
+              <tr data-group="threshold"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/risks/{risk_id}/threshold-sources</code></td><td><code>threshold_source_routes.py</code></td><td>只读；按单条风险并列展示 CtQ 计划文件列与 RBQM 绑定版本列，缺侧标记 <code>缺口</code>，<code>autoSelected: false</code>。</td></tr>
+              <tr data-group="threshold"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/threshold-sources/audit-checklist</code></td><td><code>threshold_source_routes.py</code></td><td>必填 <code>studyId</code>（已知 <code>SYN-*</code>），可选 <code>diffCategory</code>、<code>export=true</code>、<code>format=json|markdown</code>（须伴随 <code>export=true</code>）；编码/重复/未知参数 422。</td></tr>
+              <tr data-group="threshold"><td><span class="method m-get">GET</span></td><td><code>/api/rbqm/threshold-sources/audit-checklist/export</code></td><td><code>threshold_source_routes.py</code></td><td>必填 <code>studyId</code>，可选 <code>diffCategory</code>、<code>format=json|markdown</code>；<code>markdown</code> 返回 <code>text/markdown</code>。</td></tr>
+
+              <!-- trial/server.py (4) -->
+              <tr data-group="trial"><td><span class="method m-get">GET/HEAD</span></td><td><code>/</code></td><td><code>trial/server.py</code></td><td>受控试用入口；强制 <code>RBM_TRIAL_PASSWORD</code>（Basic/Bearer），返回只读合成试用页（<code>Cache-Control: no-store</code>）。</td></tr>
+              <tr data-group="trial"><td><span class="method m-get">GET/HEAD</span></td><td><code>/trial</code></td><td><code>trial/server.py</code></td><td>受控试用入口同页（鉴权同上，未授权 401）。</td></tr>
+              <tr data-group="trial"><td><span class="method m-get">GET/HEAD</span></td><td><code>/trial/</code></td><td><code>trial/server.py</code></td><td>受控试用入口同页（鉴权同上，写方法 405）。</td></tr>
+              <tr data-group="trial"><td><span class="method m-get">GET/HEAD</span></td><td><code>/api/rbqm/risks/RSK-KRI-101</code></td><td><code>trial/server.py</code></td><td>受控试用唯一放行的合成记录只读读取（研究 <code>SYN-STUDY-001</code>，中心 <code>SYN-SITE-101</code>）；白名单外路径 404。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="markdown-contract">
+        <h2>6. 导出接口 Markdown 响应协议对照 <span class="pill pill-warn">双形态区分</span></h2>
+        <div class="callout">
+          <strong>集成注意：</strong>6 个支持 <code>format=markdown</code>（仅接受小写字面量）的导出端点中，前 4 个直接返回 <code>text/markdown; charset=utf-8</code> 原文，而复盘相关的 2 个端点返回 <code>application/json</code> 包装对象（正文位于 <code>markdown</code> 字段）。调用方必须按端点分别解析。
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>端点</th>
+                <th><code>format=json</code>（默认）</th>
+                <th><code>format=markdown</code> 实际 <code>Content-Type</code> 与响应体</th>
+                <th>附件文件名</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>GET /api/ctq/versions/{version_id}/export</code></td>
+                <td><code>application/json</code>（归档文档）</td>
+                <td><code>text/markdown; charset=utf-8</code>（纯文本正文）</td>
+                <td><code>ctq-plan-{token}.{json|md}</code></td>
+              </tr>
+              <tr>
+                <td><code>GET /api/rbqm/capa/evidence-readiness</code></td>
+                <td><code>application/json</code>（RBQM envelope）</td>
+                <td><code>text/markdown; charset=utf-8</code>（纯文本正文）</td>
+                <td><code>rbm-synthetic-capa-evidence-{scope}[-{readiness}].md</code></td>
+              </tr>
+              <tr>
+                <td><code>GET /api/rbqm/resource-optimizer/budget-brief</code></td>
+                <td><code>application/json</code>（RBQM envelope）</td>
+                <td><code>text/markdown; charset=utf-8</code>（纯文本正文）</td>
+                <td><code>rbm-synthetic-budget-brief-{studyId}.md</code></td>
+              </tr>
+              <tr>
+                <td><code>GET /api/rbqm/threshold-sources/audit-checklist/export</code></td>
+                <td><code>application/json</code>（核对文档）</td>
+                <td><code>text/markdown; charset=utf-8</code>（纯文本正文）</td>
+                <td><code>rbqm-threshold-source-audit-{studyId}.{json|md}</code></td>
+              </tr>
+              <tr>
+                <td><code>GET /api/rbqm/review-summary</code></td>
+                <td><code>application/json</code>（RBQM envelope）</td>
+                <td><code>application/json</code>（<strong>JSON 包装，正文在 <code>markdown</code> 字段</strong>）</td>
+                <td><code>rbm-synthetic-review-gap-checklist-{scope}.md</code></td>
+              </tr>
+              <tr>
+                <td><code>GET /api/rbqm/reviews/{subject_id}/export</code></td>
+                <td><code>application/json</code>（单条复盘文档）</td>
+                <td><code>application/json</code>（<strong>JSON 包装，正文在 <code>markdown</code> 字段</strong>）</td>
+                <td><code>rbqm-review-{safe_name}.{json|md}</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="security-boundaries">
+        <h2>7. 三层“只读”与安全边界</h2>
+        <div class="two-col">
+          <div class="layer-box">
+            <h3>层级 1：进程与协议级只读隔离（硬边界）</h3>
+            <ul>
+              <li><code>install_server_bind_guard()</code>：旧入口 <code>uvicorn src.api.main:app</code> 严禁监听 <code>0.0.0.0</code> / <code>::</code> / 非回环地址，连同 <code>--reload</code> 与多 worker 在开套接字前拒绝启动。</li>
+              <li><code>ReadOnlyOffLoopback</code> 中间件：若请求落在非回环套接字，直接切换至 <code>build_trial_app</code> 鉴权与 4 路径只读白名单，不暴露演示写接口。</li>
+              <li><code>python -m src.trial</code>（<code>rbm-synthetic-trial</code>）：仅通过环境变量 <code>RBM_TRIAL_PASSWORD</code> 鉴权（Basic/Bearer，401/405/404 强拦截）；安装/回滚脚本 <code>scripts/rbm_trial_release.py</code> 限定端口 <code>8611</code> 并只读校验 <code>8600</code>（GigaTIME）与 <code>8602</code>。</li>
+            </ul>
+          </div>
+          <div class="layer-box">
+            <h3>层级 2：本地演示与离线回退边界</h3>
+            <ul>
+              <li>本机回环启动的 <code>uvicorn src.api.main:app</code> 无登录鉴权；<code>operator</code> 仅为记录文本而非身份认证。</li>
+              <li><code>/api/ctq/*</code>、<code>/api/rbqm/*</code>、<code>/api/rbqm/threshold-sources/*</code> 默认严格失败关闭（fail-closed）；仅显式开启 <code>VITE_RBQM_STATIC_FALLBACK=1</code> 时启用带 <code>fallbackActive: true</code> 的同口径离线静态演示。</li>
+            </ul>
+            <h3>层级 3：前端追溯视图级只读边界</h3>
+            <ul>
+              <li><code>/ctq-plan?studyCode=&amp;versionId=</code>、<code>/thresholds?studyId=&amp;configVersion=</code> 与 <code>/?auditReview=1&amp;...</code> 仅做只读追溯，非法/跨研究/编码参数立即拒绝，不回退默认研究或默认版本。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="ci-pages">
+        <h2>8. CI 门禁与 GitHub Pages 发布条件</h2>
+        <ul>
+          <li><strong>CI 双作业（<code>.github/workflows/ci.yml</code>）</strong>：<code>pull_request</code> 与 push <code>main</code> 均执行 <code>backend</code>（Python 3.12 + <code>pytest</code>）与 <code>frontend</code>（Node 20 + <code>npm ci</code> + <code>tsc --noEmit</code> + <code>vitest run</code> + <code>npm run blackbox</code> + <code>npm run build</code>）。</li>
+          <li><strong>Pages 发布门禁（<code>.github/workflows/deploy.yml</code> + <code>scripts/pages_deploy_gate.py</code>）</strong>：仅在 <code>CI</code> 对 <code>main</code> 全绿且 <code>gate</code>、上传前、发布前三处核对目标 SHA 仍等于当时 <code>main</code> 时，才发布 <code>frontend/dist</code>。PR 检查、失败/取消/跳过或过时提交均不发布。</li>
+          <li><strong>最近一次 Pages 部署收据</strong>：<code>https://qitong.github.io/RBM/</code> · <code>main@3454aa5b97a97c80e8f7d38e49c0a6450f03243e</code> · Deployment ID <code>8835333519</code>（2026-12-25T03:07:10Z，<code>github-pages</code>）。</li>
+          <li><strong>回滚策略</strong>：在 <code>main</code> 上还原对应合并提交，待该新提交通过完整 <code>main</code> CI 后，Pages 自动回退至上一版静态前端。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const searchInput = document.getElementById('api-search');
+      const groupSelect = document.getElementById('api-group');
+      const countEl = document.getElementById('api-count');
+      const rows = Array.from(document.querySelectorAll('#api-table tbody tr'));
+
+      function applyFilter() {
+        const keyword = (searchInput.value || '').trim().toLowerCase();
+        const group = groupSelect.value;
+        let visible = 0;
+        for (const row of rows) {
+          const matchGroup = group === 'ALL' || row.getAttribute('data-group') === group;
+          const matchText = !keyword || row.textContent.toLowerCase().includes(keyword);
+          const show = matchGroup && matchText;
+          row.classList.toggle('hidden-row', !show);
+          if (show) visible += 1;
+        }
+        countEl.textContent = `显示 ${visible} / ${rows.length} 条`;
+      }
+
+      searchInput.addEventListener('input', applyFilter);
+      groupSelect.addEventListener('change', applyFilter);
+      applyFilter();
+    })();
+  </script>
+</body>
+</html>
