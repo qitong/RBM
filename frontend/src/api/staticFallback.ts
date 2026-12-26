@@ -29,6 +29,8 @@ export function isStaticFallbackAllowedPath(path: string): boolean {
   return pathname === '/api/rbqm' || pathname.startsWith('/api/rbqm/')
 }
 
+const HTML_DOCUMENT_PREFIX_RE = /^<(?:!doctype\s+html\b|html(?:\s|>))/i
+
 /**
  * Identifies a static-host HTTP 404 HTML response (e.g. GitHub Pages serving
  * 404.html when no API server exists).
@@ -37,29 +39,26 @@ export function isStaticFallbackAllowedPath(path: string): boolean {
  * - Only HTTP 404 qualifies (never 422, 500, 502, 503, etc.).
  * - application/json (or *+json) responses never qualify.
  * - Empty or whitespace-only responses never qualify.
- * - JSON-shaped payloads ({...} / [...]) never qualify even if Content-Type is omitted.
- * - Requires text/html Content-Type or an explicit HTML document prefix.
+ * - Plain-text bodies (e.g. "Not Found") and JSON-shaped payloads ({...} / [...])
+ *   never qualify, even if Content-Type is text/html.
+ * - Trimmed body MUST start with an HTML document prefix (<!doctype html / <html)
+ *   AND Content-Type must be text/html or absent.
  */
 export function isStaticHost404HtmlResponse(
   res: Pick<Response, 'status' | 'headers'>,
   bodyText: string,
 ): boolean {
   if (res.status !== 404) return false
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase().trim()
   if (contentType.includes('application/json') || contentType.includes('+json')) {
     return false
   }
   const trimmed = bodyText.trim()
   if (trimmed.length === 0) return false
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) return false
+  if (!HTML_DOCUMENT_PREFIX_RE.test(trimmed)) return false
 
-  if (contentType.includes('text/html')) {
-    return true
-  }
-  if (contentType === '' && /^<(?:!doctype\s+html\b|html(?:\s|>))/i.test(trimmed)) {
-    return true
-  }
-  return false
+  return contentType === '' || contentType.includes('text/html')
 }
 
 export function shouldFallbackOnStaticHostResponse(

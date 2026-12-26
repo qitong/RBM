@@ -1,4 +1,8 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ApiError, apiGetStrict, apiSendStrict } from '../src/api/client'
 import {
@@ -38,6 +42,11 @@ function handleRequest(req: IncomingMessage, res: ServerResponse) {
   if (url.includes('RSK-JSON-422') || url.includes('SYN-JSON-422')) {
     res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ ok: false, code: 'VALIDATION_ERROR', message: 'real backend 422' }))
+    return
+  }
+  if (url.includes('RSK-PLAIN-TEXT-404')) {
+    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end('Not Found')
     return
   }
   if (url.includes('RSK-EMPTY-404')) {
@@ -140,7 +149,9 @@ describe('GitHub Pages static-host HTTP 404 HTML fallback blackbox contract', ()
     await expect(fetchCapaEvidenceMarkdown('SYN-JSON-404', null)).rejects.toMatchObject({ status: 404 })
     await expect(fetchCapaEvidenceMarkdown('SYN-JSON-422', null)).rejects.toMatchObject({ status: 422 })
 
-    // 3) Flag ON + empty 404 or HTTP 500 -> fail closed
+    // 3) Flag ON + plain-text text/html 404, empty 404, or HTTP 500 -> fail closed
+    await expect(apiGetStrict('/api/rbqm/risks/RSK-PLAIN-TEXT-404')).rejects.toMatchObject({ status: 404 })
+    await expect(fetchReviewMarkdownExport('RSK-PLAIN-TEXT-404')).rejects.toMatchObject({ status: 404 })
     await expect(apiGetStrict('/api/rbqm/risks/RSK-EMPTY-404')).rejects.toMatchObject({ status: 404 })
     await expect(apiGetStrict('/api/rbqm/risks/RSK-HTTP-500')).rejects.toMatchObject({ status: 500 })
 
@@ -151,5 +162,60 @@ describe('GitHub Pages static-host HTTP 404 HTML fallback blackbox contract', ()
 
     // Zero fallback JSON fetches occurred during any fail-closed probe
     expect(recordedRequests.some((req) => req.url.includes('rbqm-offline.json'))).toBe(false)
+  })
+
+  it('verify_pages_dist.mjs rejects any tampered non-SYN studyId (e.g. PATIENT-REAL-001) in rbqm-offline.json', () => {
+    const scriptPath = path.resolve(import.meta.dirname, '../../scripts/verify_pages_dist.mjs')
+    const tmpDist = mkdtempSync(path.join(tmpdir(), 'rbm-pages-smoke-'))
+    try {
+      mkdirSync(path.join(tmpDist, 'assets'), { recursive: true })
+      mkdirSync(path.join(tmpDist, 'api'), { recursive: true })
+      const validHtml = [
+        '<!doctype html><html><head>',
+        '<meta name="rbqm-static-fallback" content="1" />',
+        '<script type="module" src="/RBM/assets/index.js"></script>',
+        '</head><body><div id="root"></div></body></html>',
+      ].join('\n')
+      writeFileSync(path.join(tmpDist, 'index.html'), validHtml)
+      writeFileSync(path.join(tmpDist, '404.html'), validHtml)
+      writeFileSync(
+        path.join(tmpDist, 'assets', 'index.js'),
+        'const marker = ["api/rbqm-offline.json","fallbackActive","离线静态合成回退模式（fallbackActive）","VITE_RBQM_STATIC_FALLBACK=1"];',
+      )
+      writeFileSync(path.join(tmpDist, 'api', 'rbqm-offline.json'), JSON.stringify(offlineSnapshot))
+
+      const okOut = execFileSync(process.execPath, [scriptPath, '--dist', tmpDist, '--base', '/RBM/'], {
+        encoding: 'utf8',
+      })
+      const parsed = JSON.parse(okOut) as { ok: boolean; validatedStudyIds: number; validatedSiteIds: number }
+      expect(parsed.ok).toBe(true)
+      expect(parsed.validatedStudyIds).toBeGreaterThan(0)
+      expect(parsed.validatedSiteIds).toBeGreaterThan(0)
+
+      // Tamper a single studyId to non-SYN-* while other SYN-* strings remain present
+      const tampered = structuredClone(offlineSnapshot) as {
+        datasets: Record<string, unknown>
+      }
+      const risks = tampered.datasets['/api/rbqm/risks'] as Array<{ studyId: string }>
+      risks[0].studyId = 'PATIENT-REAL-001'
+      writeFileSync(path.join(tmpDist, 'api', 'rbqm-offline.json'), JSON.stringify(tampered))
+
+      let exitCode = 0
+      let stderr = ''
+      try {
+        execFileSync(process.execPath, [scriptPath, '--dist', tmpDist, '--base', '/RBM/'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+      } catch (err) {
+        const execErr = err as { status?: number; stderr?: string }
+        exitCode = execErr.status ?? 1
+        stderr = String(execErr.stderr ?? '')
+      }
+      expect(exitCode).not.toBe(0)
+      expect(stderr).toContain('PATIENT-REAL-001')
+    } finally {
+      rmSync(tmpDist, { recursive: true, force: true })
+    }
   })
 })

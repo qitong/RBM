@@ -116,12 +116,21 @@ describe('staticFallback helper & fail-closed contract', () => {
       ),
     ).toBe(true)
 
-    // Real backend JSON 404 / 422 / empty 404 / 5xx must NEVER qualify
+    // Real backend JSON 404 / plain-text text/html 404 / 422 / empty 404 / 5xx must NEVER qualify
     const json404 = jsonErrorResponse(404, { ok: false, code: 'NOT_FOUND' })
     expect(isStaticHost404HtmlResponse(json404, JSON.stringify({ ok: false, code: 'NOT_FOUND' }))).toBe(false)
+    expect(isStaticHost404HtmlResponse(html404Response('Not Found'), 'Not Found')).toBe(false)
+    expect(isStaticHost404HtmlResponse(html404Response('  Not Found  '), '  Not Found  ')).toBe(false)
+    expect(isStaticHost404HtmlResponse(html404Response('<div>404</div>'), '<div>404</div>')).toBe(false)
     expect(isStaticHost404HtmlResponse(html404Response(''), '')).toBe(false)
     expect(isStaticHost404HtmlResponse(html404Response('   '), '   ')).toBe(false)
     expect(isStaticHost404HtmlResponse(html404Response('{"ok":false}'), '{"ok":false}')).toBe(false)
+    expect(
+      isStaticHost404HtmlResponse(
+        { status: 404, headers: new Headers({ 'Content-Type': 'text/plain; charset=utf-8' }) },
+        GITHUB_PAGES_404_HTML,
+      ),
+    ).toBe(false)
     expect(
       isStaticHost404HtmlResponse(
         new Response(GITHUB_PAGES_404_HTML, { status: 422, headers: { 'Content-Type': 'text/html' } }),
@@ -247,9 +256,10 @@ describe('staticFallback helper & fail-closed contract', () => {
     await expect(fetchCapaEvidenceMarkdown('REAL-STUDY-01', null)).rejects.toMatchObject({ status: 422 })
   })
 
-  it('SYN fail-closed #3: never falls back on empty 404 or 5xx responses even when flag=1', async () => {
+  it('SYN fail-closed #3: never falls back on plain-text text/html 404, empty 404, or 5xx responses even when flag=1', async () => {
     import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
     const cases = [
+      { label: 'plain-text Not Found with text/html 404', make: () => html404Response('Not Found'), expectedStatus: 404 },
       { label: 'empty 404', make: () => html404Response(''), expectedStatus: 404 },
       {
         label: '500 html',

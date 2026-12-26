@@ -129,10 +129,75 @@ for (const requiredKey of [
     fail(`dist/api/rbqm-offline.json missing required dataset key: ${requiredKey}`)
   }
 }
-const offlineRaw = JSON.stringify(datasets)
-if (!offlineRaw.includes('SYN-')) {
-  fail('dist/api/rbqm-offline.json does not contain SYN-* synthetic identifiers')
+const SYNTHETIC_ID_RE = /^SYN-[A-Za-z0-9-]+$/
+
+function validateSyntheticIdentifiers(datasetsObj) {
+  let validatedStudyIds = 0
+  let validatedSiteIds = 0
+
+  for (const key of Object.keys(datasetsObj)) {
+    try {
+      const parsed = new URL(key, 'http://rbm.local')
+      for (const value of parsed.searchParams.getAll('studyId')) {
+        if (value !== 'ALL' && !SYNTHETIC_ID_RE.test(value)) {
+          fail(`non-synthetic studyId query param "${value}" in dataset key "${key}"`)
+        }
+        if (value !== 'ALL') validatedStudyIds += 1
+      }
+    } catch {
+      fail(`malformed dataset route key "${key}" in dist/api/rbqm-offline.json`)
+    }
+  }
+
+  function walk(node, jsonPath) {
+    if (Array.isArray(node)) {
+      node.forEach((item, idx) => walk(item, `${jsonPath}[${idx}]`))
+      return
+    }
+    if (node === null || typeof node !== 'object') return
+
+    for (const [key, value] of Object.entries(node)) {
+      const nextPath = `${jsonPath}.${key}`
+      if (key === 'studyId' || key === 'studyCode') {
+        if (typeof value !== 'string' || !SYNTHETIC_ID_RE.test(value)) {
+          fail(`non-synthetic ${key} "${String(value)}" at ${nextPath}`)
+        }
+        validatedStudyIds += 1
+      } else if (key === 'studyFilter') {
+        if (value !== null && value !== 'ALL' && (typeof value !== 'string' || !SYNTHETIC_ID_RE.test(value))) {
+          fail(`non-synthetic studyFilter "${String(value)}" at ${nextPath}`)
+        }
+        if (typeof value === 'string' && value !== 'ALL') validatedStudyIds += 1
+      } else if (key === 'availableStudies') {
+        if (!Array.isArray(value)) {
+          fail(`availableStudies is not an array at ${nextPath}`)
+        }
+        for (let i = 0; i < value.length; i += 1) {
+          const item = value[i]
+          if (typeof item !== 'string' || !SYNTHETIC_ID_RE.test(item)) {
+            fail(`non-synthetic study identifier "${String(item)}" at ${nextPath}[${i}]`)
+          }
+          validatedStudyIds += 1
+        }
+      } else if (key === 'siteId') {
+        if (value !== null && (typeof value !== 'string' || !SYNTHETIC_ID_RE.test(value))) {
+          fail(`non-synthetic siteId "${String(value)}" at ${nextPath}`)
+        }
+        if (typeof value === 'string') validatedSiteIds += 1
+      }
+      walk(value, nextPath)
+    }
+  }
+
+  walk(datasetsObj, 'datasets')
+
+  if (validatedStudyIds === 0) {
+    fail('dist/api/rbqm-offline.json contains zero validated SYN-* study identifiers')
+  }
+  return { validatedStudyIds, validatedSiteIds }
 }
+
+const syntheticStats = validateSyntheticIdentifiers(datasets)
 
 // Verify compiled JS bundle retains static fallback runtime paths (not dead-code eliminated)
 const assetsDir = path.join(dist, 'assets')
@@ -180,6 +245,8 @@ console.log(
     htmlFiles: ['index.html', '404.html'],
     jsBundleCount: jsFiles.length,
     offlineDatasetCount: Object.keys(datasets).length,
+    validatedStudyIds: syntheticStats.validatedStudyIds,
+    validatedSiteIds: syntheticStats.validatedSiteIds,
     checkedTextFiles: allFiles.filter((f) => textExts.has(path.extname(f).toLowerCase())).length,
   }),
 )
