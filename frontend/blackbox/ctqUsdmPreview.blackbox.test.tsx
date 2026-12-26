@@ -6,7 +6,7 @@ import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { useState, type ReactNode } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import CtqPrelude from '../src/components/CtqPrelude'
@@ -157,7 +157,9 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     fireEvent.click(screen.getByRole('button', { name: '批准所选' }))
 
     await waitFor(() => expect(screen.getByText('已写入版本 MP-0001')).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByText(/研究 SYN-USDM-DEMO-001/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
+    const activeSection = screen.getByRole('heading', { name: '生效监测计划' }).closest('section') as HTMLElement
+    expect(within(activeSection).getByText(/研究 SYN-USDM-DEMO-001/)).toBeInTheDocument()
 
     const rbqmAfterApprove = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
     expect(rbqmAfterApprove.json).toEqual(rbqmBefore.json)
