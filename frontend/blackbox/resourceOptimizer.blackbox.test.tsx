@@ -6,10 +6,11 @@ import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { useState, type ReactNode } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ResourceOptimizer from '../src/components/ResourceOptimizer'
 import {
+  budgetBriefFilename,
   evaluateBudgetBriefStatic,
   renderBudgetBriefMarkdown,
 } from '../src/rbqm/budgetBriefStatic'
@@ -24,6 +25,8 @@ const PROTOCOL_FIXTURE = path.join(BACKEND, 'tests', 'fixtures', 'synthetic_mist
 const nativeFetch = globalThis.fetch.bind(globalThis)
 type MarkdownFault = 'live' | '500' | 'network' | '422'
 let markdownFault: MarkdownFault = 'live'
+let markdownInterceptor: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
+let recordedFetchMethods: string[] = []
 
 function requestUrl(input: RequestInfo | URL): string {
   return typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -34,6 +37,28 @@ function isMarkdownBriefRequest(raw: string): boolean {
   return parsed.pathname.endsWith('/budget-brief') && parsed.searchParams.get('format') === 'markdown'
 }
 
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let settled = false
+  const promise = new Promise<T>((res) => {
+    resolve = (value) => {
+      settled = true
+      res(value)
+    }
+  })
+  return { promise, resolve, isSettled: () => settled }
+}
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text()
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read Blob'))
+    reader.readAsText(blob)
+  })
+}
+
 function stubDownloads() {
   if (typeof URL.createObjectURL !== 'function') {
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: () => 'blob:budget-brief-bb' })
@@ -41,10 +66,20 @@ function stubDownloads() {
   if (typeof URL.revokeObjectURL !== 'function') {
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: () => undefined })
   }
-  const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:budget-brief-bb')
+  let counter = 0
+  const blobsByUrl = new Map<string, Blob>()
+  const records: Array<{ download: string; href: string }> = []
+  const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+    counter += 1
+    const url = `blob:budget-brief-bb-${counter}`
+    if (obj instanceof Blob) blobsByUrl.set(url, obj)
+    return url
+  })
   const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
-  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-  return { createObjectUrl, revokeObjectUrl, anchorClick }
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    records.push({ download: this.download, href: this.href })
+  })
+  return { createObjectUrl, revokeObjectUrl, anchorClick, blobsByUrl, records }
 }
 
 function freePort(): Promise<number> {
@@ -97,6 +132,17 @@ async function send(port: number, method: string, pathname: string, body?: unkno
   return { status: res.status, json }
 }
 
+async function snapshotStores(port: number, planFile: string) {
+  return {
+    ctqActive: (await send(port, 'GET', '/api/ctq/active')).json,
+    ctqFile: existsSync(planFile) ? readFileSync(planFile, 'utf8') : null,
+    rbqmThresholds: (await send(port, 'GET', '/api/rbqm/thresholds')).json,
+    rbqmRisks: (await send(port, 'GET', '/api/rbqm/risks')).json,
+    rbqmCandidates: (await send(port, 'GET', '/api/rbqm/study-candidates')).json,
+    rbqmAudit: (await send(port, 'GET', '/api/rbqm/audit')).json,
+  }
+}
+
 function Harness({ children }: { children: ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -115,6 +161,10 @@ describe('resource optimizer blackbox integration against live FastAPI', () => {
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
       const raw = requestUrl(input)
       const url = raw.startsWith('http') ? raw : `http://127.0.0.1:${port}${raw}`
+      recordedFetchMethods.push((init?.method ?? 'GET').toUpperCase())
+      if (isMarkdownBriefRequest(url) && markdownInterceptor) {
+        return markdownInterceptor(url, init)
+      }
       if (isMarkdownBriefRequest(url) && markdownFault !== 'live') {
         if (markdownFault === '500') return Promise.resolve(new Response('Internal Server Error', { status: 500 }))
         if (markdownFault === 'network') return Promise.reject(new Error('backend unreachable'))
@@ -135,6 +185,8 @@ describe('resource optimizer blackbox integration against live FastAPI', () => {
 
   afterEach(() => {
     markdownFault = 'live'
+    markdownInterceptor = null
+    recordedFetchMethods = []
     cleanup()
     vi.restoreAllMocks()
   })
@@ -331,5 +383,222 @@ describe('resource optimizer blackbox integration against live FastAPI', () => {
     expect((await send(port, 'GET', '/api/ctq/active')).json).toEqual(ctqActiveBefore.json)
     expect(readFileSync(planFile, 'utf8')).toBe(ctqFileBefore)
     expect((await send(port, 'GET', '/api/rbqm/thresholds')).json).toEqual(rbqmThresholdsBefore.json)
+  }, 20000)
+
+  it('discards a delayed live 200 markdown response from an older budget range (25-27) after switching to and downloading 28-30 without store writeback', async () => {
+    const downloads = stubDownloads()
+    const storesBefore = await snapshotStores(port, planFile)
+    recordedFetchMethods = []
+
+    const oldRequestReady = createDeferred<string>()
+    const releaseOldResponse = createDeferred<void>()
+    const oldHandlerFinished = createDeferred<void>()
+
+    try {
+      render(
+        <Harness>
+          <ResourceOptimizer />
+        </Harness>,
+      )
+
+      expect(await screen.findByTestId('budget-brief-table')).toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '25' } })
+      fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '27' } })
+      fireEvent.change(screen.getByLabelText('预算区间步长'), { target: { value: '1' } })
+      fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('budget-tier-25')).toHaveTextContent('预算不可行')
+        expect(screen.getByTestId('budget-tier-27')).toBeInTheDocument()
+      })
+
+      markdownInterceptor = async (url: string, init?: RequestInit) => {
+        const parsed = new URL(url)
+        if (parsed.searchParams.get('minBudget') === '25' && parsed.searchParams.get('maxBudget') === '27') {
+          const liveOldResponse = await nativeFetch(url, init)
+          expect(liveOldResponse.status).toBe(200)
+          const oldMarkdownPreview = await liveOldResponse.clone().text()
+          oldRequestReady.resolve(oldMarkdownPreview)
+          await releaseOldResponse.promise
+          oldHandlerFinished.resolve()
+          return liveOldResponse
+        }
+        return nativeFetch(url, init)
+      }
+
+      // Trigger 25-27 markdown download; real FastAPI returns HTTP 200, held behind gate
+      fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+      expect(screen.getByTestId('budget-brief-export-markdown')).toBeDisabled()
+      const staleMarkdown = await oldRequestReady.promise
+      expect(staleMarkdown).toContain('- minBudget: 25')
+      expect(staleMarkdown).toContain('- maxBudget: 27')
+      expect(staleMarkdown).toContain('预算不可行')
+
+      // Switch rapidly to 28-30 while 25-27 response is still pending, then complete live 28-30 download
+      fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '28' } })
+      fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '30' } })
+      fireEvent.change(screen.getByLabelText('预算区间步长'), { target: { value: '1' } })
+      fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('budget-tier-28')).toHaveTextContent('预算可行')
+        expect(screen.getByTestId('budget-tier-30')).toHaveTextContent('预算可行')
+      })
+      expect(screen.queryByTestId('budget-tier-25')).not.toBeInTheDocument()
+      expect(screen.getByTestId('budget-brief-export-markdown')).toBeEnabled()
+
+      fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+      await waitFor(() => {
+        expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+      })
+      expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
+      expect(downloads.anchorClick).toHaveBeenCalledTimes(1)
+
+      // Release the delayed live 200 response for 25-27 and drain async handlers
+      await act(async () => {
+        releaseOldResponse.resolve()
+        await oldHandlerFinished.promise
+        await delay(25)
+      })
+
+      // Assert exactly one download (28-30 only), matching filename & live 28-30 JSON parity, no stale overwrite
+      expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
+      expect(downloads.revokeObjectUrl).toHaveBeenCalledTimes(1)
+      expect(downloads.anchorClick).toHaveBeenCalledTimes(1)
+      expect(downloads.records).toHaveLength(1)
+
+      const expectedFilename = budgetBriefFilename('SYN-STUDY-OPT-001')
+      expect(downloads.records[0].download).toBe(expectedFilename)
+      expect(downloads.revokeObjectUrl).toHaveBeenCalledWith(downloads.records[0].href)
+
+      const downloadedBlob = downloads.blobsByUrl.get(downloads.records[0].href)
+      expect(downloadedBlob).toBeDefined()
+      const downloadedMarkdown = await readBlobText(downloadedBlob!)
+      const exportedAt = downloadedMarkdown.split('\n')[2]?.replace('- exportedAt: ', '') ?? ''
+      const brief28to30Query = 'studyId=SYN-STUDY-OPT-001&minBudget=28&maxBudget=30&step=1'
+      const live28to30Json = await send(port, 'GET', `/api/rbqm/resource-optimizer/budget-brief?${brief28to30Query}`)
+      expect(live28to30Json.status).toBe(200)
+      const static28to30 = evaluateBudgetBriefStatic(brief28to30Query)
+      expect(live28to30Json.json.data).toEqual(static28to30)
+      expect(downloadedMarkdown).toBe(renderBudgetBriefMarkdown(static28to30, exportedAt))
+      expect(downloadedMarkdown).toContain('- minBudget: 28')
+      expect(downloadedMarkdown).toContain('- maxBudget: 30')
+      expect(downloadedMarkdown).toContain('- infeasibleTierCount: 0')
+      expect(downloadedMarkdown).not.toContain('- minBudget: 25')
+      expect(downloadedMarkdown).not.toContain('- maxBudget: 27')
+      expect(downloadedMarkdown).not.toContain('预算不可行')
+
+      expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+      expect(screen.queryByTestId('budget-brief-export-error')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('budget-brief-export-retry')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('optimizer-offline-fallback-badge')).not.toBeInTheDocument()
+      expect(screen.getByTestId('budget-brief-export-markdown')).toBeEnabled()
+      expect(screen.getByTestId('budget-tier-30')).toBeInTheDocument()
+      expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+
+      expect(recordedFetchMethods.every((method) => method === 'GET')).toBe(true)
+      expect(await snapshotStores(port, planFile)).toEqual(storesBefore)
+    } finally {
+      if (!releaseOldResponse.isSettled()) releaseOldResponse.resolve()
+    }
+  }, 20000)
+
+  it('discards a delayed 500 markdown error from an older budget range (25-27) after switching to and downloading 28-30 without error overwrite, fallback, or store writeback', async () => {
+    const downloads = stubDownloads()
+    const storesBefore = await snapshotStores(port, planFile)
+    recordedFetchMethods = []
+
+    const oldRequestIntercepted = createDeferred<void>()
+    const releaseOldError = createDeferred<void>()
+    const oldHandlerFinished = createDeferred<void>()
+
+    try {
+      render(
+        <Harness>
+          <ResourceOptimizer />
+        </Harness>,
+      )
+
+      expect(await screen.findByTestId('budget-brief-table')).toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '25' } })
+      fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '27' } })
+      fireEvent.change(screen.getByLabelText('预算区间步长'), { target: { value: '1' } })
+      fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('budget-tier-25')).toHaveTextContent('预算不可行')
+        expect(screen.getByTestId('budget-tier-27')).toBeInTheDocument()
+      })
+
+      markdownInterceptor = async (url: string, init?: RequestInit) => {
+        const parsed = new URL(url)
+        if (parsed.searchParams.get('minBudget') === '25' && parsed.searchParams.get('maxBudget') === '27') {
+          oldRequestIntercepted.resolve()
+          await releaseOldError.promise
+          oldHandlerFinished.resolve()
+          return new Response('Internal Server Error', { status: 500 })
+        }
+        return nativeFetch(url, init)
+      }
+
+      // Trigger 25-27 markdown download that will later resolve with HTTP 500
+      fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+      expect(screen.getByTestId('budget-brief-export-markdown')).toBeDisabled()
+      await oldRequestIntercepted.promise
+
+      // Switch to 28-30 and complete live FastAPI markdown download
+      fireEvent.change(screen.getByLabelText('预算区间下限'), { target: { value: '28' } })
+      fireEvent.change(screen.getByLabelText('预算区间上限'), { target: { value: '30' } })
+      fireEvent.change(screen.getByLabelText('预算区间步长'), { target: { value: '1' } })
+      fireEvent.click(screen.getByRole('button', { name: '生成区间阶梯' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('budget-tier-28')).toHaveTextContent('预算可行')
+        expect(screen.getByTestId('budget-tier-30')).toHaveTextContent('预算可行')
+      })
+      expect(screen.getByTestId('budget-brief-export-markdown')).toBeEnabled()
+
+      fireEvent.click(screen.getByTestId('budget-brief-export-markdown'))
+      await waitFor(() => {
+        expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+      })
+      expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
+      expect(downloads.anchorClick).toHaveBeenCalledTimes(1)
+
+      // Release delayed 500 response for stale 25-27 request and drain microtasks
+      await act(async () => {
+        releaseOldError.resolve()
+        await oldHandlerFinished.promise
+        await delay(25)
+      })
+
+      // Assert stale 500 produces no error alert, does not clear success status, does not fallback, and triggers no extra download
+      expect(screen.queryByTestId('budget-brief-export-error')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('budget-brief-export-retry')).not.toBeInTheDocument()
+      expect(screen.getByTestId('budget-brief-export-status')).toHaveTextContent('已生成 Markdown 简报')
+      expect(screen.queryByTestId('optimizer-offline-fallback-badge')).not.toBeInTheDocument()
+      expect(screen.getByTestId('budget-brief-export-markdown')).toBeEnabled()
+      expect(screen.getByTestId('budget-tier-30')).toBeInTheDocument()
+      expect(screen.getByTestId('optimizer-four-columns')).toBeInTheDocument()
+
+      expect(downloads.createObjectUrl).toHaveBeenCalledTimes(1)
+      expect(downloads.revokeObjectUrl).toHaveBeenCalledTimes(1)
+      expect(downloads.anchorClick).toHaveBeenCalledTimes(1)
+      expect(downloads.records).toHaveLength(1)
+      expect(downloads.records[0].download).toBe(budgetBriefFilename('SYN-STUDY-OPT-001'))
+
+      const downloadedBlob = downloads.blobsByUrl.get(downloads.records[0].href)
+      expect(downloadedBlob).toBeDefined()
+      const downloadedMarkdown = await readBlobText(downloadedBlob!)
+      const exportedAt = downloadedMarkdown.split('\n')[2]?.replace('- exportedAt: ', '') ?? ''
+      const brief28to30Query = 'studyId=SYN-STUDY-OPT-001&minBudget=28&maxBudget=30&step=1'
+      const live28to30Json = await send(port, 'GET', `/api/rbqm/resource-optimizer/budget-brief?${brief28to30Query}`)
+      expect(live28to30Json.status).toBe(200)
+      expect(downloadedMarkdown).toBe(renderBudgetBriefMarkdown(evaluateBudgetBriefStatic(brief28to30Query), exportedAt))
+      expect(downloadedMarkdown).toContain('- minBudget: 28')
+      expect(downloadedMarkdown).toContain('- maxBudget: 30')
+      expect(downloadedMarkdown).not.toContain('- minBudget: 25')
+
+      expect(recordedFetchMethods.every((method) => method === 'GET')).toBe(true)
+      expect(await snapshotStores(port, planFile)).toEqual(storesBefore)
+    } finally {
+      if (!releaseOldError.isSettled()) releaseOldError.resolve()
+    }
   }, 20000)
 })
