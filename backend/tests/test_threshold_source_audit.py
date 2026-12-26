@@ -1159,15 +1159,34 @@ def test_syn_negative_qtl_malformed_or_missing_metric_and_duplicate_metric_fail_
     assert non_syn.json()["code"] == "INVALID_STUDY_ID"
     assert _snapshot() == before
 
-    # 4. Extraction rejects empty QTL title or empty explicit metric column.
-    bad_title_protocol = PROTOCOL.replace("QTL｜QTL-01｜全研究重要偏离比例｜", "QTL｜QTL-01｜｜", 1)
-    assert client.post("/api/ctq/extract", json={"protocolText": bad_title_protocol}).status_code == 422
-    bad_explicit_metric = PROTOCOL.replace(
-        "QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比",
-        "QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比｜｜   ",
-        1,
-    )
-    assert client.post("/api/ctq/extract", json={"protocolText": bad_explicit_metric}).status_code == 422
+    # 4. Extraction rejects empty QTL title or malformed/blank explicit metric columns.
+    qtl_base = "QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比"
+    bad_qtl_lines = [
+        "QTL｜QTL-01｜｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比",
+        f"{qtl_base}｜｜",
+        f"{qtl_base}｜｜   ",
+        f"{qtl_base}｜｜metric=",
+        f"{qtl_base}｜｜metric=   ",
+        f"{qtl_base}｜OTHER｜metric=   ",
+        f"{qtl_base}｜metric=",
+        f"{qtl_base}｜metric=   ",
+        f"{qtl_base}｜｜ study_discontinuation_rate ",
+        f"{qtl_base}｜｜metric= study_discontinuation_rate",
+        f"{qtl_base}｜｜  metric=study_discontinuation_rate",
+    ]
+    for bad_line in bad_qtl_lines:
+        bad_protocol = PROTOCOL.replace(qtl_base, bad_line, 1)
+        res = client.post("/api/ctq/extract", json={"protocolText": bad_protocol})
+        assert res.status_code == 422, (bad_line, res.status_code, res.text)
+        assert res.json()["code"] == "MALFORMED_CANDIDATE"
+
+    # Valid explicit metric= syntax succeeds deterministically.
+    explicit_ok = client.post("/api/ctq/extract", json={
+        "protocolText": PROTOCOL.replace(qtl_base, f"{qtl_base}｜metric=study_discontinuation_rate", 1),
+    })
+    assert explicit_ok.status_code == 200, explicit_ok.text
+    explicit_qtl = next(item for item in explicit_ok.json()["candidates"] if item["id"] == "QTL-01")
+    assert explicit_qtl["metric"] == "study_discontinuation_rate"
 
     # 5. Approving two QTLs that map to the same canonical metric fails closed with 422.
     dup_qtl_protocol = (

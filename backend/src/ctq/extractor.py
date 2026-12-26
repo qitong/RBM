@@ -57,6 +57,11 @@ KNOWN_QTL_METRICS = {
 }
 
 _UNSET = object()
+_EXPLICIT_METRIC_PREFIXES = ("metric=", "metric:", "metric：")
+
+
+def _has_explicit_metric_prefix(value: str) -> bool:
+    return value.lstrip().lower().startswith(_EXPLICIT_METRIC_PREFIXES)
 
 
 def resolve_qtl_metric(title: object, metric: object = _UNSET) -> str | None:
@@ -72,15 +77,26 @@ def resolve_qtl_metric(title: object, metric: object = _UNSET) -> str | None:
         if not isinstance(metric, str):
             return None
         stripped = metric.strip()
-        if not stripped or metric != stripped:
+        if not stripped or metric != stripped or _has_explicit_metric_prefix(metric):
             return None
         return metric
     if not isinstance(title, str):
         return None
     stripped = title.strip()
-    if not stripped or title != stripped:
+    if not stripped or title != stripped or _has_explicit_metric_prefix(title):
         return None
     return KNOWN_QTL_METRICS.get(stripped, stripped)
+
+
+def _extract_explicit_qtl_metric(raw_token: str) -> str | None:
+    """Parse an explicit QTL metric column without stripping malformed whitespace."""
+    lowered = raw_token.lower()
+    for prefix in _EXPLICIT_METRIC_PREFIXES:
+        if lowered.startswith(prefix):
+            return resolve_qtl_metric(None, raw_token[len(prefix):])
+    if _has_explicit_metric_prefix(raw_token):
+        return None
+    return resolve_qtl_metric(None, raw_token)
 
 
 class ExtractionError(Exception):
@@ -128,7 +144,7 @@ def extract_protocol(protocol_text: str) -> dict:
         kind = _kind_of(line)
         if kind is None:
             continue
-        candidates.append(_parse_line(kind, line, line_no, seen_ids))
+        candidates.append(_parse_line(kind, line, line_no, seen_ids, raw_line=raw_line))
 
     if not candidates:
         raise ExtractionError("NO_CANDIDATES", "未识别到关键数据、CtQ 或 QTL/KRI 候选")
@@ -174,8 +190,16 @@ def _kind_of(line: str) -> str | None:
     return None
 
 
-def _parse_line(kind: str, line: str, line_no: int, seen_ids: set[str]) -> dict:
-    parts = [part.strip() for part in line.split("｜")]
+def _parse_line(
+    kind: str,
+    line: str,
+    line_no: int,
+    seen_ids: set[str],
+    *,
+    raw_line: str | None = None,
+) -> dict:
+    raw_parts = (line if raw_line is None else raw_line).split("｜")
+    parts = [part.strip() for part in raw_parts]
     try:
         if kind == "critical_data":
             _need(len(parts) >= 5, line_no)
@@ -230,14 +254,19 @@ def _parse_line(kind: str, line: str, line_no: int, seen_ids: set[str]) -> dict:
                 "unit": parts[7],
             }
         else:
-            _need(len(parts) >= 6, line_no)
+            _need(len(raw_parts) >= 6, line_no)
+            _need(len(raw_parts) <= 8, line_no)
             _need(bool(parts[2]), line_no)
             cap = _labeled_number(parts[4], "建议上限", line_no)
-            category = _category(parts[6], line_no) if len(parts) >= 7 and parts[6] else None
-            if len(parts) >= 8:
-                metric = resolve_qtl_metric(parts[2], parts[7])
+            if len(raw_parts) == 7 and _has_explicit_metric_prefix(raw_parts[6]):
+                category = None
+                metric = _extract_explicit_qtl_metric(raw_parts[6])
             else:
-                metric = resolve_qtl_metric(parts[2])
+                category = _category(parts[6], line_no) if len(raw_parts) >= 7 and parts[6] else None
+                if len(raw_parts) >= 8:
+                    metric = _extract_explicit_qtl_metric(raw_parts[7])
+                else:
+                    metric = resolve_qtl_metric(parts[2])
             if metric is None:
                 raise ExtractionError("MALFORMED_CANDIDATE", f"第 {line_no} 行 QTL 缺少有效指标标识，未生成计划")
             parsed = {

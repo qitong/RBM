@@ -120,8 +120,11 @@ def ctq_plan_column(risk: dict[str, Any], versions: list[dict[str, Any]]) -> dic
                 continue
             for item in version.get("studyQtls") or []:
                 if not isinstance(item, dict):
-                    continue
-                if _stored_qtl_metric(item) != metric:
+                    _incomplete("studyQtls")
+                stored_metric = _stored_qtl_metric(item)
+                if stored_metric is None:
+                    _incomplete("metric")
+                if stored_metric != metric:
                     continue
                 parsed = _complete(item)
                 if parsed is None:
