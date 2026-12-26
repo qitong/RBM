@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { ApiError } from '../api/client'
@@ -592,6 +592,294 @@ describe('CapaEvidenceBoard', () => {
     await waitFor(() => expect(blobs).toHaveLength(1))
     expect(await blobs[0].text()).toBe(allMarkdown)
     expect(screen.queryByTestId('capa-evidence-export-error')).not.toBeInTheDocument()
+  })
+
+  it('discards a stale JSON 200 export after switching study and downloads only the latest study export', async () => {
+    const downloads: Array<{ filename: string; blob: Blob }> = []
+    let latestBlob: Blob | null = null
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      latestBlob = value as Blob
+      return `blob:capa-${downloads.length}`
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      if (latestBlob) downloads.push({ filename: this.download, blob: latestBlob })
+    })
+
+    let resolveOldExport!: (response: Response) => void
+    let resolveNewExport!: (response: Response) => void
+    const oldExportPromise = new Promise<Response>((resolve) => { resolveOldExport = resolve })
+    const newExportPromise = new Promise<Response>((resolve) => { resolveNewExport = resolve })
+    let allJsonRequests = 0
+    let studyOneJsonRequests = 0
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(raw, 'http://localhost')
+      const studyId = url.searchParams.get('studyId') ?? 'ALL'
+      const readinessValues = url.searchParams.getAll('readiness')
+      const readiness = readinessValues.length === 0 ? null : readinessValues
+      const data = evaluateCapaEvidenceStatic(studyId, readiness)
+      const okResponse = () => jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: data.disclaimer,
+        data,
+      })
+      if (studyId === 'ALL') {
+        allJsonRequests += 1
+        if (allJsonRequests === 2) return oldExportPromise
+      }
+      if (studyId === 'SYN-STUDY-001') {
+        studyOneJsonRequests += 1
+        if (studyOneJsonRequests === 2) return newExportPromise
+      }
+      return Promise.resolve(okResponse())
+    }))
+
+    renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+
+    const jsonButton = screen.getByRole('button', { name: '导出闭环待办 JSON' })
+    const markdownButton = screen.getByRole('button', { name: '导出闭环待办 Markdown' })
+
+    fireEvent.click(jsonButton)
+    expect(jsonButton).toBeDisabled()
+    expect(markdownButton).toBeDisabled()
+
+    fireEvent.change(screen.getByTestId('capa-evidence-study'), { target: { value: 'SYN-STUDY-001' } })
+    await waitFor(() => expect(screen.getByTestId('capa-kpi-openRiskCount')).toHaveTextContent('4'))
+    expect(jsonButton).toBeEnabled()
+    expect(markdownButton).toBeEnabled()
+
+    fireEvent.click(jsonButton)
+    expect(jsonButton).toBeDisabled()
+
+    const allData = evaluateCapaEvidenceStatic('ALL', null)
+    await act(async () => {
+      resolveOldExport(jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: allData.disclaimer,
+        data: allData,
+      }))
+      await Promise.resolve()
+    })
+
+    expect(downloads).toHaveLength(0)
+    expect(jsonButton).toBeDisabled()
+    expect(screen.queryByTestId('capa-evidence-export-error')).not.toBeInTheDocument()
+
+    const studyOneData = evaluateCapaEvidenceStatic('SYN-STUDY-001', null)
+    await act(async () => {
+      resolveNewExport(jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: studyOneData.disclaimer,
+        data: studyOneData,
+      }))
+    })
+
+    await waitFor(() => expect(downloads).toHaveLength(1))
+    expect(downloads[0].filename).toBe('rbm-synthetic-capa-evidence-SYN-STUDY-001.json')
+    const parsed = JSON.parse(await downloads[0].blob.text()) as { studyFilter: string }
+    expect(parsed.studyFilter).toBe('SYN-STUDY-001')
+    expect(jsonButton).toBeEnabled()
+    expect(screen.queryByTestId('capa-evidence-export-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('capa-evidence-offline-badge')).not.toBeInTheDocument()
+  })
+
+  it('discards a stale Markdown export failure after changing gap filters without overwriting current loading or error state', async () => {
+    const downloads: Array<{ filename: string; blob: Blob }> = []
+    let latestBlob: Blob | null = null
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      latestBlob = value as Blob
+      return `blob:capa-md-${downloads.length}`
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      if (latestBlob) downloads.push({ filename: this.download, blob: latestBlob })
+    })
+
+    let rejectOldMarkdown!: (reason?: unknown) => void
+    let resolveNewMarkdown!: (response: Response) => void
+    const oldMarkdownPromise = new Promise<Response>((_resolve, reject) => { rejectOldMarkdown = reject })
+    const newMarkdownPromise = new Promise<Response>((resolve) => { resolveNewMarkdown = resolve })
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(raw, 'http://localhost')
+      const studyId = url.searchParams.get('studyId') ?? 'ALL'
+      const readinessValues = url.searchParams.getAll('readiness')
+      const readiness = readinessValues.length === 0 ? null : readinessValues
+      if (url.searchParams.get('format') === 'markdown') {
+        return readiness === null ? oldMarkdownPromise : newMarkdownPromise
+      }
+      const data = evaluateCapaEvidenceStatic(studyId, readiness)
+      return Promise.resolve(jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: data.disclaimer,
+        data,
+      }))
+    }))
+
+    renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+
+    const markdownButton = screen.getByRole('button', { name: '导出闭环待办 Markdown' })
+    fireEvent.click(markdownButton)
+    expect(markdownButton).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('capa-evidence-gap-missing_root_cause'))
+    await waitFor(() => expect(screen.getByTestId('capa-evidence-filter-context')).toHaveTextContent('missing_root_cause'))
+    expect(markdownButton).toBeEnabled()
+
+    fireEvent.click(markdownButton)
+    expect(markdownButton).toBeDisabled()
+
+    await act(async () => {
+      rejectOldMarkdown(new Error('stale network failure'))
+      await Promise.resolve()
+    })
+
+    expect(downloads).toHaveLength(0)
+    expect(markdownButton).toBeDisabled()
+    expect(screen.queryByTestId('capa-evidence-export-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('capa-evidence-offline-badge')).not.toBeInTheDocument()
+
+    const filteredData = evaluateCapaEvidenceStatic('ALL', ['missing_root_cause'])
+    const filename = capaEvidenceFilename(filteredData.studyFilter, filteredData.readinessFilter, 'md')
+    await act(async () => {
+      resolveNewMarkdown(new Response(renderCapaEvidenceMarkdown(filteredData, '2026-12-17T03:00:00Z'), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`,
+        },
+      }))
+    })
+
+    await waitFor(() => expect(downloads).toHaveLength(1))
+    expect(downloads[0].filename).toBe('rbm-synthetic-capa-evidence-ALL-missing_root_cause.md')
+    expect(await downloads[0].blob.text()).toContain('- readinessFilter: missing_root_cause')
+    expect(markdownButton).toBeEnabled()
+    expect(screen.queryByTestId('capa-evidence-export-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('capa-evidence-offline-badge')).not.toBeInTheDocument()
+  })
+
+  it('keeps the current filter export error intact when a stale 200 response from an earlier filter arrives later', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ignored')
+    let resolveOldExport!: (response: Response) => void
+    const oldExportPromise = new Promise<Response>((resolve) => { resolveOldExport = resolve })
+    let allJsonRequests = 0
+    let filteredJsonRequests = 0
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(raw, 'http://localhost')
+      const studyId = url.searchParams.get('studyId') ?? 'ALL'
+      const readinessValues = url.searchParams.getAll('readiness')
+      const readiness = readinessValues.length === 0 ? null : readinessValues
+      if (readiness === null) {
+        allJsonRequests += 1
+        if (allJsonRequests === 2) return oldExportPromise
+      } else {
+        filteredJsonRequests += 1
+        if (filteredJsonRequests === 2) {
+          return Promise.resolve(jsonResponse({
+            ok: false,
+            code: 'EXPORT_BLOCKED',
+            message: '当前筛选导出被拒绝',
+          }, 422))
+        }
+      }
+      const data = evaluateCapaEvidenceStatic(studyId, readiness)
+      return Promise.resolve(jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: data.disclaimer,
+        data,
+      }))
+    }))
+
+    renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+
+    const jsonButton = screen.getByRole('button', { name: '导出闭环待办 JSON' })
+    fireEvent.click(jsonButton)
+
+    fireEvent.change(screen.getByTestId('capa-evidence-readiness'), { target: { value: 'missing_owner_capa' } })
+    await waitFor(() => expect(screen.getByTestId('capa-evidence-filter-context')).toHaveTextContent('missing_owner_capa'))
+
+    fireEvent.click(jsonButton)
+    expect(await screen.findByTestId('capa-evidence-export-error')).toHaveTextContent('当前筛选导出被拒绝（EXPORT_BLOCKED）')
+
+    const staleData = evaluateCapaEvidenceStatic('ALL', null)
+    await act(async () => {
+      resolveOldExport(jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: staleData.disclaimer,
+        data: staleData,
+      }))
+      await Promise.resolve()
+    })
+
+    expect(createUrl).not.toHaveBeenCalled()
+    expect(screen.getByTestId('capa-evidence-export-error')).toHaveTextContent('当前筛选导出被拒绝（EXPORT_BLOCKED）')
+    expect(jsonButton).toBeEnabled()
+  })
+
+  it('ignores an in-flight export response after the board unmounts', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unmounted')
+    let resolvePendingMarkdown!: (response: Response) => void
+    const pendingMarkdown = new Promise<Response>((resolve) => { resolvePendingMarkdown = resolve })
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(raw, 'http://localhost')
+      if (url.searchParams.get('format') === 'markdown') return pendingMarkdown
+      const data = evaluateCapaEvidenceStatic(url.searchParams.get('studyId') ?? 'ALL', null)
+      return Promise.resolve(jsonResponse({
+        ok: true,
+        isSynthetic: true,
+        dataSourceMode: 'synthetic',
+        fallbackActive: false,
+        disclaimer: data.disclaimer,
+        data,
+      }))
+    }))
+
+    const view = renderBoard()
+    await screen.findByTestId('capa-kpi-openRiskCount')
+    fireEvent.click(screen.getByRole('button', { name: '导出闭环待办 Markdown' }))
+    view.unmount()
+
+    await act(async () => {
+      resolvePendingMarkdown(new Response(allMarkdown, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="rbm-synthetic-capa-evidence-ALL.md"',
+        },
+      }))
+      await Promise.resolve()
+    })
+
+    expect(createUrl).not.toHaveBeenCalled()
   })
 })
 
