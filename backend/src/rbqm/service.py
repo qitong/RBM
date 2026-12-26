@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from src.rbqm.bound_threshold import resolve_bound_threshold
@@ -165,6 +166,20 @@ class Store:
     def audits(self) -> dict[str, Any]:
         events = [dict(event) for event in self._state["events"]]
         return {"events": events, "logs": [self._to_log(event) for event in events]}
+
+    def audit_source_snapshot(self) -> dict[str, Any]:
+        """Deep-copied read-only snapshot for dual-store audit aggregation.
+
+        Never advances the clock, never modifies state, and never writes back.
+        """
+        return {
+            "configVersion": self.config_version,
+            "inputBatchHash": self.input_batch_hash,
+            "study": copy.deepcopy(self._state.get("study")),
+            "risks": copy.deepcopy(self._state.get("risks", [])),
+            "studyCandidates": copy.deepcopy(self._state.get("studyCandidates", [])),
+            "events": copy.deepcopy(self._state.get("events", [])),
+        }
 
     def comparison(self) -> dict[str, Any]:
         return self._state["comparison"]
