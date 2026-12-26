@@ -403,17 +403,38 @@ def _ctq_description_and_diff(event: dict[str, Any]) -> tuple[str, dict[str, Any
     return desc, before, after
 
 
+def _parse_required_iso_utc(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def _non_empty_str(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def _collect_ctq_events() -> tuple[list[dict[str, Any]], set[str], str]:
     """Read persisted CtQ events directly from disk with zero writeback or _STORE mutation.
 
-    Missing or empty initial files return an empty list (200, ctqEventCount=0).
-    Unreadable, corrupted JSON, or structurally invalid files fail closed.
+    Missing or empty initial files ({} or {"events": []}) return an empty list (200, ctqEventCount=0).
+    Unreadable (including stat/exists OSError), corrupted JSON, or structurally invalid files/entries fail closed.
     """
     path = ctq_store_path()
-    if not path.exists():
-        return [], set(), "missing_file"
     try:
+        if not path.exists():
+            return [], set(), "missing_file"
         raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], set(), "missing_file"
     except UnicodeDecodeError as error:
         raise RbqmError(
             422,
@@ -443,7 +464,7 @@ def _collect_ctq_events() -> tuple[list[dict[str, Any]], set[str], str]:
             "CtQ 监测计划存储文件顶层结构非法（须为 JSON 对象），联合审计与归档已按 fail-closed 拒绝。",
         )
 
-    if "events" not in payload or payload["events"] is None:
+    if "events" not in payload:
         return [], set(), "empty_events"
     raw_events = payload["events"]
     if not isinstance(raw_events, list):
@@ -458,31 +479,61 @@ def _collect_ctq_events() -> tuple[list[dict[str, Any]], set[str], str]:
     studies: set[str] = set()
     records: list[dict[str, Any]] = []
     for event in raw_events:
-        if not isinstance(event, dict):
+        if not isinstance(event, dict) or not event:
             raise RbqmError(
                 422,
                 "CTQ_STORE_INVALID_SCHEMA",
-                "CtQ 监测计划存储文件包含非对象事件条目，联合审计与归档已按 fail-closed 拒绝。",
+                "CtQ 监测计划存储文件包含非对象或空事件条目，联合审计与归档已按 fail-closed 拒绝。",
             )
+        event_id = _non_empty_str(event.get("eventId"))
         event_type = event.get("type")
-        if event_type not in CTQ_ACTIONS:
-            continue
+        at_raw = event.get("at")
         study_code = event.get("studyCode")
-        if not is_synthetic_study_id(study_code):
-            continue
+        if (
+            event_id is None
+            or not isinstance(event_type, str)
+            or event_type not in CTQ_ACTIONS
+            or not _parse_required_iso_utc(at_raw)
+            or not is_synthetic_study_id(study_code)
+        ):
+            raise RbqmError(
+                422,
+                "CTQ_STORE_INVALID_SCHEMA",
+                "CtQ 监测计划存储文件事件条目缺少必填核心字段或字段非法，联合审计与归档已按 fail-closed 拒绝。",
+            )
         assert isinstance(study_code, str)
-        studies.add(study_code)
+        assert isinstance(at_raw, str)
 
-        event_id = str(event.get("eventId") or "")
-        draft_id = event.get("draftId") if isinstance(event.get("draftId"), str) else None
-        version_id = event.get("versionId") if isinstance(event.get("versionId"), str) else None
-        prev_version_id = event.get("previousVersionId") if isinstance(event.get("previousVersionId"), str) else None
-        from_version_id = event.get("fromVersionId") if isinstance(event.get("fromVersionId"), str) else None
-        to_version_id = event.get("toVersionId") if isinstance(event.get("toVersionId"), str) else None
-        active_version_id = event.get("activeVersionId") if isinstance(event.get("activeVersionId"), str) else None
-        source_hash = event.get("sourceHash") if isinstance(event.get("sourceHash"), str) else None
+        draft_id = _non_empty_str(event.get("draftId"))
+        version_id = _non_empty_str(event.get("versionId"))
+        prev_version_id = _non_empty_str(event.get("previousVersionId"))
+        from_version_id = _non_empty_str(event.get("fromVersionId"))
+        to_version_id = _non_empty_str(event.get("toVersionId"))
+        active_version_id = _non_empty_str(event.get("activeVersionId"))
+        source_hash = _non_empty_str(event.get("sourceHash"))
         reason = event.get("reason") if isinstance(event.get("reason"), str) else None
-        operator = event.get("operator") if isinstance(event.get("operator"), str) and event.get("operator").strip() else None
+        operator = _non_empty_str(event.get("operator"))
+
+        if event_type in ("extract", "reject") and draft_id is None:
+            raise RbqmError(
+                422,
+                "CTQ_STORE_INVALID_SCHEMA",
+                "CtQ 监测计划存储文件事件条目缺少 draftId，联合审计与归档已按 fail-closed 拒绝。",
+            )
+        if event_type == "approve" and (draft_id is None or version_id is None):
+            raise RbqmError(
+                422,
+                "CTQ_STORE_INVALID_SCHEMA",
+                "CtQ 监测计划存储文件批准事件缺少 draftId 或 versionId，联合审计与归档已按 fail-closed 拒绝。",
+            )
+        if event_type == "rollback" and (from_version_id is None or to_version_id is None):
+            raise RbqmError(
+                422,
+                "CTQ_STORE_INVALID_SCHEMA",
+                "CtQ 监测计划存储文件回滚事件缺少 fromVersionId 或 toVersionId，联合审计与归档已按 fail-closed 拒绝。",
+            )
+
+        studies.add(study_code)
 
         effective_version_id = version_id or to_version_id or from_version_id
         entity_id = effective_version_id or draft_id or event_id

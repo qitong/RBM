@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import errno
 import json
 import re
 from pathlib import Path
@@ -302,15 +303,16 @@ def test_boundary_empty_ctq_store_never_fabricates_events_or_creates_file():
     assert empty_data["stores"]["ctq"]["storeStatus"] == "empty_file"
     assert _freeze() == frozen_empty
 
-    # Case 3: CtQ file is valid empty JSON object / empty events list (initial state allowed)
-    ctq_store_path().write_text('{"events": []}', encoding="utf-8")
-    frozen_empty_list = _freeze()
-    res_empty_list = client.get("/api/rbqm/audit/combined")
-    assert res_empty_list.status_code == 200
-    assert res_empty_list.json()["data"]["ctqEventCount"] == 0
-    assert res_empty_list.json()["data"]["ctqStoreEmpty"] is True
-    assert res_empty_list.json()["data"]["stores"]["ctq"]["storeStatus"] == "empty_events"
-    assert _freeze() == frozen_empty_list
+    # Case 3: CtQ file is valid empty JSON object ({}) or empty events list ({"events": []})
+    for valid_empty in ("{}", '{"events": []}'):
+        ctq_store_path().write_text(valid_empty, encoding="utf-8")
+        frozen_empty_list = _freeze()
+        res_empty_list = client.get("/api/rbqm/audit/combined")
+        assert res_empty_list.status_code == 200
+        assert res_empty_list.json()["data"]["ctqEventCount"] == 0
+        assert res_empty_list.json()["data"]["ctqStoreEmpty"] is True
+        assert res_empty_list.json()["data"]["stores"]["ctq"]["storeStatus"] == "empty_events"
+        assert _freeze() == frozen_empty_list
 
 
 def test_negative_corrupted_invalid_or_unreadable_ctq_file_fails_closed(monkeypatch):
@@ -337,27 +339,41 @@ def test_negative_corrupted_invalid_or_unreadable_ctq_file_fails_closed(monkeypa
         assert res.json()["code"] == "CTQ_STORE_CORRUPTED"
     assert _freeze() == frozen_bad_bytes
 
-    # 3) Non-object JSON top-level / non-list events / non-dict event entry -> 422 CTQ_STORE_INVALID_SCHEMA
-    for invalid_payload in ('["not", "an", "object"]', '{"events": "not-a-list"}', '{"events": ["bad-entry"]}'):
+    # 3) Invalid schema: non-object top-level, events:null, events non-list, non-dict / empty dict / missing required fields
+    invalid_schema_payloads = (
+        '["not", "an", "object"]',
+        '{"events": null}',
+        '{"events": "not-a-list"}',
+        '{"events": ["bad-entry"]}',
+        '{"events": [{}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "unknown", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "not-a-timestamp", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "extract", "at": "2026-12-26T00:00:00Z", "studyCode": "REAL-001", "draftId": "DR-0001"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "approve", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "draftId": "DR-0001"}]}',
+        '{"events": [{"eventId": "EV-0001", "type": "rollback", "at": "2026-12-26T00:00:00Z", "studyCode": "SYN-STUDY-001", "fromVersionId": "MP-0002"}]}',
+    )
+    for invalid_payload in invalid_schema_payloads:
         ctq_store_path().write_text(invalid_payload, encoding="utf-8")
         frozen_schema = _freeze()
         for endpoint in endpoints:
             res = client.get(endpoint)
-            assert res.status_code == 422
-            assert res.json()["code"] == "CTQ_STORE_INVALID_SCHEMA"
+            assert res.status_code == 422, f"{endpoint} on {invalid_payload} returned {res.status_code}: {res.text}"
+            body = res.json()
+            assert body["ok"] is False
+            assert body["code"] == "CTQ_STORE_INVALID_SCHEMA"
         assert _freeze() == frozen_schema
 
-    # 4) Unreadable CtQ file (OSError) -> 500 CTQ_STORE_UNREADABLE (never 200 empty archive)
+    # 4) Unreadable CtQ file (read_text OSError) -> 500 CTQ_STORE_UNREADABLE
     ctq_store_path().write_text('{"events": []}', encoding="utf-8")
     frozen_unreadable = _freeze()
     original_read_text = Path.read_text
 
-    def _raise_oserror(self: Path, *args, **kwargs):
+    def _raise_read_permission(self: Path, *args, **kwargs):
         if self == ctq_store_path():
-            raise PermissionError("simulated unreadable CtQ file")
+            raise PermissionError("simulated unreadable CtQ file on read_text")
         return original_read_text(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", _raise_oserror)
+    monkeypatch.setattr(Path, "read_text", _raise_read_permission)
     for endpoint in endpoints:
         res = client.get(endpoint)
         assert res.status_code == 500
@@ -365,6 +381,40 @@ def test_negative_corrupted_invalid_or_unreadable_ctq_file_fails_closed(monkeypa
         assert body["ok"] is False
         assert body["code"] == "CTQ_STORE_UNREADABLE"
     monkeypatch.setattr(Path, "read_text", original_read_text)
+    assert _freeze() == frozen_unreadable
+
+    # 5) Unreadable CtQ file during path.exists() / stat() (PermissionError) -> 500 CTQ_STORE_UNREADABLE
+    original_exists = Path.exists
+
+    def _raise_exists_permission(self: Path, *args, **kwargs):
+        if self == ctq_store_path():
+            raise PermissionError("simulated stat/exists permission error on CtQ path")
+        return original_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", _raise_exists_permission)
+    for endpoint in endpoints:
+        res = client.get(endpoint)
+        assert res.status_code == 500
+        body = res.json()
+        assert body["ok"] is False
+        assert body["code"] == "CTQ_STORE_UNREADABLE"
+    monkeypatch.setattr(Path, "exists", original_exists)
+
+    original_stat = Path.stat
+
+    def _raise_stat_permission(self: Path, *args, **kwargs):
+        if self == ctq_store_path():
+            raise PermissionError(errno.EACCES, "simulated stat permission error on CtQ path")
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _raise_stat_permission)
+    for endpoint in endpoints:
+        res = client.get(endpoint)
+        assert res.status_code == 500
+        body = res.json()
+        assert body["ok"] is False
+        assert body["code"] == "CTQ_STORE_UNREADABLE"
+    monkeypatch.setattr(Path, "stat", original_stat)
     assert _freeze() == frozen_unreadable
 
 
