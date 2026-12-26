@@ -22,6 +22,15 @@ def _reject_non_finite_constant(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant is not allowed: {token}")
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON object key is not allowed: {key}")
+        obj[key] = value
+    return obj
+
+
 def rbqm_store_path() -> Path | None:
     """Return the configured RBQM persistence path, or None for pure in-memory mode."""
     raw = os.environ.get(RBQM_STORE_ENV, "").strip()
@@ -87,7 +96,11 @@ def load_json_file(path: Path | str) -> dict[str, Any] | None:
     if not target.exists():
         return None
     raw = target.read_text(encoding="utf-8")
-    loaded = json.loads(raw, parse_constant=_reject_non_finite_constant)
+    loaded = json.loads(
+        raw,
+        parse_constant=_reject_non_finite_constant,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
     if not isinstance(loaded, dict):
         raise ValueError("Persisted RBQM store must be a JSON object")
     return loaded

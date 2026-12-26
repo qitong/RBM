@@ -235,8 +235,23 @@ def _utc_export_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class _DuplicateJsonKeyError(ValueError):
+    def __init__(self, key: str) -> None:
+        super().__init__(f"Duplicate JSON object key: {key}")
+        self.key = key
+
+
 def _reject_non_finite_json_constant(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise _DuplicateJsonKeyError(key)
+        obj[key] = value
+    return obj
 
 
 def _fail(error: RbqmError) -> JSONResponse:
@@ -340,7 +355,16 @@ async def save_thresholds(request: Request):
             payload = json.loads(
                 raw_bytes.decode("utf-8"),
                 parse_constant=_reject_non_finite_json_constant,
+                object_pairs_hook=_reject_duplicate_json_keys,
             )
+        except _DuplicateJsonKeyError as error:
+            raise RbqmError(
+                422,
+                "THRESHOLD_INVALID",
+                "阈值版本请求体包含重复 JSON 键，当前版本保持不变。",
+                current_status=store.config_version,
+                field_errors=[{"field": error.key, "code": "DUPLICATE_JSON_KEY"}],
+            ) from error
         except (UnicodeDecodeError, ValueError, TypeError) as error:
             raise RbqmError(
                 422,

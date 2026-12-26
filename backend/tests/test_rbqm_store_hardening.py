@@ -608,3 +608,137 @@ def test_store_direct_python_save_thresholds_rejects_nan_inf_bool_overflow_and_n
 
     assert store.config_version == "v1"
     assert store_file.read_bytes() == bytes_before
+
+
+@pytest.mark.parametrize(
+    "raw_body,expected_field",
+    [
+        # Top-level duplicate studyId: invalid REAL-001 shadowed by valid SYN-STUDY-001
+        (
+            '{"operator":"合成质量员甲","studyId":"REAL-001","studyId":"SYN-STUDY-001","rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":2,"actionThreshold":3,"weight":0.25}]}',
+            "studyId",
+        ),
+        # Top-level duplicate studyId in reverse order
+        (
+            '{"operator":"合成质量员甲","studyId":"SYN-STUDY-001","studyId":"REAL-001","rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":2,"actionThreshold":3,"weight":0.25}]}',
+            "studyId",
+        ),
+        # Nested rule duplicate warningThreshold: negative shadowed by positive
+        (
+            '{"operator":"合成质量员甲","rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":-5,"warningThreshold":2,"actionThreshold":3,"weight":0.25}]}',
+            "warningThreshold",
+        ),
+        # Nested rule duplicate actionThreshold
+        (
+            '{"operator":"合成质量员甲","rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":2,"actionThreshold":1,"actionThreshold":5,"weight":0.25}]}',
+            "actionThreshold",
+        ),
+        # Nested rule duplicate weight: negative shadowed by valid
+        (
+            '{"operator":"合成质量员甲","rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":2,"actionThreshold":3,"weight":-1,"weight":0.25}]}',
+            "weight",
+        ),
+        # Top-level duplicate operator
+        (
+            '{"operator":"","operator":"合成质量员甲","rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":2,"actionThreshold":3,"weight":0.25}]}',
+            "operator",
+        ),
+        # Deeply nested duplicate key inside extra object
+        (
+            '{"operator":"合成质量员甲","extra":{"a":1,"a":2},"rules":[{"scope":"site_kri","ctqId":"CTQ-ICF","metric":"informed_consent_sd","dimension":"INFORMED CONSENT","unit":"SD","warningThreshold":2,"actionThreshold":3,"weight":0.25}]}',
+            "a",
+        ),
+    ],
+)
+def test_save_thresholds_rejects_duplicate_json_keys_at_any_level_with_422_zero_writeback(
+    tmp_path, monkeypatch, raw_body, expected_field
+):
+    store_file = tmp_path / "dup-keys.json"
+    monkeypatch.setenv("RBM_RBQM_STORE", str(store_file))
+    store = reset_store()
+    store.persist()
+    bytes_before = store_file.read_bytes()
+    before_thresholds = client.get("/api/rbqm/thresholds").json()
+
+    resp = client.post(
+        "/api/rbqm/thresholds",
+        content=raw_body.encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 422, resp.text
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["code"] == "THRESHOLD_INVALID"
+    assert body["configVersion"] == "v1"
+    assert any(
+        err["code"] == "DUPLICATE_JSON_KEY" and err["field"] == expected_field
+        for err in body["fieldErrors"]
+    )
+    assert store_file.read_bytes() == bytes_before
+    assert client.get("/api/rbqm/thresholds").json() == before_thresholds
+
+
+def test_reset_store_coordinates_with_old_store_lock_during_inflight_write(tmp_path, monkeypatch):
+    store_file = tmp_path / "reset-race.json"
+    monkeypatch.setenv("RBM_RBQM_STORE", str(store_file))
+    old_store = reset_store()
+
+    in_write = threading.Event()
+    release_write = threading.Event()
+    events: list[str] = []
+    real_atomic = rbqm_store_mod.atomic_write_json
+
+    def delayed_atomic(path, payload, **kwargs):
+        events.append("write_start")
+        in_write.set()
+        assert release_write.wait(timeout=5)
+        result = real_atomic(path, payload, **kwargs)
+        events.append("write_end")
+        return result
+
+    monkeypatch.setattr("src.rbqm.service.atomic_write_json", delayed_atomic)
+
+    write_error: list[BaseException] = []
+    reset_error: list[BaseException] = []
+    new_store_holder: list[Store] = []
+
+    def do_write() -> None:
+        try:
+            old_store.save_thresholds("合成质量员甲", "rbqm_lead", [_valid_rule()])
+        except BaseException as exc:  # pragma: no cover
+            write_error.append(exc)
+
+    def do_reset() -> None:
+        try:
+            assert in_write.wait(timeout=5)
+            events.append("reset_enter")
+            fresh = reset_store()
+            events.append("reset_done")
+            new_store_holder.append(fresh)
+        except BaseException as exc:  # pragma: no cover
+            reset_error.append(exc)
+
+    t_write = threading.Thread(target=do_write)
+    t_reset = threading.Thread(target=do_reset)
+    t_write.start()
+    t_reset.start()
+
+    assert in_write.wait(timeout=5)
+    # Give reset thread a moment to block on old_store._lock before releasing write.
+    threading.Event().wait(0.05)
+    assert "reset_done" not in events
+    release_write.set()
+
+    t_write.join(timeout=5)
+    t_reset.join(timeout=5)
+    assert not t_write.is_alive()
+    assert not t_reset.is_alive()
+    assert write_error == []
+    assert reset_error == []
+    assert events.index("write_end") < events.index("reset_done")
+    assert len(new_store_holder) == 1
+    assert new_store_holder[0] is get_store()
+    assert new_store_holder[0] is not old_store
+    assert new_store_holder[0].config_version == "v1"
+    assert not store_file.exists()
+

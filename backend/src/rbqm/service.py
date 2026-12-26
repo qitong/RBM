@@ -1014,8 +1014,18 @@ def get_store() -> Store:
 
 def reset_store(*, persist_path: Path | str | None = None) -> Store:
     global _store
+    # Strict lock hierarchy: always acquire _store_lock before old_store._lock.
+    # Store methods never acquire _store_lock, so this ordering is deadlock-free
+    # and drains any in-flight write on old_store before unlinking/replacing.
     with _store_lock:
+        old_store = _store
         path = Path(persist_path) if persist_path is not None else rbqm_store_path()
+        if old_store is not None:
+            with old_store._lock:
+                if path is not None and path.exists():
+                    path.unlink()
+                _store = Store(persist_path=path)
+                return _store
         if path is not None and path.exists():
             path.unlink()
         _store = Store(persist_path=path)
