@@ -1,3 +1,7 @@
+import hashlib
+import os
+import threading
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from src.edc.generator import (generate_sites, generate_site_metrics,
@@ -8,7 +12,7 @@ from src.edc.forecast import linear_forecast
 from src.api.ctq_routes import router as ctq_router
 from src.api.rbqm_routes import router as rbqm_router
 from src.api.threshold_source_routes import router as threshold_source_router
-from src.trial.bind import install_server_bind_guard, is_public_bind_host
+from src.trial.bind import install_server_bind_guard, is_public_bind_host, normalize_secret
 
 install_server_bind_guard()
 
@@ -35,20 +39,43 @@ class ReadOnlyOffLoopback:
 
     def __init__(self, app):
         self.app = app
+        self._cache_lock = threading.Lock()
+        self._cached_trial_key: tuple[bool, bytes] | None = None
+        self._cached_trial_app = None
+
+    def _get_trial_app(self):
+        from src.trial.server import build_trial_app
+
+        password = os.environ.get("RBM_TRIAL_PASSWORD")
+        normalized = normalize_secret(password)
+        key = (
+            (False, b"")
+            if normalized is None
+            else (True, hashlib.sha256(normalized.encode("utf-8")).digest())
+        )
+        with self._cache_lock:
+            if self._cached_trial_app is None or self._cached_trial_key != key:
+                self._cached_trial_app = build_trial_app(password)
+                self._cached_trial_key = key
+            return self._cached_trial_app
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http":
+        scope_type = scope.get("type")
+        if scope_type == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        server = scope.get("server")
+        host = server[0] if isinstance(server, (tuple, list)) and server else ""
+        if is_public_bind_host(host):
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            if scope_type != "http":
+                return
             extensions = scope.get("extensions")
-            if not isinstance(extensions, dict):
-                extensions = {}
-                scope["extensions"] = extensions
-            server = scope.get("server")
-            host = server[0] if isinstance(server, (tuple, list)) and server else ""
-            if not extensions.get("rbm.skip_public_guard") and is_public_bind_host(host):
-                extensions["rbm.skip_public_guard"] = True
-                import os
-                from src.trial.server import build_trial_app
-                guarded = build_trial_app(os.environ.get("RBM_TRIAL_PASSWORD"))
+            skip = isinstance(extensions, dict) and bool(extensions.get("rbm.skip_public_guard"))
+            if not skip:
+                guarded = self._get_trial_app()
                 await guarded(scope, receive, send)
                 return
         await self.app(scope, receive, send)
