@@ -51,6 +51,37 @@ _ID_RE = re.compile(r"^[A-Z]+-\d{2,}$")
 _NUM_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 _FORBIDDEN = ("司美格鲁肽", "semaglutide")
 
+KNOWN_QTL_METRICS = {
+    "全研究重要偏离比例": "important_pd_proportion",
+    "重要方案偏离比例": "important_pd_proportion",
+}
+
+_UNSET = object()
+
+
+def resolve_qtl_metric(title: object, metric: object = _UNSET) -> str | None:
+    """Resolve a deterministic metric identifier for a study-level QTL.
+
+    When ``metric`` is explicitly supplied (including None or blank strings),
+    it is validated strictly without trimming or falling back to ``title`` so
+    malformed metrics fail closed. When ``metric`` is omitted, known synthetic
+    QTL titles map deterministically to their canonical RBQM metric key and
+    other clean non-empty titles are preserved verbatim.
+    """
+    if metric is not _UNSET:
+        if not isinstance(metric, str):
+            return None
+        stripped = metric.strip()
+        if not stripped or metric != stripped:
+            return None
+        return metric
+    if not isinstance(title, str):
+        return None
+    stripped = title.strip()
+    if not stripped or title != stripped:
+        return None
+    return KNOWN_QTL_METRICS.get(stripped, stripped)
+
 
 class ExtractionError(Exception):
     def __init__(self, code: str, message: str):
@@ -200,12 +231,20 @@ def _parse_line(kind: str, line: str, line_no: int, seen_ids: set[str]) -> dict:
             }
         else:
             _need(len(parts) >= 6, line_no)
+            _need(bool(parts[2]), line_no)
             cap = _labeled_number(parts[4], "建议上限", line_no)
             category = _category(parts[6], line_no) if len(parts) >= 7 and parts[6] else None
+            if len(parts) >= 8:
+                metric = resolve_qtl_metric(parts[2], parts[7])
+            else:
+                metric = resolve_qtl_metric(parts[2])
+            if metric is None:
+                raise ExtractionError("MALFORMED_CANDIDATE", f"第 {line_no} 行 QTL 缺少有效指标标识，未生成计划")
             parsed = {
                 "kind": kind,
                 "id": _identifier(parts[1], line_no, seen_ids),
                 "title": parts[2],
+                "metric": metric,
                 "domain": parts[6] if category else None,
                 "rbmCategoryId": category,
                 "quote": parts[3],

@@ -196,3 +196,51 @@ def test_unknown_risk_does_not_change_either_store():
     missing = client.get("/api/rbqm/risks/RSK-NOT-A-RISK/threshold-sources")
     assert missing.status_code == 404
     assert _snapshot() == before
+
+
+def test_approved_study_qtl_shows_both_sources_without_mutating_either_store():
+    risk = client.get("/api/rbqm/risks/RSK-QTL-001").json()["data"]["risk"]
+    extracted = client.post("/api/ctq/extract", json={"protocolText": _protocol_for(risk["studyId"])})
+    assert extracted.status_code == 200, extracted.text
+    draft = extracted.json()
+    saved = client.post(f"/api/ctq/drafts/{draft['draftId']}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": [
+            {
+                "candidateId": "KRI-01",
+                "accept": True,
+                "warningThreshold": 4,
+                "actionThreshold": 9,
+                "monitoringMethod": "CENTRAL_REVIEW",
+            },
+            {
+                "candidateId": "QTL-01",
+                "accept": True,
+                "warningThreshold": 3,
+                "actionThreshold": 6,
+                "monitoringMethod": "SYSTEM_CHECK",
+            },
+        ],
+    })
+    assert saved.status_code == 200, saved.text
+    version_id = saved.json()["version"]["versionId"]
+
+    before = _snapshot()
+    opened = client.get("/api/rbqm/risks/RSK-QTL-001/threshold-sources")
+    assert opened.status_code == 200, opened.text
+    assert _snapshot() == before
+
+    body = opened.json()["data"]
+    assert body["autoSelected"] is False
+    assert body["ctqPlanFile"] == {
+        "present": True,
+        "sourceLabel": "CtQ 计划文件",
+        "recordId": version_id,
+        "unit": "百分比",
+        "warningThreshold": 3.0,
+        "actionThreshold": 6.0,
+    }
+    assert body["rbqmThresholdVersion"]["present"] is True
+    assert body["rbqmThresholdVersion"]["unit"] == "proportion"
+    assert body["rbqmThresholdVersion"]["warningThreshold"] == 0.0625
+    assert body["rbqmThresholdVersion"]["actionThreshold"] == 0.125
