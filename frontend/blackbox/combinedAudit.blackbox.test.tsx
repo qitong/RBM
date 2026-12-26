@@ -213,8 +213,12 @@ describe('dual-store combined audit trail and deterministic JSON/Markdown archiv
     // Filter to SYN-FICTION-MIST-001 (1 RBQM + 7 CtQ = 8 events) and download JSON + Markdown archives
     fireEvent.change(screen.getByLabelText('研究号筛选'), { target: { value: 'SYN-FICTION-MIST-001' } })
     await waitFor(() => {
-      expect(within(container.querySelector('[data-audit-kpi="rbqm"]')!).getByText('1')).toBeInTheDocument()
-      expect(within(container.querySelector('[data-audit-kpi="ctq"]')!).getByText('7')).toBeInTheDocument()
+      const rbqmKpi = container.querySelector('[data-audit-kpi="rbqm"]')
+      const ctqKpi = container.querySelector('[data-audit-kpi="ctq"]')
+      expect(rbqmKpi).toBeTruthy()
+      expect(ctqKpi).toBeTruthy()
+      expect(within(rbqmKpi as HTMLElement).getByText('1')).toBeInTheDocument()
+      expect(within(ctqKpi as HTMLElement).getByText('7')).toBeInTheDocument()
     })
 
     fireEvent.click(screen.getByRole('button', { name: /导出 JSON 归档/ }))
@@ -233,7 +237,8 @@ describe('dual-store combined audit trail and deterministic JSON/Markdown archiv
     expect(mdExports[0].markdown).toContain(COMBINED_AUDIT_WATERMARK)
     expect(mdExports[0].markdown).toContain('- rbqmEventCount: 1')
     expect(mdExports[0].markdown).toContain('- ctqEventCount: 7')
-    expect(mdExports[0].markdown).toContain('\\|管道符')
+    expect(mdExports[0].markdown).toContain('\\|管道符与\\`反引号\\`和<br>换行')
+    expect(mdExports[0].markdown).toContain('```text\n监测计划从 MP-0002 回滚至 MP-0001：合成回滚：包含|管道符与`反引号`和\n换行。\n```')
     expect(mdExports[0].markdown).toContain('\\<tag\\>')
 
     // Verify 0-match deterministic empty archive and fail-closed 422 negative gates directly against live backend

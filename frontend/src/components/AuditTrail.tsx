@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Shield, Download, ChevronDown, ChevronRight, Filter, Database, AlertCircle, RotateCcw } from 'lucide-react'
 import {
   COMBINED_AUDIT_ACTIONS,
@@ -214,9 +214,11 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
   const [entityInput, setEntityInput] = useState<string>('')
   const [keyword, setKeyword] = useState<string>('')
   const [knownStudies, setKnownStudies] = useState<string[]>([])
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
   const [exportBusy, setExportBusy] = useState<'json' | 'markdown' | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [exportSuccess, setExportSuccess] = useState<string | null>(null)
+  const exportRequestTokenRef = useRef(0)
 
   const trimmedEntity = entityInput.trim()
 
@@ -229,11 +231,29 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
 
   const q = useCombinedAudit(activeFilters)
 
+  // Invalidate any in-flight export whenever active filters change so stale downloads/errors are discarded.
   useEffect(() => {
-    const studies = q.data?.availableStudies
-    if (!studies || studies.length === 0) return
-    setKnownStudies((prev) => Array.from(new Set([...prev, ...studies])).sort())
-  }, [q.data?.availableStudies])
+    exportRequestTokenRef.current += 1
+    setExportBusy(null)
+    setExportError(null)
+    setExportSuccess(null)
+  }, [studyFilter, sourceStoreFilter, actionFilter, trimmedEntity])
+
+  // Invalidate any in-flight export on component unmount.
+  useEffect(() => {
+    return () => {
+      exportRequestTokenRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!q.data) return
+    setHasLoadedOnce(true)
+    const studies = q.data.availableStudies
+    if (studies && studies.length > 0) {
+      setKnownStudies((prev) => Array.from(new Set([...prev, ...studies])).sort())
+    }
+  }, [q.data])
 
   const studyOptions = useMemo(() => {
     const merged = new Set([...knownStudies, ...(q.data?.availableStudies ?? [])])
@@ -255,59 +275,74 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
   }, [q.data?.events, keyword])
 
   async function handleExportJson() {
+    const token = ++exportRequestTokenRef.current
+    const requestFilters = { ...activeFilters }
     setExportBusy('json')
     setExportError(null)
     setExportSuccess(null)
     try {
-      const payload = await fetchCombinedAuditJsonExport(activeFilters)
+      const payload = await fetchCombinedAuditJsonExport(requestFilters)
+      if (exportRequestTokenRef.current !== token) return
       const content = JSON.stringify(payload, null, 2)
       triggerArchiveDownload(payload.filename, content, 'application/json;charset=utf-8')
       onJsonExported?.({ filename: payload.filename, payload })
       setExportSuccess(`已导出 JSON 归档：${payload.filename}`)
     } catch (error) {
+      if (exportRequestTokenRef.current !== token) return
       setExportError(`JSON 归档导出失败：${formatCombinedAuditError(error)}`)
     } finally {
-      setExportBusy(null)
+      if (exportRequestTokenRef.current === token) {
+        setExportBusy(null)
+      }
     }
   }
 
   async function handleExportMarkdown() {
+    const token = ++exportRequestTokenRef.current
+    const requestFilters = { ...activeFilters }
     setExportBusy('markdown')
     setExportError(null)
     setExportSuccess(null)
     try {
-      const exported = await fetchCombinedAuditMarkdownExport(activeFilters)
+      const exported = await fetchCombinedAuditMarkdownExport(requestFilters)
+      if (exportRequestTokenRef.current !== token) return
       triggerArchiveDownload(exported.filename, exported.markdown, 'text/markdown;charset=utf-8')
       onMarkdownExported?.(exported)
       setExportSuccess(`已导出 Markdown 归档：${exported.filename}`)
     } catch (error) {
+      if (exportRequestTokenRef.current !== token) return
       setExportError(`Markdown 归档导出失败：${formatCombinedAuditError(error)}`)
     } finally {
-      setExportBusy(null)
+      if (exportRequestTokenRef.current === token) {
+        setExportBusy(null)
+      }
     }
   }
 
   function handleResetFilters() {
+    exportRequestTokenRef.current += 1
     setStudyFilter('ALL')
     setSourceStoreFilter('all')
     setActionFilter('ALL')
     setEntityInput('')
     setKeyword('')
+    setExportBusy(null)
     setExportError(null)
     setExportSuccess(null)
   }
 
-  if (q.isLoading && !q.data) return <div className="text-slate-500">加载中…</div>
-  if (!q.data) {
+  const data = q.data ?? null
+  const isInitialLoading = q.isPending && !hasLoadedOnce
+  const queryErrorText = q.isError ? formatCombinedAuditError(q.error) : null
+
+  if (isInitialLoading) return <div className="text-slate-500">加载中…</div>
+  if (q.isError && !hasLoadedOnce) {
     return (
       <div className="text-red-600" role="alert">
-        无法加载审计日志：{formatCombinedAuditError(q.error)}
+        无法加载审计日志：{queryErrorText}
       </div>
     )
   }
-
-  const data = q.data
-  const queryErrorText = q.isError ? formatCombinedAuditError(q.error) : null
 
   return (
     <div className="animate-in fade-in duration-300">
@@ -323,61 +358,63 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
         }}
       >
         <span><Shield size={14} /></span>
-        <span>{data.nonPart11Notice || NON_PART11_NOTICE}</span>
+        <span>{data?.nonPart11Notice || NON_PART11_NOTICE}</span>
         <SyntheticNote />
       </div>
 
-      <div className="grid gap-4 mb-5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
-        <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="total">
-          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px' }}>
-            联合匹配事件
+      {data && (
+        <div className="grid gap-4 mb-5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+          <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="total">
+            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px' }}>
+              联合匹配事件
+            </div>
+            <div style={{ fontSize: '26px', fontWeight: 700, color: '#0F172A', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
+              {data.totalCount}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px' }}>
+              只读零写回 · 物理独立组装
+            </div>
           </div>
-          <div style={{ fontSize: '26px', fontWeight: 700, color: '#0F172A', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
-            {data.totalCount}
+
+          <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="rbqm">
+            <div style={{ fontSize: '11px', color: '#1D4ED8', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <Database size={12} /> RBQM 风险库 (rbqmEventCount)
+            </div>
+            <div style={{ fontSize: '26px', fontWeight: 700, color: '#1D4ED8', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
+              {data.rbqmEventCount}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px', fontFamily: 'SF Mono, Menlo, monospace' }}>
+              存储总事件：{data.stores.rbqm.totalStoreEvents}
+            </div>
           </div>
-          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px' }}>
-            只读零写回 · 物理独立组装
+
+          <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="ctq">
+            <div style={{ fontSize: '11px', color: '#6D28D9', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <Database size={12} /> CtQ 监测计划 (ctqEventCount)
+            </div>
+            <div style={{ fontSize: '26px', fontWeight: 700, color: '#6D28D9', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
+              {data.ctqEventCount}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px', fontFamily: 'SF Mono, Menlo, monospace' }}>
+              存储总事件：{data.stores.ctq.totalStoreEvents}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="studies">
+            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px' }}>
+              合成研究覆盖 (SYN-*)
+            </div>
+            <div style={{ fontSize: '26px', fontWeight: 700, color: '#065F46', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
+              {studyOptions.length}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px', fontFamily: 'SF Mono, Menlo, monospace' }}>
+              {studyOptions.join(', ') || '无'}
+            </div>
           </div>
         </div>
+      )}
 
-        <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="rbqm">
-          <div style={{ fontSize: '11px', color: '#1D4ED8', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <Database size={12} /> RBQM 风险库 (rbqmEventCount)
-          </div>
-          <div style={{ fontSize: '26px', fontWeight: 700, color: '#1D4ED8', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
-            {data.rbqmEventCount}
-          </div>
-          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px', fontFamily: 'SF Mono, Menlo, monospace' }}>
-            存储总事件：{data.stores.rbqm.totalStoreEvents}
-          </div>
-        </div>
-
-        <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="ctq">
-          <div style={{ fontSize: '11px', color: '#6D28D9', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <Database size={12} /> CtQ 监测计划 (ctqEventCount)
-          </div>
-          <div style={{ fontSize: '26px', fontWeight: 700, color: '#6D28D9', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
-            {data.ctqEventCount}
-          </div>
-          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px', fontFamily: 'SF Mono, Menlo, monospace' }}>
-            存储总事件：{data.stores.ctq.totalStoreEvents}
-          </div>
-        </div>
-
-        <div className="card" style={{ padding: '14px 20px' }} data-audit-kpi="studies">
-          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontFamily: 'SF Mono, Menlo, monospace', marginBottom: '6px' }}>
-            合成研究覆盖 (SYN-*)
-          </div>
-          <div style={{ fontSize: '26px', fontWeight: 700, color: '#065F46', fontFamily: 'SF Mono, Menlo, monospace', lineHeight: 1 }}>
-            {studyOptions.length}
-          </div>
-          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '6px', fontFamily: 'SF Mono, Menlo, monospace' }}>
-            {studyOptions.join(', ') || '无'}
-          </div>
-        </div>
-      </div>
-
-      {data.ctqStoreEmpty && (
+      {data?.ctqStoreEmpty && (
         <div
           role="status"
           data-ctq-empty-notice="true"
@@ -411,7 +448,7 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
           }}
         >
           <AlertCircle size={14} />
-          <span>筛选查询失败：{queryErrorText}</span>
+          <span>无法加载审计日志：{queryErrorText}</span>
         </div>
       )}
 
@@ -524,11 +561,11 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
 
           <div className="flex items-center gap-3 flex-wrap">
             <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontFamily: 'SF Mono, Menlo, monospace' }}>
-              {visibleEvents.length} / {data.totalCount} 条记录
+              {data ? `${visibleEvents.length} / ${data.totalCount} 条记录` : q.isPending ? '加载中…' : '查询异常'}
             </span>
             <button
               type="button"
-              disabled={exportBusy !== null}
+              disabled={exportBusy === 'json' || !data || q.isError}
               onClick={handleExportJson}
               className="btn-primary"
               style={{ fontSize: '12px', padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -537,7 +574,7 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
             </button>
             <button
               type="button"
-              disabled={exportBusy !== null}
+              disabled={exportBusy === 'markdown' || !data || q.isError}
               onClick={handleExportMarkdown}
               className="btn-secondary"
               style={{ fontSize: '12px', padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -548,40 +585,50 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
         </div>
 
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-            <thead>
-              <tr style={{ borderBottom: '2px solid var(--color-border)' }}>
-                {['时间 (UTC)', '来源存储', '研究号', '事件 ID', '主体 / 版本 ID', '操作人员', '操作类型', '操作描述', ''].map((header) => (
-                  <th
-                    key={header}
-                    style={{
-                      padding: '10px 12px',
-                      textAlign: 'left',
-                      fontSize: '11px',
-                      fontFamily: 'SF Mono, Menlo, monospace',
-                      color: 'var(--color-text-secondary)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {header}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {visibleEvents.length === 0 ? (
-                <tr>
-                  <td colSpan={9} style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '13px' }}>
-                    未找到匹配的审计记录
-                  </td>
+          {q.isPending ? (
+            <div data-audit-loading="true" style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '13px' }}>
+              加载中…
+            </div>
+          ) : q.isError || !data ? (
+            <div data-audit-error-placeholder="true" style={{ padding: '40px', textAlign: 'center', color: '#991B1B', fontSize: '13px' }}>
+              审计轨迹加载失败，请调整筛选条件或检查后端存储状态后重试。
+            </div>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr style={{ borderBottom: '2px solid var(--color-border)' }}>
+                  {['时间 (UTC)', '来源存储', '研究号', '事件 ID', '主体 / 版本 ID', '操作人员', '操作类型', '操作描述', ''].map((header) => (
+                    <th
+                      key={header}
+                      style={{
+                        padding: '10px 12px',
+                        textAlign: 'left',
+                        fontSize: '11px',
+                        fontFamily: 'SF Mono, Menlo, monospace',
+                        color: 'var(--color-text-secondary)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {header}
+                    </th>
+                  ))}
                 </tr>
-              ) : (
-                visibleEvents.map((event) => (
-                  <EventRow key={`${event.sourceStore}-${event.eventId}`} event={event} />
-                ))
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {visibleEvents.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '13px' }}>
+                      未找到匹配的审计记录
+                    </td>
+                  </tr>
+                ) : (
+                  visibleEvents.map((event) => (
+                    <EventRow key={`${event.sourceStore}-${event.eventId}`} event={event} />
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
     </div>

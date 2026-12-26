@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import AuditTrail from '../components/AuditTrail'
+import AuditTrail, { type AuditTrailProps } from '../components/AuditTrail'
 import {
   COMBINED_AUDIT_WATERMARK,
   CTQ_EMPTY_NOTICE,
@@ -134,15 +134,28 @@ function envelope(data: CombinedAuditData) {
   )
 }
 
-function setup() {
+function setup(props?: AuditTrailProps) {
   const c = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={c}>
       <MemoryRouter>
-        <AuditTrail />
+        <AuditTrail
+          onJsonExported={props?.onJsonExported}
+          onMarkdownExported={props?.onMarkdownExported}
+        />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 describe('AuditTrail (dual-store combined)', () => {
@@ -285,6 +298,163 @@ describe('AuditTrail (dual-store combined)', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('EXPORT_UNAVAILABLE'))
     expect(createUrlSpy).toHaveBeenCalledTimes(1)
     expect(clickSpy).toHaveBeenCalledTimes(1)
+
+    createUrlSpy.mockRestore()
+    revokeUrlSpy.mockRestore()
+    clickSpy.mockRestore()
+  })
+
+  it('clears stale audit rows immediately when switching filters and shows explicit error state (never empty state) on filter failure', async () => {
+    const ctqDeferred = deferred<Response>()
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('studyId=SYN-STUDY-001')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ ok: false, code: 'CTQ_STORE_CORRUPTED', message: 'CtQ 监测计划存储文件 JSON 损坏' }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      if (url.includes('sourceStore=ctq')) return ctqDeferred.promise
+      return Promise.resolve(envelope(makeCombinedData(MOCK_EVENTS)))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = setup()
+    await waitFor(() => expect(screen.getByText('AUD-0001')).toBeInTheDocument())
+    expect(screen.getByText('EV-0002')).toBeInTheDocument()
+
+    // Switch filter while new request is still pending -> stale rows & KPIs MUST disappear immediately
+    fireEvent.change(screen.getByLabelText('来源存储'), { target: { value: 'ctq' } })
+    await waitFor(() => expect(container.querySelector('[data-audit-loading="true"]')).toBeTruthy())
+    expect(screen.queryByText('AUD-0001')).not.toBeInTheDocument()
+    expect(screen.queryByText('EV-0002')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-audit-kpi="total"]')).toBeNull()
+
+    // Resolve the ctq request -> only ctq row appears
+    ctqDeferred.resolve(envelope(makeCombinedData(MOCK_EVENTS.filter((e) => e.sourceStore === 'ctq'), { ctqEmpty: false })))
+    await waitFor(() => expect(screen.getByText('EV-0002')).toBeInTheDocument())
+    expect(screen.queryByText('AUD-0001')).not.toBeInTheDocument()
+
+    // Switch filter to a failing request (e.g. corrupted CtQ store 422) -> explicit error state, NO stale rows, NO empty state
+    fireEvent.change(screen.getByLabelText('研究号筛选'), { target: { value: 'SYN-STUDY-001' } })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('CTQ_STORE_CORRUPTED'))
+    expect(screen.queryByText('EV-0002')).not.toBeInTheDocument()
+    expect(screen.queryByText(/未找到匹配的审计记录/)).not.toBeInTheDocument()
+    expect(container.querySelector('[data-audit-error-placeholder="true"]')).toBeTruthy()
+  })
+
+  it('discards stale export responses on filter change, newer export supersession, and unmount', async () => {
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:combined-race')
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const firstJsonDeferred = deferred<Response>()
+    const staleMdFailureDeferred = deferred<Response>()
+    const newerMdDeferred = deferred<Response>()
+    const unmountJsonDeferred = deferred<Response>()
+
+    let jsonCall = 0
+    let mdCall = 0
+    const dataAll = makeCombinedData(MOCK_EVENTS)
+    const dataCtq = makeCombinedData(MOCK_EVENTS.filter((e) => e.sourceStore === 'ctq'), { ctqEmpty: false })
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.startsWith('/api/rbqm/audit/combined')) {
+        return Promise.resolve(envelope(url.includes('sourceStore=ctq') ? dataCtq : dataAll))
+      }
+      if (url.startsWith('/api/rbqm/audit/export.json')) {
+        jsonCall += 1
+        if (jsonCall === 1) return firstJsonDeferred.promise
+        return unmountJsonDeferred.promise
+      }
+      if (url.startsWith('/api/rbqm/audit/export.md')) {
+        mdCall += 1
+        if (mdCall === 1) return staleMdFailureDeferred.promise
+        return newerMdDeferred.promise
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onJson = vi.fn<NonNullable<AuditTrailProps['onJsonExported']>>()
+    const onMd = vi.fn<NonNullable<AuditTrailProps['onMarkdownExported']>>()
+    const view = setup({ onJsonExported: onJson, onMarkdownExported: onMd })
+    await waitFor(() => expect(screen.getByText('EV-0002')).toBeInTheDocument())
+
+    // Case 1: Start JSON export, change filter before it resolves -> late resolution must be silently discarded
+    fireEvent.click(screen.getByRole('button', { name: /导出 JSON 归档/ }))
+    await waitFor(() => expect(jsonCall).toBe(1))
+    fireEvent.change(screen.getByLabelText('来源存储'), { target: { value: 'ctq' } })
+    await waitFor(() => expect(screen.getByText('EV-0002')).toBeInTheDocument())
+
+    firstJsonDeferred.resolve(new Response(
+      JSON.stringify({
+        ok: true,
+        format: 'json',
+        filename: 'rbm-synthetic-combined-audit-ALL-all.json',
+        contentType: 'application/json; charset=utf-8',
+        exportedAt: '2026-12-26T14:00:00Z',
+        fallbackActive: false,
+        ...dataAll,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ))
+    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(createUrlSpy).toHaveBeenCalledTimes(0)
+    expect(onJson).toHaveBeenCalledTimes(0)
+    expect(screen.queryByText(/已导出 JSON 归档/)).not.toBeInTheDocument()
+
+    // Case 2: Start Markdown export #1 (will reject later), then supersede by changing filter & starting Markdown export #2
+    fireEvent.click(screen.getByRole('button', { name: /导出 Markdown 归档/ }))
+    await waitFor(() => expect(mdCall).toBe(1))
+    fireEvent.change(screen.getByLabelText('来源存储'), { target: { value: 'all' } })
+    await waitFor(() => expect(screen.getByText('AUD-0001')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: /导出 Markdown 归档/ }))
+    await waitFor(() => expect(mdCall).toBe(2))
+
+    newerMdDeferred.resolve(new Response(
+      `# ${COMBINED_AUDIT_WATERMARK}\n\n- totalCount: 3\n`,
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="rbm-synthetic-combined-audit-ALL-all.md"',
+        },
+      },
+    ))
+    await waitFor(() => expect(screen.getByText(/已导出 Markdown 归档/)).toBeInTheDocument())
+    expect(createUrlSpy).toHaveBeenCalledTimes(1)
+    expect(onMd).toHaveBeenCalledTimes(1)
+
+    // Now late failure of stale Markdown export #1 arrives -> must NOT show alert or overwrite success state
+    staleMdFailureDeferred.reject(new Error('late stale failure'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText(/已导出 Markdown 归档/)).toBeInTheDocument()
+
+    // Case 3: Start JSON export #2, unmount component before it resolves -> late resolution must NOT download
+    fireEvent.click(screen.getByRole('button', { name: /导出 JSON 归档/ }))
+    await waitFor(() => expect(jsonCall).toBe(2))
+    view.unmount()
+
+    unmountJsonDeferred.resolve(new Response(
+      JSON.stringify({
+        ok: true,
+        format: 'json',
+        filename: 'rbm-synthetic-combined-audit-ALL-all.json',
+        contentType: 'application/json; charset=utf-8',
+        exportedAt: '2026-12-26T14:05:00Z',
+        fallbackActive: false,
+        ...dataAll,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(createUrlSpy).toHaveBeenCalledTimes(1)
+    expect(onJson).toHaveBeenCalledTimes(0)
 
     createUrlSpy.mockRestore()
     revokeUrlSpy.mockRestore()

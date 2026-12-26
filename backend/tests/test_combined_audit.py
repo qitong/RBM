@@ -290,7 +290,7 @@ def test_boundary_empty_ctq_store_never_fabricates_events_or_creates_file():
     assert not ctq_store_path().exists()
     assert _freeze() == frozen_missing
 
-    # Case 2: CtQ file exists but is 0 bytes
+    # Case 2: CtQ file exists but is 0 bytes (initial empty file allowed)
     ctq_store_path().parent.mkdir(parents=True, exist_ok=True)
     ctq_store_path().write_text("", encoding="utf-8")
     frozen_empty = _freeze()
@@ -302,16 +302,70 @@ def test_boundary_empty_ctq_store_never_fabricates_events_or_creates_file():
     assert empty_data["stores"]["ctq"]["storeStatus"] == "empty_file"
     assert _freeze() == frozen_empty
 
-    # Case 3: CtQ file has malformed JSON -> safe 200 with 0 CtQ events, zero mutation
+    # Case 3: CtQ file is valid empty JSON object / empty events list (initial state allowed)
+    ctq_store_path().write_text('{"events": []}', encoding="utf-8")
+    frozen_empty_list = _freeze()
+    res_empty_list = client.get("/api/rbqm/audit/combined")
+    assert res_empty_list.status_code == 200
+    assert res_empty_list.json()["data"]["ctqEventCount"] == 0
+    assert res_empty_list.json()["data"]["ctqStoreEmpty"] is True
+    assert res_empty_list.json()["data"]["stores"]["ctq"]["storeStatus"] == "empty_events"
+    assert _freeze() == frozen_empty_list
+
+
+def test_negative_corrupted_invalid_or_unreadable_ctq_file_fails_closed(monkeypatch):
+    ctq_store_path().parent.mkdir(parents=True, exist_ok=True)
+    endpoints = ("/api/rbqm/audit/combined", "/api/rbqm/audit/export.json", "/api/rbqm/audit/export.md")
+
+    # 1) Corrupted JSON syntax -> 422 CTQ_STORE_CORRUPTED (never 200 empty archive)
     ctq_store_path().write_text("{broken-json", encoding="utf-8")
-    frozen_bad = _freeze()
-    res_bad = client.get("/api/rbqm/audit/combined")
-    assert res_bad.status_code == 200
-    bad_data = res_bad.json()["data"]
-    assert bad_data["ctqEventCount"] == 0
-    assert bad_data["ctqStoreEmpty"] is True
-    assert bad_data["stores"]["ctq"]["storeStatus"] == "malformed_json"
-    assert _freeze() == frozen_bad
+    frozen_bad_json = _freeze()
+    for endpoint in endpoints:
+        res = client.get(endpoint)
+        assert res.status_code == 422, f"{endpoint} returned {res.status_code}: {res.text}"
+        body = res.json()
+        assert body["ok"] is False
+        assert body["code"] == "CTQ_STORE_CORRUPTED"
+    assert _freeze() == frozen_bad_json
+
+    # 2) Invalid UTF-8 bytes -> 422 CTQ_STORE_CORRUPTED
+    ctq_store_path().write_bytes(b"\xff\xfe\xfd")
+    frozen_bad_bytes = _freeze()
+    for endpoint in endpoints:
+        res = client.get(endpoint)
+        assert res.status_code == 422
+        assert res.json()["code"] == "CTQ_STORE_CORRUPTED"
+    assert _freeze() == frozen_bad_bytes
+
+    # 3) Non-object JSON top-level / non-list events / non-dict event entry -> 422 CTQ_STORE_INVALID_SCHEMA
+    for invalid_payload in ('["not", "an", "object"]', '{"events": "not-a-list"}', '{"events": ["bad-entry"]}'):
+        ctq_store_path().write_text(invalid_payload, encoding="utf-8")
+        frozen_schema = _freeze()
+        for endpoint in endpoints:
+            res = client.get(endpoint)
+            assert res.status_code == 422
+            assert res.json()["code"] == "CTQ_STORE_INVALID_SCHEMA"
+        assert _freeze() == frozen_schema
+
+    # 4) Unreadable CtQ file (OSError) -> 500 CTQ_STORE_UNREADABLE (never 200 empty archive)
+    ctq_store_path().write_text('{"events": []}', encoding="utf-8")
+    frozen_unreadable = _freeze()
+    original_read_text = Path.read_text
+
+    def _raise_oserror(self: Path, *args, **kwargs):
+        if self == ctq_store_path():
+            raise PermissionError("simulated unreadable CtQ file")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _raise_oserror)
+    for endpoint in endpoints:
+        res = client.get(endpoint)
+        assert res.status_code == 500
+        body = res.json()
+        assert body["ok"] is False
+        assert body["code"] == "CTQ_STORE_UNREADABLE"
+    monkeypatch.setattr(Path, "read_text", original_read_text)
+    assert _freeze() == frozen_unreadable
 
 
 def test_boundary_markdown_escaping_and_zero_match_empty_archive():
@@ -324,16 +378,19 @@ def test_boundary_markdown_escaping_and_zero_match_empty_archive():
     assert md_res.status_code == 200
     md = md_res.text
 
-    # Table rows must remain single-line and pipe-escaped
+    # Table rows must remain single-line, pipe-escaped, AND preserve multiline semantics via <br>
     table_lines = [line for line in md.splitlines() if line.startswith("| ") and "EV-" in line]
     assert len(table_lines) == 7
     for row in table_lines:
         # Unescaped pipes count must always be 9 (8 columns + outer borders)
         unescaped_pipes = len(re.findall(r"(?<!\\)\|", row))
         assert unescaped_pipes == 9
-    assert r"\|竖线" in md
-    assert r"\`反引号\`" in md
+    assert r"\|竖线<br>换行与\`反引号\`" in md
+    assert r"回滚\#标题<br>第二行\|单元格\_下划线" in md
     assert r"\<script\>" in md
+    # Detail section preserves full raw multiline description losslessly inside dynamic text fence
+    assert "````text\n人工驳回草稿 DR-0003：包含,逗号|竖线\n换行与`反引号`和```围栏```以及[链接](x)*斜体*<script>alert(1)</script>。\n````" in md
+    assert "```text\n监测计划从 MP-0002 回滚至 MP-0001：回滚#标题\n第二行|单元格_下划线。\n```" in md
     # Dynamic backtick fence protects triple backticks inside JSON payload
     assert "````json" in md
 

@@ -404,7 +404,6 @@ export function useCombinedAudit(filters?: CombinedAuditFilters) {
   return useQuery({
     queryKey: ['rbqm-combined-audit', path],
     queryFn: () => fetchCombinedAudit(filters),
-    placeholderData: (previousData) => previousData,
   })
 }
 

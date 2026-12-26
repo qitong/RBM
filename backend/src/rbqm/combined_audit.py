@@ -404,32 +404,66 @@ def _ctq_description_and_diff(event: dict[str, Any]) -> tuple[str, dict[str, Any
 
 
 def _collect_ctq_events() -> tuple[list[dict[str, Any]], set[str], str]:
-    """Read persisted CtQ events directly from disk with zero writeback or _STORE mutation."""
+    """Read persisted CtQ events directly from disk with zero writeback or _STORE mutation.
+
+    Missing or empty initial files return an empty list (200, ctqEventCount=0).
+    Unreadable, corrupted JSON, or structurally invalid files fail closed.
+    """
     path = ctq_store_path()
     if not path.exists():
         return [], set(), "missing_file"
     try:
         raw_text = path.read_text(encoding="utf-8")
-    except OSError:
-        return [], set(), "unreadable_file"
+    except UnicodeDecodeError as error:
+        raise RbqmError(
+            422,
+            "CTQ_STORE_CORRUPTED",
+            "CtQ 监测计划存储文件编码损坏，联合审计与归档已按 fail-closed 拒绝。",
+        ) from error
+    except OSError as error:
+        raise RbqmError(
+            500,
+            "CTQ_STORE_UNREADABLE",
+            "CtQ 监测计划存储文件不可读，联合审计与归档已按 fail-closed 拒绝。",
+        ) from error
     if not raw_text.strip():
         return [], set(), "empty_file"
     try:
         payload = json.loads(raw_text)
-    except json.JSONDecodeError:
-        return [], set(), "malformed_json"
+    except json.JSONDecodeError as error:
+        raise RbqmError(
+            422,
+            "CTQ_STORE_CORRUPTED",
+            "CtQ 监测计划存储文件 JSON 损坏，联合审计与归档已按 fail-closed 拒绝。",
+        ) from error
     if not isinstance(payload, dict):
-        return [], set(), "malformed_json"
+        raise RbqmError(
+            422,
+            "CTQ_STORE_INVALID_SCHEMA",
+            "CtQ 监测计划存储文件顶层结构非法（须为 JSON 对象），联合审计与归档已按 fail-closed 拒绝。",
+        )
 
-    raw_events = payload.get("events")
-    if not isinstance(raw_events, list) or len(raw_events) == 0:
+    if "events" not in payload or payload["events"] is None:
+        return [], set(), "empty_events"
+    raw_events = payload["events"]
+    if not isinstance(raw_events, list):
+        raise RbqmError(
+            422,
+            "CTQ_STORE_INVALID_SCHEMA",
+            "CtQ 监测计划存储文件 events 字段结构非法（须为数组），联合审计与归档已按 fail-closed 拒绝。",
+        )
+    if len(raw_events) == 0:
         return [], set(), "empty_events"
 
     studies: set[str] = set()
     records: list[dict[str, Any]] = []
     for event in raw_events:
         if not isinstance(event, dict):
-            continue
+            raise RbqmError(
+                422,
+                "CTQ_STORE_INVALID_SCHEMA",
+                "CtQ 监测计划存储文件包含非对象事件条目，联合审计与归档已按 fail-closed 拒绝。",
+            )
         event_type = event.get("type")
         if event_type not in CTQ_ACTIONS:
             continue
@@ -613,8 +647,15 @@ def build_combined_audit_export_json(
     }
 
 
+def _escape_markdown_segment(segment: str) -> str:
+    escaped = segment
+    for ch in ("\\", "|", "`", "*", "_", "[", "]", "<", ">", "#"):
+        escaped = escaped.replace(ch, f"\\{ch}")
+    return escaped
+
+
 def escape_markdown_inline(value: object) -> str:
-    """Escape Markdown syntax and flatten newlines for safe inline/table cells."""
+    """Escape Markdown syntax while preserving line breaks via <br> for table cells."""
     if isinstance(value, bool):
         text = "true" if value else "false"
     elif value is None:
@@ -629,14 +670,11 @@ def escape_markdown_inline(value: object) -> str:
     else:
         text = json.dumps(value, ensure_ascii=False, sort_keys=True)
 
-    text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    for ch in ("\\", "|", "`", "*", "_", "[", "]", "<", ">", "#"):
-        text = text.replace(ch, f"\\{ch}")
-    return text
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "<br>".join(_escape_markdown_segment(part) for part in normalized.split("\n"))
 
 
-def _safe_json_fence(payload: object) -> list[str]:
-    rendered = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+def _safe_fence(rendered: str, info: str) -> list[str]:
     longest_run = 0
     current = 0
     for ch in rendered:
@@ -647,7 +685,17 @@ def _safe_json_fence(payload: object) -> list[str]:
         else:
             current = 0
     fence = "`" * max(3, longest_run + 1)
-    return [f"{fence}json", rendered, fence]
+    return [f"{fence}{info}", rendered, fence]
+
+
+def _safe_json_fence(payload: object) -> list[str]:
+    rendered = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+    return _safe_fence(rendered, "json")
+
+
+def _safe_text_fence(text: str) -> list[str]:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return _safe_fence(normalized, "text")
 
 
 def render_combined_audit_markdown(
@@ -736,7 +784,11 @@ def render_combined_audit_markdown(
             f"- configVersion: {escape_markdown_inline(item.get('configVersion'))}",
             f"- inputBatchHash: {escape_markdown_inline(item.get('inputBatchHash'))}",
             f"- sourceHash: {escape_markdown_inline(item.get('sourceHash'))}",
-            f"- description: {escape_markdown_inline(item['description'])}",
+            *(
+                ["- description:", *_safe_text_fence(item["description"])]
+                if ("\n" in item["description"] or "\r" in item["description"])
+                else [f"- description: {escape_markdown_inline(item['description'])}"]
+            ),
             "- before:",
             *_safe_json_fence(item.get("before") or {}),
             "- after:",

@@ -181,7 +181,7 @@
           <ul>
             <li>物理位置：<code>RBM_CTQ_STORE</code>（默认 <code>var/ctq-monitoring-plan.json</code>）本地持久化 JSON 文件。</li>
             <li>覆盖事件：方案提取（<code>extract</code>）、人工批准（<code>approve</code>）、人工驳回（<code>reject</code>）、版本回滚（<code>rollback</code>）。</li>
-            <li>读取方式：直接只读读取持久化文件；文件缺失、为空或事件为空时显式返回 <code>ctqEventCount = 0</code> 与空态提示，绝不创建文件、不写回、不伪造事件。</li>
+            <li>读取方式：直接只读读取持久化文件；文件缺失或为空初始态时显式返回 <code>ctqEventCount = 0</code> 与空态提示，绝不创建文件、不写回、不伪造事件；若文件 JSON 损坏、结构非法或不可读，则按 <strong>fail-closed</strong> 返回明确 <code>422/500</code> 错误，绝不静默返回 200 零事件归档。</li>
           </ul>
         </div>
       </div>
@@ -289,8 +289,13 @@
           </tr>
           <tr>
             <td><span class="badge badge-ctq">SYN 边界</span></td>
-            <td>驳回/回滚理由包含逗号、换行、<code>|</code>、<code>`</code>、<code>&lt;script&gt;</code>、<code>#</code> 等特殊字符</td>
-            <td><code>export.md</code> 表格行内转义全部 Markdown 特殊字符并展平换行，JSON 明细块采用动态长度反引号围栏包裹，不破坏文档结构。</td>
+            <td>驳回/回滚理由包含逗号、多行换行、<code>|</code>、<code>`</code>、<code>&lt;script&gt;</code>、<code>#</code> 等特殊字符</td>
+            <td><code>export.md</code> 表格行内转义全部 Markdown 特殊字符并以 <code>&lt;br&gt;</code> 无损保留换行，明细区采用动态长度反引号 <code>text</code>/<code>json</code> 围栏逐行保真呈现原始多行内容，不破坏文档结构。</td>
+          </tr>
+          <tr>
+            <td><span class="badge badge-err">SYN 反例</span></td>
+            <td>CtQ 持久化文件 JSON 损坏、顶层/<code>events</code> 结构非法或文件不可读</td>
+            <td>Fail-closed 确定性返回 <code>422 CTQ_STORE_CORRUPTED</code> / <code>422 CTQ_STORE_INVALID_SCHEMA</code> / <code>500 CTQ_STORE_UNREADABLE</code>，绝不静默吞成 200 零事件归档，且保持字节级零写回。</td>
           </tr>
           <tr>
             <td><span class="badge badge-ctq">SYN 边界</span></td>
