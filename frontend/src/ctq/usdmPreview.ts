@@ -69,7 +69,7 @@ export const SYNTHETIC_USDM_DEMO_DOCUMENT = {
     title: '虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例，非真实临床试验）',
     studyIdentifiers: [
       {
-        id: 'SI-01',
+        id: 'SYN-USDM-DEMO-001',
         text: 'SYN-USDM-DEMO-001',
       },
     ],

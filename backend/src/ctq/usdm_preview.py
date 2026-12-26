@@ -343,34 +343,49 @@ def _validate_syn_study_code(raw: Any, field_name: str) -> str:
     return raw
 
 
-def _extract_study_code(study: dict[str, Any]) -> str:
-    codes: list[str] = []
-    if "id" in study and study["id"] is not None:
-        codes.append(_validate_syn_study_code(study["id"], "study.id"))
+_ROOT_STUDY_ID_KEYS = ("id", "studyId", "studyCode")
+_STUDY_ID_KEYS = ("id", "studyId", "studyCode")
+_STUDY_IDENTIFIER_ENTRY_KEYS = ("text", "studyIdentifier", "id", "identifier", "value", "studyCode", "studyId", "code")
 
-    if "studyIdentifiers" in study and study["studyIdentifiers"] is not None:
-        identifiers = study["studyIdentifiers"]
-        if not isinstance(identifiers, list) or len(identifiers) == 0:
-            raise UsdmValidationError(
-                "NON_SYNTHETIC_STUDY_CODE",
-                "study.studyIdentifiers 必须为包含至少一个 SYN-* 研究编号的非空数组",
-            )
-        for idx, entry in enumerate(identifiers):
-            if isinstance(entry, str):
-                codes.append(_validate_syn_study_code(entry, f"study.studyIdentifiers[{idx}]"))
-            elif isinstance(entry, dict):
-                if "text" in entry:
-                    raw_id = entry["text"]
-                elif "studyIdentifier" in entry:
-                    raw_id = entry["studyIdentifier"]
-                else:
-                    raw_id = entry.get("id")
-                codes.append(_validate_syn_study_code(raw_id, f"study.studyIdentifiers[{idx}]"))
-            else:
+
+def _collect_identifier_entries(identifiers: Any, base_path: str, codes: list[str]) -> None:
+    if not isinstance(identifiers, list) or len(identifiers) == 0:
+        raise UsdmValidationError(
+            "NON_SYNTHETIC_STUDY_CODE",
+            f"{base_path} 必须为包含至少一个 SYN-* 研究编号的非空数组",
+        )
+    for idx, entry in enumerate(identifiers):
+        if isinstance(entry, str):
+            codes.append(_validate_syn_study_code(entry, f"{base_path}[{idx}]"))
+        elif isinstance(entry, dict):
+            present_keys = [key for key in _STUDY_IDENTIFIER_ENTRY_KEYS if key in entry]
+            if not present_keys:
                 raise UsdmValidationError(
                     "NON_SYNTHETIC_STUDY_CODE",
-                    f"study.studyIdentifiers[{idx}] 格式非法，必须为 SYN-* 字符串或标识符对象",
+                    f"{base_path}[{idx}] 缺少有效的研究标识键（text/studyIdentifier/id）",
                 )
+            for key in present_keys:
+                codes.append(_validate_syn_study_code(entry[key], f"{base_path}[{idx}].{key}"))
+        else:
+            raise UsdmValidationError(
+                "NON_SYNTHETIC_STUDY_CODE",
+                f"{base_path}[{idx}] 格式非法，必须为 SYN-* 字符串或标识符对象",
+            )
+
+
+def _extract_study_code(doc: dict[str, Any], study: dict[str, Any]) -> str:
+    codes: list[str] = []
+    for key in _ROOT_STUDY_ID_KEYS:
+        if key in doc:
+            codes.append(_validate_syn_study_code(doc[key], key))
+    if "studyIdentifiers" in doc:
+        _collect_identifier_entries(doc["studyIdentifiers"], "studyIdentifiers", codes)
+
+    for key in _STUDY_ID_KEYS:
+        if key in study:
+            codes.append(_validate_syn_study_code(study[key], f"study.{key}"))
+    if "studyIdentifiers" in study:
+        _collect_identifier_entries(study["studyIdentifiers"], "study.studyIdentifiers", codes)
 
     if not codes:
         raise UsdmValidationError(
@@ -381,7 +396,7 @@ def _extract_study_code(study: dict[str, Any]) -> str:
     if len(unique_codes) != 1:
         raise UsdmValidationError(
             "AMBIGUOUS_STUDY_CODE",
-            f"study.id 与 study.studyIdentifiers 存在多个不一致的研究编号：{', '.join(unique_codes)}",
+            f"存在多个不一致的研究编号（顶层/study.id/studyIdentifiers）：{', '.join(unique_codes)}",
         )
     return unique_codes[0]
 
@@ -572,8 +587,17 @@ def _describe_unmapped(scope: str, key: str, value: Any) -> dict[str, Any]:
 
 def _collect_unmapped_fields(doc: dict[str, Any], study: dict[str, Any]) -> list[dict[str, Any]]:
     unmapped: list[dict[str, Any]] = []
-    mapped_root = {"usdmVersion", "study", "rbmExtensions"}
-    mapped_study = {"id", "studyIdentifiers", "title", "studyTitle", "officialTitle", "rbmExtensions"}
+    mapped_root = {"usdmVersion", "study", "rbmExtensions", "id", "studyId", "studyCode", "studyIdentifiers"}
+    mapped_study = {
+        "id",
+        "studyId",
+        "studyCode",
+        "studyIdentifiers",
+        "title",
+        "studyTitle",
+        "officialTitle",
+        "rbmExtensions",
+    }
 
     for key in sorted(doc.keys()):
         if key not in mapped_root:
@@ -861,7 +885,7 @@ def validate_and_parse_usdm(doc: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(study, dict) or not study:
         raise UsdmValidationError("MISSING_STUDY", "USDM 文档缺少非空 study 对象")
 
-    study_code = _extract_study_code(study)
+    study_code = _extract_study_code(doc, study)
     study_title = _extract_study_title(study)
     unmapped_fields = _collect_unmapped_fields(doc, study)
     rbm_ext = _extract_rbm_extensions(doc, study)

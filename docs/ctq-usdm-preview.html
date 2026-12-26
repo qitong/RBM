@@ -219,7 +219,7 @@
   "study": {
     "id": "SYN-USDM-DEMO-001",
     "title": "虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例，非真实临床试验）",
-    "studyIdentifiers": [{ "id": "SI-01", "text": "SYN-USDM-DEMO-001" }],
+    "studyIdentifiers": [{ "id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001" }],
     "studyDesigns": [{ "id": "SD-01", "name": "SYN-Parallel-2Arm", "model": "Parallel" }],
     "epochs": [{ "id": "EP-01", "name": "Screening" }, { "id": "EP-02", "name": "Treatment" }],
     "encounters": [{ "id": "EN-01", "name": "Visit 1" }, { "id": "EN-02", "name": "Visit 2" }],
@@ -321,9 +321,9 @@
 
   <h2>5. 可重复本地验证命令</h2>
   <pre># 后端单测（含 USDM 正例/边界/反例与字节级零写回断言）
-cd backend && pytest
+cd backend &amp;&amp; pytest
 
 # 前端类型检查、单测、黑盒测试（含 USDM 端到端黑盒测试）与构建
-cd frontend && npx tsc -p tsconfig.app.json --noEmit && npm test && npm run blackbox && npm run build</pre>
+cd frontend &amp;&amp; npx tsc -p tsconfig.app.json --noEmit &amp;&amp; npm test &amp;&amp; npm run blackbox &amp;&amp; npm run build</pre>
 </body>
 </html>

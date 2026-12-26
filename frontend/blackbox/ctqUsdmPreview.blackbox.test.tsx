@@ -205,7 +205,9 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     // Direct API negative fail-closed checks (non-SYN, broken link, negative threshold, 400-digit int)
     const badNonSyn = structuredClone(SYNTHETIC_USDM_DEMO_DOCUMENT) as unknown as Record<string, unknown>
     ;(badNonSyn.study as Record<string, unknown>).id = 'NCT09999999'
-    ;(badNonSyn.study as Record<string, unknown>).studyIdentifiers = [{ id: 'SI-01', text: 'NCT09999999' }]
+    ;(badNonSyn.study as Record<string, unknown>).studyIdentifiers = [
+      { id: 'SYN-USDM-DEMO-001', text: 'SYN-USDM-DEMO-001', studyIdentifier: 'NCT09999999' },
+    ]
     expect((await sendRaw(port, 'POST', '/api/ctq/usdm/preview', badNonSyn)).status).toBe(422)
 
     const badLink = structuredClone(SYNTHETIC_USDM_DEMO_DOCUMENT) as unknown as Record<string, unknown>

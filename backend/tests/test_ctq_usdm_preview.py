@@ -21,7 +21,7 @@ def _demo_usdm() -> dict:
             "id": "SYN-USDM-DEMO-001",
             "title": "虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例）",
             "studyIdentifiers": [
-                {"id": "SI-01", "text": "SYN-USDM-DEMO-001"},
+                {"id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001"},
             ],
             "studyDesigns": [
                 {"id": "SD-01", "name": "SYN-Parallel-2Arm", "model": "Parallel"},
@@ -349,7 +349,7 @@ def test_usdm_semantic_negative_cases_return_422_and_never_mutate_store():
     # 1. Non-SYN-* study ID
     c_non_syn = _demo_usdm()
     c_non_syn["study"]["id"] = "NCT01234567"
-    c_non_syn["study"]["studyIdentifiers"] = [{"id": "SI-01", "text": "NCT01234567"}]
+    c_non_syn["study"]["studyIdentifiers"] = [{"id": "NCT01234567", "text": "NCT01234567"}]
     cases.append(("non_syn_study_id", c_non_syn, "NON_SYNTHETIC_STUDY_CODE"))
 
     # 2. Unsupported USDM version
@@ -432,5 +432,105 @@ def test_usdm_semantic_negative_cases_return_422_and_never_mutate_store():
     assert q_res.json()["code"] == "UNKNOWN_QUERY_PARAM"
 
     # Byte-for-byte unchanged CtQ store and unchanged RBQM store
+    assert store_path().read_bytes() == disk_before
+    assert client.get("/api/rbqm/thresholds").json() == rbqm_before
+
+
+def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_conflicting_keys():
+    """Regression tests for co-existing identifier keys across root, study.id, and studyIdentifiers."""
+    valid_draft = client.post("/api/ctq/usdm/drafts", json=_demo_usdm())
+    assert valid_draft.status_code == 200
+    disk_before = store_path().read_bytes()
+    rbqm_before = client.get("/api/rbqm/thresholds").json()
+
+    cases: list[tuple[str, dict, str]] = []
+
+    # 1. Dual-key mixed non-SYN: text=SYN-USDM-01 + studyIdentifier=REAL-001
+    c_mixed_study_ident = _demo_usdm()
+    c_mixed_study_ident["study"]["id"] = "SYN-USDM-01"
+    c_mixed_study_ident["study"]["studyIdentifiers"] = [
+        {"text": "SYN-USDM-01", "studyIdentifier": "REAL-001"},
+    ]
+    cases.append(("mixed_text_and_non_syn_studyIdentifier", c_mixed_study_ident, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 2. Dual-key mixed non-SYN id alongside valid text
+    c_mixed_id = _demo_usdm()
+    c_mixed_id["study"]["id"] = "SYN-USDM-01"
+    c_mixed_id["study"]["studyIdentifiers"] = [
+        {"text": "SYN-USDM-01", "id": "SI-01"},
+    ]
+    cases.append(("mixed_text_and_non_syn_id", c_mixed_id, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 3. Dual-key with empty or null co-existing identifier key
+    c_empty_key = _demo_usdm()
+    c_empty_key["study"]["id"] = "SYN-USDM-01"
+    c_empty_key["study"]["studyIdentifiers"] = [
+        {"text": "SYN-USDM-01", "studyIdentifier": ""},
+    ]
+    cases.append(("mixed_text_and_empty_studyIdentifier", c_empty_key, "NON_SYNTHETIC_STUDY_CODE"))
+
+    c_null_id = _demo_usdm()
+    c_null_id["study"]["id"] = "SYN-USDM-01"
+    c_null_id["study"]["studyIdentifiers"] = [
+        {"text": "SYN-USDM-01", "id": None},
+    ]
+    cases.append(("mixed_text_and_null_id", c_null_id, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 4. Conflicting co-existing valid SYN-* keys within the same studyIdentifiers object
+    c_conflict_same_obj = _demo_usdm()
+    c_conflict_same_obj["study"]["id"] = "SYN-USDM-01"
+    c_conflict_same_obj["study"]["studyIdentifiers"] = [
+        {"text": "SYN-USDM-01", "studyIdentifier": "SYN-USDM-02"},
+    ]
+    cases.append(("conflicting_coexisting_keys_same_entry", c_conflict_same_obj, "AMBIGUOUS_STUDY_CODE"))
+
+    # 5. Conflicting study.id vs studyIdentifiers entry
+    c_conflict_study_id = _demo_usdm()
+    c_conflict_study_id["study"]["id"] = "SYN-USDM-DEMO-001"
+    c_conflict_study_id["study"]["studyIdentifiers"] = [
+        {"id": "SYN-USDM-DEMO-002", "text": "SYN-USDM-DEMO-002"},
+    ]
+    cases.append(("conflicting_study_id_and_identifiers", c_conflict_study_id, "AMBIGUOUS_STUDY_CODE"))
+
+    # 6. Conflicting second entry in studyIdentifiers
+    c_conflict_multi_entries = _demo_usdm()
+    c_conflict_multi_entries["study"]["studyIdentifiers"] = [
+        {"id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001"},
+        {"text": "SYN-USDM-DEMO-999"},
+    ]
+    cases.append(("conflicting_multiple_identifier_entries", c_conflict_multi_entries, "AMBIGUOUS_STUDY_CODE"))
+
+    # 7. Top-level non-SYN id and conflicting top-level id
+    c_root_non_syn = _demo_usdm()
+    c_root_non_syn["id"] = "REAL-001"
+    cases.append(("root_non_syn_id", c_root_non_syn, "NON_SYNTHETIC_STUDY_CODE"))
+
+    c_root_conflict = _demo_usdm()
+    c_root_conflict["id"] = "SYN-USDM-OTHER-001"
+    cases.append(("root_conflicting_syn_id", c_root_conflict, "AMBIGUOUS_STUDY_CODE"))
+
+    # 8. Null study.id alongside valid studyIdentifiers
+    c_null_study_id = _demo_usdm()
+    c_null_study_id["study"]["id"] = None
+    cases.append(("null_study_id", c_null_study_id, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 9. Forbidden real-drug marker in co-existing studyIdentifier
+    c_forbidden_ident = _demo_usdm()
+    c_forbidden_ident["study"]["studyIdentifiers"] = [
+        {"text": "SYN-USDM-DEMO-001", "studyIdentifier": "SYN-semaglutide-001"},
+    ]
+    cases.append(("forbidden_marker_in_studyIdentifier", c_forbidden_ident, "FORBIDDEN_SOURCE_MARKER"))
+
+    for label, payload, expected_code in cases:
+        for endpoint in ("/api/ctq/usdm/preview", "/api/ctq/usdm/drafts"):
+            res = client.post(endpoint, json=payload)
+            assert res.status_code == 422, f"{label} on {endpoint}: {res.text}"
+            body = res.json()
+            assert body["ok"] is False
+            assert body["code"] == expected_code, f"{label}: expected {expected_code}, got {body['code']}"
+            assert body["writesBack"] is False
+            assert body["experimental"] is True
+
+    # Byte-for-byte zero write-back on CtQ store and RBQM store
     assert store_path().read_bytes() == disk_before
     assert client.get("/api/rbqm/thresholds").json() == rbqm_before
