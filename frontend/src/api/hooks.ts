@@ -3,6 +3,11 @@ import { fetchBudgetBrief } from '../rbqm/budgetBriefStatic'
 import { fetchCapaEvidence } from '../rbqm/capaEvidenceStatic'
 import { ApiError, apiGet, apiGetStrict, apiSendStrict } from './client'
 import {
+  isStaticFallbackEnabled,
+  shouldFallbackOnNetworkError,
+  shouldFallbackOnStaticHostResponse,
+} from './staticFallback'
+import {
   SYNTHETIC_OPTIMIZER_STUDY_ID,
   evaluateResourceOptimizerStatic,
   isResourceOptimizerResult,
@@ -1100,7 +1105,7 @@ export function useReviewList(filters?: ReviewListFilters) {
       const body = unwrapContract<unknown>(raw)
       if (body === null) {
         if (
-          import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+          isStaticFallbackEnabled()
           && raw.fallbackActive === true
           && path !== '/api/rbqm/reviews'
         ) {
@@ -1261,16 +1266,11 @@ export function isReviewSummaryMarkdownExport(
   )
 }
 
-function rejectMarkdownHttp(status: number, text: string): never {
-  throw new ApiError(status, text)
-}
-
 export async function fetchReviewMarkdownExport(subjectId: string): Promise<ReviewMarkdownExport> {
   const cleanId = assertExportSubjectId(subjectId)
   assertLiteralExportFormat('markdown')
   const path = `/api/rbqm/reviews/${encodeURIComponent(cleanId)}/export?format=markdown`
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
-  if (!explicitStaticFallback) {
+  if (!isStaticFallbackEnabled()) {
     const raw = await apiGetStrict<unknown>(path)
     if (!isReviewMarkdownExport(raw, cleanId)) {
       throw new Error('review markdown export contract mismatch')
@@ -1278,23 +1278,27 @@ export async function fetchReviewMarkdownExport(subjectId: string): Promise<Revi
     return raw
   }
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  let res: Response
   try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const text = await res.text()
-    if (res.ok && text) {
-      const parsed = JSON.parse(text) as unknown
-      if (!isReviewMarkdownExport(parsed, cleanId)) {
-        throw new Error('review markdown export contract mismatch')
-      }
-      return parsed
-    }
-    if (res.status === 422 || res.status === 404) rejectMarkdownHttp(res.status, text)
-    throw new ApiError(res.status, text || res.statusText)
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
   } catch (error) {
-    if (error instanceof ApiError && (error.status === 422 || error.status === 404)) throw error
-    if (error instanceof Error && error.message === 'review markdown export contract mismatch') throw error
+    if (shouldFallbackOnNetworkError(path)) {
+      return buildOfflineReviewMarkdown(cleanId)
+    }
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
   }
-  return buildOfflineReviewMarkdown(cleanId)
+  const text = await res.text()
+  if (res.ok && text) {
+    const parsed = JSON.parse(text) as unknown
+    if (!isReviewMarkdownExport(parsed, cleanId)) {
+      throw new Error('review markdown export contract mismatch')
+    }
+    return parsed
+  }
+  if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+    return buildOfflineReviewMarkdown(cleanId)
+  }
+  throw new ApiError(res.status, text || res.statusText)
 }
 
 async function buildOfflineReviewMarkdown(subjectId: string): Promise<ReviewMarkdownExport> {
@@ -1331,40 +1335,9 @@ async function buildOfflineReviewMarkdown(subjectId: string): Promise<ReviewMark
   }
 }
 
-export async function fetchReviewSummaryMarkdown(
-  studyId?: string | null,
-): Promise<ReviewSummaryMarkdownExport> {
-  assertLiteralExportFormat('markdown')
-  const normalized = assertSummaryStudyFilter(studyId === undefined ? null : studyId)
-  const params = new URLSearchParams()
-  params.set('format', 'markdown')
-  if (normalized !== null) params.set('studyId', normalized)
-  const path = `/api/rbqm/review-summary?${params.toString()}`
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
-  if (!explicitStaticFallback) {
-    const raw = await apiGetStrict<unknown>(path)
-    if (!isReviewSummaryMarkdownExport(raw, normalized)) {
-      throw new Error('review summary markdown export contract mismatch')
-    }
-    return raw
-  }
-  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
-  try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const text = await res.text()
-    if (res.ok && text) {
-      const parsed = JSON.parse(text) as unknown
-      if (!isReviewSummaryMarkdownExport(parsed, normalized)) {
-        throw new Error('review summary markdown export contract mismatch')
-      }
-      return parsed
-    }
-    if (res.status === 422) rejectMarkdownHttp(422, text)
-    throw new ApiError(res.status, text || res.statusText)
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 422) throw error
-    if (error instanceof Error && error.message === 'review summary markdown export contract mismatch') throw error
-  }
+function buildOfflineReviewSummaryMarkdown(
+  normalized: string | null,
+): ReviewSummaryMarkdownExport {
   const summary = evaluateReviewSummaryStatic(normalized)
   const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
   return {
@@ -1381,6 +1354,46 @@ export async function fetchReviewSummaryMarkdown(
     studyFilter: normalized ?? 'ALL',
     markdown: renderReviewSummaryMarkdown(summary, exportedAt),
   }
+}
+
+export async function fetchReviewSummaryMarkdown(
+  studyId?: string | null,
+): Promise<ReviewSummaryMarkdownExport> {
+  assertLiteralExportFormat('markdown')
+  const normalized = assertSummaryStudyFilter(studyId === undefined ? null : studyId)
+  const params = new URLSearchParams()
+  params.set('format', 'markdown')
+  if (normalized !== null) params.set('studyId', normalized)
+  const path = `/api/rbqm/review-summary?${params.toString()}`
+  if (!isStaticFallbackEnabled()) {
+    const raw = await apiGetStrict<unknown>(path)
+    if (!isReviewSummaryMarkdownExport(raw, normalized)) {
+      throw new Error('review summary markdown export contract mismatch')
+    }
+    return raw
+  }
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  let res: Response
+  try {
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+  } catch (error) {
+    if (shouldFallbackOnNetworkError(path)) {
+      return buildOfflineReviewSummaryMarkdown(normalized)
+    }
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
+  }
+  const text = await res.text()
+  if (res.ok && text) {
+    const parsed = JSON.parse(text) as unknown
+    if (!isReviewSummaryMarkdownExport(parsed, normalized)) {
+      throw new Error('review summary markdown export contract mismatch')
+    }
+    return parsed
+  }
+  if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+    return buildOfflineReviewSummaryMarkdown(normalized)
+  }
+  throw new ApiError(res.status, text || res.statusText)
 }
 
 export {
@@ -1428,9 +1441,8 @@ export async function fetchReviewSummary(
 ): Promise<ReviewSummaryEnvelope> {
   const normalized = studyId === undefined ? null : studyId
   const path = buildReviewSummaryPath(normalized)
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
 
-  if (!explicitStaticFallback) {
+  if (!isStaticFallbackEnabled()) {
     const raw = await apiGetStrict<unknown>(path)
     if (!isObject(raw) || raw.isSynthetic !== true || !('data' in raw)) {
       throw new Error('review summary envelope mismatch')
@@ -1446,34 +1458,39 @@ export async function fetchReviewSummary(
   }
 
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  let res: Response
   try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const text = await res.text()
-    if (res.ok && text) {
-      const parsed = JSON.parse(text) as unknown
-      if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
-        const body = unwrapContract<unknown>(parsed)
-        if (isReviewSummaryData(body)) {
-          return {
-            data: body,
-            fallbackActive: parsed.fallbackActive === true,
-          }
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+  } catch (error) {
+    if (shouldFallbackOnNetworkError(path)) {
+      return {
+        data: evaluateReviewSummaryStatic(normalized),
+        fallbackActive: true,
+      }
+    }
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
+  }
+  const text = await res.text()
+  if (res.ok && text) {
+    const parsed = JSON.parse(text) as unknown
+    if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
+      const body = unwrapContract<unknown>(parsed)
+      if (isReviewSummaryData(body)) {
+        return {
+          data: body,
+          fallbackActive: parsed.fallbackActive === true,
         }
       }
     }
-    if (res.status === 422 && text) {
-      throw new ApiError(422, text)
-    }
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 422) {
-      throw error
+    throw new Error('review summary contract mismatch')
+  }
+  if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+    return {
+      data: evaluateReviewSummaryStatic(normalized),
+      fallbackActive: true,
     }
   }
-
-  return {
-    data: evaluateReviewSummaryStatic(normalized),
-    fallbackActive: true,
-  }
+  throw new ApiError(res.status, text || res.statusText)
 }
 
 export function useReviewSummary(studyId?: string | null) {
@@ -1519,9 +1536,8 @@ export async function fetchResourceOptimizer(
   maxSignals?: string | number | null,
 ): Promise<ResourceOptimizerEnvelope> {
   const path = buildResourceOptimizerPath(studyId, maxSignals)
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
 
-  if (!explicitStaticFallback) {
+  if (!isStaticFallbackEnabled()) {
     const raw = await apiGetStrict<unknown>(path)
     if (!isObject(raw) || raw.isSynthetic !== true || !('data' in raw)) {
       throw new Error('resource optimizer envelope mismatch')
@@ -1537,34 +1553,39 @@ export async function fetchResourceOptimizer(
   }
 
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  let res: Response
   try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const text = await res.text()
-    if (res.ok && text) {
-      const parsed = JSON.parse(text) as unknown
-      if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
-        const body = unwrapContract<unknown>(parsed)
-        if (isResourceOptimizerResult(body)) {
-          return {
-            data: body,
-            fallbackActive: parsed.fallbackActive === true,
-          }
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+  } catch (error) {
+    if (shouldFallbackOnNetworkError(path)) {
+      return {
+        data: evaluateResourceOptimizerStatic(studyId, maxSignals),
+        fallbackActive: true,
+      }
+    }
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
+  }
+  const text = await res.text()
+  if (res.ok && text) {
+    const parsed = JSON.parse(text) as unknown
+    if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
+      const body = unwrapContract<unknown>(parsed)
+      if (isResourceOptimizerResult(body)) {
+        return {
+          data: body,
+          fallbackActive: parsed.fallbackActive === true,
         }
       }
     }
-    if (res.status === 422 && text) {
-      throw new ApiError(422, text)
-    }
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 422) {
-      throw error
+    throw new Error('resource optimizer contract mismatch')
+  }
+  if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+    return {
+      data: evaluateResourceOptimizerStatic(studyId, maxSignals),
+      fallbackActive: true,
     }
   }
-
-  return {
-    data: evaluateResourceOptimizerStatic(studyId, maxSignals),
-    fallbackActive: true,
-  }
+  throw new ApiError(res.status, text || res.statusText)
 }
 
 export function useCapaEvidence(studyId: string, readiness: string | readonly string[] | null) {

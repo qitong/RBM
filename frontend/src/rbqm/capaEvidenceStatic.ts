@@ -1,4 +1,9 @@
 import { ApiError, apiGetStrict } from '../api/client'
+import {
+  isStaticFallbackEnabled,
+  shouldFallbackOnNetworkError,
+  shouldFallbackOnStaticHostResponse,
+} from '../api/staticFallback'
 import offlineSnapshot from '../../public/api/rbqm-offline.json'
 import { isCleanSyntheticId } from './reviewSummaryStatic'
 
@@ -668,8 +673,7 @@ export async function fetchCapaEvidence(
   readiness: CapaReadinessFilter,
 ): Promise<CapaEvidenceEnvelope> {
   const path = buildCapaEvidencePath(studyId, readiness)
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
-  if (!explicitStaticFallback) {
+  if (!isStaticFallbackEnabled()) {
     const raw = await apiGetStrict<unknown>(path)
     if (!isObject(raw) || raw.isSynthetic !== true || !('data' in raw)) {
       throw new Error('capa evidence envelope mismatch')
@@ -679,26 +683,36 @@ export async function fetchCapaEvidence(
     return { data: body, fallbackActive: raw.fallbackActive === true }
   }
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  let res: Response
   try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const textBody = await res.text()
-    if (res.ok && textBody) {
-      const parsed = JSON.parse(textBody) as unknown
-      if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
-        const body = unwrapData(parsed)
-        if (isCapaEvidenceData(body)) {
-          return { data: body, fallbackActive: parsed.fallbackActive === true }
-        }
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
+  } catch (error) {
+    if (shouldFallbackOnNetworkError(path)) {
+      return {
+        data: evaluateCapaEvidenceStatic(studyId, readiness),
+        fallbackActive: true,
       }
     }
-    if (res.status === 422 && textBody) throw new ApiError(422, textBody)
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 422) throw error
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
   }
-  return {
-    data: evaluateCapaEvidenceStatic(studyId, readiness),
-    fallbackActive: true,
+  const textBody = await res.text()
+  if (res.ok && textBody) {
+    const parsed = JSON.parse(textBody) as unknown
+    if (isObject(parsed) && parsed.isSynthetic === true && 'data' in parsed) {
+      const body = unwrapData(parsed)
+      if (isCapaEvidenceData(body)) {
+        return { data: body, fallbackActive: parsed.fallbackActive === true }
+      }
+    }
+    throw new Error('capa evidence contract mismatch')
   }
+  if (shouldFallbackOnStaticHostResponse(path, res, textBody)) {
+    return {
+      data: evaluateCapaEvidenceStatic(studyId, readiness),
+      fallbackActive: true,
+    }
+  }
+  throw new ApiError(res.status, textBody || res.statusText)
 }
 
 function filenameFromDisposition(header: string | null, fallback: string): string {
@@ -732,11 +746,36 @@ function markdownExportFromBody(
   }
 }
 
-async function readMarkdownResponse(
-  res: Response,
+function buildOfflineCapaEvidenceMarkdown(
   studyId: string,
-  readiness: string | null,
+  readiness: CapaReadinessFilter,
+): CapaEvidenceMarkdownExport {
+  const summary = evaluateCapaEvidenceStatic(studyId, readiness)
+  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return markdownExportFromBody(
+    renderCapaEvidenceMarkdown(summary, exportedAt),
+    summary.studyFilter,
+    summary.readinessFilter,
+    capaEvidenceFilename(summary.studyFilter, summary.readinessFilter, 'md'),
+  )
+}
+
+export async function fetchCapaEvidenceMarkdown(
+  studyId: string,
+  readiness: CapaReadinessFilter,
 ): Promise<CapaEvidenceMarkdownExport> {
+  const encoded = encodeCapaReadinessFilter(readiness)
+  const path = `${buildCapaEvidencePath(studyId, readiness)}&format=markdown`
+  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
+  let res: Response
+  try {
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown, application/json' } })
+  } catch (error) {
+    if (shouldFallbackOnNetworkError(path)) {
+      return buildOfflineCapaEvidenceMarkdown(studyId, readiness)
+    }
+    throw error
+  }
   const textBody = await res.text()
   const contentType = res.headers.get('content-type') ?? ''
   if (
@@ -748,42 +787,18 @@ async function readMarkdownResponse(
     return markdownExportFromBody(
       textBody,
       studyId,
-      readiness,
+      encoded,
       filenameFromDisposition(
         res.headers.get('content-disposition'),
-        capaEvidenceFilename(studyId, readiness, 'md'),
+        capaEvidenceFilename(studyId, encoded, 'md'),
       ),
     )
   }
-  if (res.status === 422) throw new ApiError(422, textBody)
-  throw new Error('capa evidence markdown contract mismatch')
-}
-
-export async function fetchCapaEvidenceMarkdown(
-  studyId: string,
-  readiness: CapaReadinessFilter,
-): Promise<CapaEvidenceMarkdownExport> {
-  const encoded = encodeCapaReadinessFilter(readiness)
-  const path = `${buildCapaEvidencePath(studyId, readiness)}&format=markdown`
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
-  const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
-  try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown, application/json' } })
-    return await readMarkdownResponse(res, studyId, encoded)
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 422) throw error
-    if (!explicitStaticFallback) {
-      if (error instanceof Error && error.message === 'capa evidence markdown contract mismatch') throw error
-      throw error
-    }
-    if (error instanceof Error && error.message === 'capa evidence markdown contract mismatch') throw error
+  if (shouldFallbackOnStaticHostResponse(path, res, textBody)) {
+    return buildOfflineCapaEvidenceMarkdown(studyId, readiness)
   }
-  const summary = evaluateCapaEvidenceStatic(studyId, readiness)
-  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-  return markdownExportFromBody(
-    renderCapaEvidenceMarkdown(summary, exportedAt),
-    summary.studyFilter,
-    summary.readinessFilter,
-    capaEvidenceFilename(summary.studyFilter, summary.readinessFilter, 'md'),
-  )
+  if (!res.ok) {
+    throw new ApiError(res.status, textBody || res.statusText)
+  }
+  throw new Error('capa evidence markdown contract mismatch')
 }
