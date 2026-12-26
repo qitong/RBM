@@ -348,9 +348,9 @@ def thresholds():
 
 @router.post("/api/rbqm/thresholds")
 async def save_thresholds(request: Request):
+    raw_bytes = await request.body()
     store = get_store()
     try:
-        raw_bytes = await request.body()
         try:
             payload = json.loads(
                 raw_bytes.decode("utf-8"),

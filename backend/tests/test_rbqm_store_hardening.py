@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from src.api.main import app
 from src.rbqm import store as rbqm_store_mod
-from src.rbqm.service import RbqmError, Store, get_store, reset_store
+from src.rbqm.service import RbqmError, Store, StoreRetiredError, get_store, reset_store
 
 client = TestClient(app)
 
@@ -739,6 +739,60 @@ def test_reset_store_coordinates_with_old_store_lock_during_inflight_write(tmp_p
     assert len(new_store_holder) == 1
     assert new_store_holder[0] is get_store()
     assert new_store_holder[0] is not old_store
+    assert old_store.retired is True
+    assert new_store_holder[0].retired is False
     assert new_store_holder[0].config_version == "v1"
     assert not store_file.exists()
+
+
+def test_retired_old_store_rejects_writes_and_keeps_disk_and_new_singleton_clean(tmp_path, monkeypatch):
+    store_file = tmp_path / "retired-guard.json"
+    monkeypatch.setenv("RBM_RBQM_STORE", str(store_file))
+    old_store = get_store()
+    assert old_store.retired is False
+
+    new_store = reset_store()
+    assert old_store.retired is True
+    assert new_store.retired is False
+    assert new_store is get_store()
+    assert new_store.config_version == "v1"
+    assert not store_file.exists()
+
+    # Old reference must fail closed without mutating memory or recreating the file on disk.
+    with pytest.raises(StoreRetiredError):
+        old_store.save_thresholds("合成质量员甲", "rbqm_lead", [_valid_rule()])
+    with pytest.raises(StoreRetiredError):
+        old_store.transition("RSK-KRI-101", {
+            "toStatus": "Under_RCA",
+            "operator": "合成监查员",
+            "rootCause": "合成根因",
+        })
+    with pytest.raises(StoreRetiredError):
+        old_store.record_site_exceedances("合成监查员", [{
+            "studyId": "SYN-STUDY-001",
+            "siteId": "SYN-SITE-101",
+            "metric": "informed_consent_sd",
+            "value": 3.5,
+            "observedAt": "2026-11-24",
+        }])
+    with pytest.raises(StoreRetiredError):
+        old_store.confirm_study_candidate("CAND-SYN-SITE-101-informed_consent_sd", "合成质量员甲")
+    with pytest.raises(StoreRetiredError):
+        old_store.persist()
+    with pytest.raises(StoreRetiredError):
+        old_store.clock()
+
+    assert old_store.config_version == "v1"
+    assert new_store.config_version == "v1"
+    assert not store_file.exists()
+
+    # Even after new_store persists v1 to disk, old_store writes must leave disk bytes untouched.
+    new_store.persist()
+    v1_bytes = store_file.read_bytes()
+    with pytest.raises(StoreRetiredError):
+        old_store.save_thresholds("合成质量员甲", "rbqm_lead", [_valid_rule(warningThreshold=1.5, actionThreshold=4.0)])
+    assert store_file.read_bytes() == v1_bytes
+    assert new_store.config_version == "v1"
+    assert Store(persist_path=store_file).config_version == "v1"
+
 

@@ -100,15 +100,34 @@ def _parse_finite_number(raw: object) -> tuple[float | None, str | None]:
     return (0.0 if numeric == 0.0 else numeric), None
 
 
+class StoreRetiredError(RuntimeError):
+    """Raised when a mutating or persisting call targets a retired Store instance."""
+
+
 class Store:
     def __init__(self, persist_path: Path | str | None = None) -> None:
         self._lock = threading.RLock()
+        self._retired: bool = False
         self._persist_path: Path | None = Path(persist_path) if persist_path is not None else None
         self._state = initial_state()
         self._tick = 0
         self._exceedance_observations: dict[str, list[dict[str, Any]]] = {}
         if self._persist_path is not None and self._persist_path.exists():
             self._load_unlocked()
+
+    def retire(self) -> None:
+        """Permanently retire this Store instance so subsequent mutations/writes fail closed."""
+        with self._lock:
+            self._retired = True
+
+    @property
+    def retired(self) -> bool:
+        with self._lock:
+            return self._retired
+
+    def _ensure_active_unlocked(self) -> None:
+        if self._retired:
+            raise StoreRetiredError("Store 实例已随 reset_store() 退役，拒绝内存变更与写盘。")
 
     def _load_unlocked(self) -> None:
         if self._persist_path is None:
@@ -127,6 +146,7 @@ class Store:
         tick: int,
         exceedance_observations: dict[str, list[dict[str, Any]]],
     ) -> None:
+        self._ensure_active_unlocked()
         if self._persist_path is None:
             return
         payload = serialize_store_state(state, tick, exceedance_observations)
@@ -135,6 +155,7 @@ class Store:
     def persist(self) -> Path | None:
         """Atomically persist the current store snapshot when persistence is configured."""
         with self._lock:
+            self._ensure_active_unlocked()
             if self._persist_path is None:
                 return None
             payload = serialize_store_state(
@@ -151,6 +172,7 @@ class Store:
 
     def clock(self) -> str:
         with self._lock:
+            self._ensure_active_unlocked()
             self._tick += 1
             return (_CLOCK_EPOCH + timedelta(seconds=self._tick)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -305,6 +327,7 @@ class Store:
         from src.rbqm.study_candidate import fold_exceedances, validate_observations
 
         with self._lock:
+            self._ensure_active_unlocked()
             if not _text(operator):
                 raise RbqmError(422, "OPERATOR_REQUIRED", "缺少操作者。未生成候选。")
             rules = self._state["rules"]
@@ -571,6 +594,7 @@ class Store:
 
     def confirm_study_candidate(self, candidate_id: str, operator: str) -> dict[str, Any]:
         with self._lock:
+            self._ensure_active_unlocked()
             if not _text(operator):
                 raise RbqmError(422, "OPERATOR_REQUIRED", "缺少操作者。研究级列表保持不变。")
             found = next((item for item in self._state["studyCandidates"] if item["id"] == candidate_id), None)
@@ -611,6 +635,7 @@ class Store:
         study_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
+            self._ensure_active_unlocked()
             field_errors: list[dict[str, str]] = []
             operator_clean = _text(operator)
             if not operator_clean:
@@ -804,6 +829,7 @@ class Store:
 
     def transition(self, risk_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            self._ensure_active_unlocked()
             risk = self._find_risk(risk_id)
             target = str(payload.get("toStatus") or "")
             operator = _text(payload.get("operator"))
@@ -1022,6 +1048,7 @@ def reset_store(*, persist_path: Path | str | None = None) -> Store:
         path = Path(persist_path) if persist_path is not None else rbqm_store_path()
         if old_store is not None:
             with old_store._lock:
+                old_store._retired = True
                 if path is not None and path.exists():
                     path.unlink()
                 _store = Store(persist_path=path)
