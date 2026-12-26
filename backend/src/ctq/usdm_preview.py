@@ -343,9 +343,44 @@ def _validate_syn_study_code(raw: Any, field_name: str) -> str:
     return raw
 
 
-_ROOT_STUDY_ID_KEYS = ("id", "studyId", "studyCode")
-_STUDY_ID_KEYS = ("id", "studyId", "studyCode")
-_STUDY_IDENTIFIER_ENTRY_KEYS = ("text", "studyIdentifier", "id", "identifier", "value", "studyCode", "studyId", "code")
+_STUDY_ID_KEYS = (
+    "id",
+    "studyId",
+    "studyCode",
+    "studyIdentifier",
+    "identifier",
+    "code",
+    "value",
+)
+_STUDY_IDENTIFIER_ENTRY_KEYS = (
+    "text",
+    "studyIdentifier",
+    "id",
+    "identifier",
+    "value",
+    "studyCode",
+    "studyId",
+    "code",
+)
+
+
+def _collect_identifier_value(entry: Any, path: str, codes: list[str]) -> None:
+    if isinstance(entry, str):
+        codes.append(_validate_syn_study_code(entry, path))
+    elif isinstance(entry, dict):
+        present_keys = [key for key in _STUDY_IDENTIFIER_ENTRY_KEYS if key in entry]
+        if not present_keys:
+            raise UsdmValidationError(
+                "NON_SYNTHETIC_STUDY_CODE",
+                f"{path} 缺少有效的研究标识键（text/studyIdentifier/id）",
+            )
+        for key in present_keys:
+            codes.append(_validate_syn_study_code(entry[key], f"{path}.{key}"))
+    else:
+        raise UsdmValidationError(
+            "NON_SYNTHETIC_STUDY_CODE",
+            f"{path} 格式非法，必须为 SYN-* 字符串或标识符对象",
+        )
 
 
 def _collect_identifier_entries(identifiers: Any, base_path: str, codes: list[str]) -> None:
@@ -355,35 +390,20 @@ def _collect_identifier_entries(identifiers: Any, base_path: str, codes: list[st
             f"{base_path} 必须为包含至少一个 SYN-* 研究编号的非空数组",
         )
     for idx, entry in enumerate(identifiers):
-        if isinstance(entry, str):
-            codes.append(_validate_syn_study_code(entry, f"{base_path}[{idx}]"))
-        elif isinstance(entry, dict):
-            present_keys = [key for key in _STUDY_IDENTIFIER_ENTRY_KEYS if key in entry]
-            if not present_keys:
-                raise UsdmValidationError(
-                    "NON_SYNTHETIC_STUDY_CODE",
-                    f"{base_path}[{idx}] 缺少有效的研究标识键（text/studyIdentifier/id）",
-                )
-            for key in present_keys:
-                codes.append(_validate_syn_study_code(entry[key], f"{base_path}[{idx}].{key}"))
-        else:
-            raise UsdmValidationError(
-                "NON_SYNTHETIC_STUDY_CODE",
-                f"{base_path}[{idx}] 格式非法，必须为 SYN-* 字符串或标识符对象",
-            )
+        _collect_identifier_value(entry, f"{base_path}[{idx}]", codes)
 
 
 def _extract_study_code(doc: dict[str, Any], study: dict[str, Any]) -> str:
     codes: list[str] = []
-    for key in _ROOT_STUDY_ID_KEYS:
+    for key in _STUDY_ID_KEYS:
         if key in doc:
-            codes.append(_validate_syn_study_code(doc[key], key))
+            _collect_identifier_value(doc[key], key, codes)
     if "studyIdentifiers" in doc:
         _collect_identifier_entries(doc["studyIdentifiers"], "studyIdentifiers", codes)
 
     for key in _STUDY_ID_KEYS:
         if key in study:
-            codes.append(_validate_syn_study_code(study[key], f"study.{key}"))
+            _collect_identifier_value(study[key], f"study.{key}", codes)
     if "studyIdentifiers" in study:
         _collect_identifier_entries(study["studyIdentifiers"], "study.studyIdentifiers", codes)
 
@@ -396,7 +416,7 @@ def _extract_study_code(doc: dict[str, Any], study: dict[str, Any]) -> str:
     if len(unique_codes) != 1:
         raise UsdmValidationError(
             "AMBIGUOUS_STUDY_CODE",
-            f"存在多个不一致的研究编号（顶层/study.id/studyIdentifiers）：{', '.join(unique_codes)}",
+            f"存在多个不一致的研究编号（顶层/study 标识字段/studyIdentifiers）：{', '.join(unique_codes)}",
         )
     return unique_codes[0]
 
@@ -587,16 +607,14 @@ def _describe_unmapped(scope: str, key: str, value: Any) -> dict[str, Any]:
 
 def _collect_unmapped_fields(doc: dict[str, Any], study: dict[str, Any]) -> list[dict[str, Any]]:
     unmapped: list[dict[str, Any]] = []
-    mapped_root = {"usdmVersion", "study", "rbmExtensions", "id", "studyId", "studyCode", "studyIdentifiers"}
+    mapped_root = {"usdmVersion", "study", "rbmExtensions", "studyIdentifiers", *_STUDY_ID_KEYS}
     mapped_study = {
-        "id",
-        "studyId",
-        "studyCode",
         "studyIdentifiers",
         "title",
         "studyTitle",
         "officialTitle",
         "rbmExtensions",
+        *_STUDY_ID_KEYS,
     }
 
     for key in sorted(doc.keys()):

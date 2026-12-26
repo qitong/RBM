@@ -521,6 +521,54 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
     ]
     cases.append(("forbidden_marker_in_studyIdentifier", c_forbidden_ident, "FORBIDDEN_SOURCE_MARKER"))
 
+    # 10. Singular root.studyIdentifier="REAL-001" coexisting with valid SYN-USDM-01
+    c_root_singular_non_syn = _demo_usdm()
+    c_root_singular_non_syn["study"]["id"] = "SYN-USDM-01"
+    c_root_singular_non_syn["study"]["studyIdentifiers"] = [{"id": "SYN-USDM-01", "text": "SYN-USDM-01"}]
+    c_root_singular_non_syn["studyIdentifier"] = "REAL-001"
+    cases.append(("root_singular_studyIdentifier_non_syn", c_root_singular_non_syn, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 11. Singular study.studyIdentifier="REAL-001" coexisting with valid SYN-USDM-01
+    c_study_singular_non_syn = _demo_usdm()
+    c_study_singular_non_syn["study"]["id"] = "SYN-USDM-01"
+    c_study_singular_non_syn["study"]["studyIdentifiers"] = [{"id": "SYN-USDM-01", "text": "SYN-USDM-01"}]
+    c_study_singular_non_syn["study"]["studyIdentifier"] = "REAL-001"
+    cases.append(("study_singular_studyIdentifier_non_syn", c_study_singular_non_syn, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 12. Object-form singular studyIdentifier with non-SYN or empty key
+    c_root_singular_obj = _demo_usdm()
+    c_root_singular_obj["study"]["id"] = "SYN-USDM-01"
+    c_root_singular_obj["study"]["studyIdentifiers"] = [{"id": "SYN-USDM-01", "text": "SYN-USDM-01"}]
+    c_root_singular_obj["studyIdentifier"] = {"text": "SYN-USDM-01", "studyIdentifier": "REAL-001"}
+    cases.append(("root_singular_studyIdentifier_obj_non_syn", c_root_singular_obj, "NON_SYNTHETIC_STUDY_CODE"))
+
+    c_study_singular_obj = _demo_usdm()
+    c_study_singular_obj["study"]["id"] = "SYN-USDM-01"
+    c_study_singular_obj["study"]["studyIdentifiers"] = [{"id": "SYN-USDM-01", "text": "SYN-USDM-01"}]
+    c_study_singular_obj["study"]["studyIdentifier"] = {"text": "REAL-001"}
+    cases.append(("study_singular_studyIdentifier_obj_non_syn", c_study_singular_obj, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 13. Other singular identifier aliases (identifier / code / value) on root and study
+    for scope, alias in (
+        ("root", "identifier"),
+        ("root", "code"),
+        ("root", "value"),
+        ("study", "identifier"),
+        ("study", "code"),
+        ("study", "value"),
+    ):
+        c_alias = _demo_usdm()
+        if scope == "root":
+            c_alias[alias] = "REAL-001"
+        else:
+            c_alias["study"][alias] = "REAL-001"
+        cases.append((f"{scope}_{alias}_non_syn", c_alias, "NON_SYNTHETIC_STUDY_CODE"))
+
+    # 14. Conflicting valid SYN singular studyIdentifier
+    c_study_singular_conflict = _demo_usdm()
+    c_study_singular_conflict["study"]["studyIdentifier"] = "SYN-USDM-OTHER-999"
+    cases.append(("study_singular_studyIdentifier_conflict", c_study_singular_conflict, "AMBIGUOUS_STUDY_CODE"))
+
     for label, payload, expected_code in cases:
         for endpoint in ("/api/ctq/usdm/preview", "/api/ctq/usdm/drafts"):
             res = client.post(endpoint, json=payload)
@@ -530,6 +578,16 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
             assert body["code"] == expected_code, f"{label}: expected {expected_code}, got {body['code']}"
             assert body["writesBack"] is False
             assert body["experimental"] is True
+
+    # Valid matching singular studyIdentifier (string & object) passes and is NOT placed into unmappedFields
+    c_valid_singular = _demo_usdm()
+    c_valid_singular["studyIdentifier"] = "SYN-USDM-DEMO-001"
+    c_valid_singular["study"]["studyIdentifier"] = {"text": "SYN-USDM-DEMO-001", "id": "SYN-USDM-DEMO-001"}
+    ok_res = client.post("/api/ctq/usdm/preview", json=c_valid_singular)
+    assert ok_res.status_code == 200
+    unmapped_paths = {item["path"] for item in ok_res.json()["unmappedFields"]}
+    assert "studyIdentifier" not in unmapped_paths
+    assert "study.studyIdentifier" not in unmapped_paths
 
     # Byte-for-byte zero write-back on CtQ store and RBQM store
     assert store_path().read_bytes() == disk_before
