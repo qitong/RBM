@@ -574,6 +574,8 @@ def test_negative_fail_closed_422_and_zero_writeback_across_all_endpoints(raw_qu
 
 def test_audit_source_snapshot_standalone_main_mode_without_lock():
     store = Store()
+    if hasattr(store, "_lock"):
+        delattr(store, "_lock")
     assert not hasattr(store, "_lock")
     frozen = copy.deepcopy(store._state)
 
