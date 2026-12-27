@@ -282,6 +282,21 @@ async def usdm_create_draft(request: Request):
         return _from_usdm_error(error)
 
     draft = create_draft(parsed)
+    explicit_metrics = {
+        item["id"]: item["metric"]
+        for item in parsed["candidates"]
+        if "metric" in item
+    }
+    if explicit_metrics:
+        draft = {
+            **draft,
+            "candidates": [
+                {**candidate, "metric": explicit_metrics[candidate["id"]]}
+                if candidate["id"] in explicit_metrics
+                else candidate
+                for candidate in draft["candidates"]
+            ],
+        }
     return {
         **draft,
         "experimental": True,

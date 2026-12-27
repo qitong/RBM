@@ -2,6 +2,7 @@ import { apiSendStrict } from '../api/client'
 import type { CtqCandidate, CtqDraft } from '../api/hooks'
 
 export interface UsdmPreviewCandidate extends CtqCandidate {
+  metric?: string | null
   domain?: string | null
   jsonPath?: string
   linkedCd?: string[]
@@ -65,12 +66,12 @@ export const SYNTHETIC_USDM_DEMO_DOCUMENT = {
   systemName: 'SYN-USDM-AUTHOR',
   systemVersion: '0.1-synth',
   study: {
-    id: 'SYN-USDM-DEMO-001',
+    id: 'SYN-STUDY-001',
     title: '虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例，非真实临床试验）',
     studyIdentifiers: [
       {
-        id: 'SYN-USDM-DEMO-001',
-        text: 'SYN-USDM-DEMO-001',
+        id: 'SYN-STUDY-001',
+        text: 'SYN-STUDY-001',
       },
     ],
     studyDesigns: [
@@ -168,6 +169,7 @@ export const SYNTHETIC_USDM_DEMO_DOCUMENT = {
         {
           id: 'QTL-01',
           title: '全研究重要偏离比例',
+          metric: 'important_pd_proportion',
           rbmCategoryId: 'OTHER',
           quote: '重要偏离的虚构志愿者数/随机人数',
           suggestedWarning: 3,

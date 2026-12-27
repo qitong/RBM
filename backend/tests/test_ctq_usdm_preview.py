@@ -18,10 +18,10 @@ def _demo_usdm() -> dict:
         "systemName": "SYN-USDM-AUTHOR",
         "systemVersion": "0.1-synth",
         "study": {
-            "id": "SYN-USDM-DEMO-001",
+            "id": "SYN-STUDY-001",
             "title": "虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例）",
             "studyIdentifiers": [
-                {"id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001"},
+                {"id": "SYN-STUDY-001", "text": "SYN-STUDY-001"},
             ],
             "studyDesigns": [
                 {"id": "SD-01", "name": "SYN-Parallel-2Arm", "model": "Parallel"},
@@ -138,7 +138,7 @@ def test_usdm_preview_is_deterministic_readonly_and_zero_writeback():
     assert body["autoApplied"] is False
     assert body["canCreateDraft"] is True
     assert body["usdmVersion"] == "4.0"
-    assert body["studyCode"] == "SYN-USDM-DEMO-001"
+    assert body["studyCode"] == "SYN-STUDY-001"
     assert body["sourceHash"] == expected_hash
     assert len(body["mappedCandidates"]) == 7
     assert {c["id"] for c in body["mappedCandidates"]} == {
@@ -227,14 +227,14 @@ def test_usdm_explicit_draft_requires_human_approval_and_never_writes_rbqm():
     version = approved.json()["version"]
     assert version["versionId"] == "MP-0001"
     assert version["approvalStatus"] == "approved"
-    assert version["studyCode"] == "SYN-USDM-DEMO-001"
+    assert version["studyCode"] == "SYN-STUDY-001"
     assert version["sourceHash"] == draft["sourceHash"]
     assert version["approvedBy"] == "审阅员-合成USDM"
 
     # Existing read-only archive export works on USDM-derived approved version
     exported = client.get("/api/ctq/versions/MP-0001/export?format=json")
     assert exported.status_code == 200
-    assert exported.json()["studyCode"] == "SYN-USDM-DEMO-001"
+    assert exported.json()["studyCode"] == "SYN-STUDY-001"
 
     # RBQM threshold store remains completely untouched
     assert client.get("/api/rbqm/thresholds").json() == rbqm_thresholds_before
@@ -486,7 +486,7 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
 
     # 5. Conflicting study.id vs studyIdentifiers entry
     c_conflict_study_id = _demo_usdm()
-    c_conflict_study_id["study"]["id"] = "SYN-USDM-DEMO-001"
+    c_conflict_study_id["study"]["id"] = "SYN-STUDY-001"
     c_conflict_study_id["study"]["studyIdentifiers"] = [
         {"id": "SYN-USDM-DEMO-002", "text": "SYN-USDM-DEMO-002"},
     ]
@@ -495,7 +495,7 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
     # 6. Conflicting second entry in studyIdentifiers
     c_conflict_multi_entries = _demo_usdm()
     c_conflict_multi_entries["study"]["studyIdentifiers"] = [
-        {"id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001"},
+        {"id": "SYN-STUDY-001", "text": "SYN-STUDY-001"},
         {"text": "SYN-USDM-DEMO-999"},
     ]
     cases.append(("conflicting_multiple_identifier_entries", c_conflict_multi_entries, "AMBIGUOUS_STUDY_CODE"))
@@ -517,7 +517,7 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
     # 9. Forbidden real-drug marker in co-existing studyIdentifier
     c_forbidden_ident = _demo_usdm()
     c_forbidden_ident["study"]["studyIdentifiers"] = [
-        {"text": "SYN-USDM-DEMO-001", "studyIdentifier": "SYN-semaglutide-001"},
+        {"text": "SYN-STUDY-001", "studyIdentifier": "SYN-semaglutide-001"},
     ]
     cases.append(("forbidden_marker_in_studyIdentifier", c_forbidden_ident, "FORBIDDEN_SOURCE_MARKER"))
 
@@ -581,8 +581,8 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
 
     # Valid matching singular studyIdentifier (string & object) passes and is NOT placed into unmappedFields
     c_valid_singular = _demo_usdm()
-    c_valid_singular["studyIdentifier"] = "SYN-USDM-DEMO-001"
-    c_valid_singular["study"]["studyIdentifier"] = {"text": "SYN-USDM-DEMO-001", "id": "SYN-USDM-DEMO-001"}
+    c_valid_singular["studyIdentifier"] = "SYN-STUDY-001"
+    c_valid_singular["study"]["studyIdentifier"] = {"text": "SYN-STUDY-001", "id": "SYN-STUDY-001"}
     ok_res = client.post("/api/ctq/usdm/preview", json=c_valid_singular)
     assert ok_res.status_code == 200
     unmapped_paths = {item["path"] for item in ok_res.json()["unmappedFields"]}
@@ -592,3 +592,113 @@ def test_usdm_study_identifiers_rejects_coexisting_non_syn_empty_forbidden_and_c
     # Byte-for-byte zero write-back on CtQ store and RBQM store
     assert store_path().read_bytes() == disk_before
     assert client.get("/api/rbqm/thresholds").json() == rbqm_before
+
+
+def test_usdm_qtl_explicit_metric_preserved_on_preview_and_drafts():
+    doc = _demo_usdm()
+    doc["study"]["rbmExtensions"]["qtl"][0]["metric"] = "custom_explicit_qtl_metric"
+
+    preview_res = client.post("/api/ctq/usdm/preview", json=doc)
+    assert preview_res.status_code == 200, preview_res.text
+    preview_body = preview_res.json()
+    qtl_preview = next(c for c in preview_body["mappedCandidates"] if c["id"] == "QTL-01")
+    assert qtl_preview["metric"] == "custom_explicit_qtl_metric"
+    assert all("metric" not in item["path"] for item in preview_body["unmappedFields"])
+    assert not store_path().exists()
+
+    draft_res = client.post("/api/ctq/usdm/drafts", json=doc)
+    assert draft_res.status_code == 200, draft_res.text
+    draft_body = draft_res.json()
+    qtl_draft = next(c for c in draft_body["candidates"] if c["id"] == "QTL-01")
+    assert qtl_draft["metric"] == "custom_explicit_qtl_metric"
+    assert all("metric" not in item["path"] for item in draft_body["unmappedFields"])
+
+    # Persisted CtQ draft file retains explicit metric verbatim for downstream #81 approve_draft
+    persisted = json.loads(store_path().read_text(encoding="utf-8"))
+    stored_qtl = next(
+        c for c in persisted["drafts"][draft_body["draftId"]]["candidates"] if c["id"] == "QTL-01"
+    )
+    assert stored_qtl["metric"] == "custom_explicit_qtl_metric"
+
+
+def test_usdm_qtl_omitted_metric_stays_backward_compatible():
+    doc = _demo_usdm()
+    assert "metric" not in doc["study"]["rbmExtensions"]["qtl"][0]
+
+    preview_res = client.post("/api/ctq/usdm/preview", json=doc)
+    assert preview_res.status_code == 200, preview_res.text
+    qtl_preview = next(c for c in preview_res.json()["mappedCandidates"] if c["id"] == "QTL-01")
+    assert "metric" not in qtl_preview
+    assert not store_path().exists()
+
+    draft_res = client.post("/api/ctq/usdm/drafts", json=doc)
+    assert draft_res.status_code == 200, draft_res.text
+    qtl_draft = next(c for c in draft_res.json()["candidates"] if c["id"] == "QTL-01")
+    assert qtl_draft.get("metric") != ""
+    persisted = json.loads(store_path().read_text(encoding="utf-8"))
+    stored_qtl = next(
+        c for c in persisted["drafts"][draft_res.json()["draftId"]]["candidates"] if c["id"] == "QTL-01"
+    )
+    assert "metric" not in stored_qtl
+
+
+@pytest.mark.parametrize(
+    ("label", "bad_metric"),
+    [
+        ("empty_string", ""),
+        ("whitespace_only", "   "),
+        ("padded_spaces", " padded "),
+        ("padded_canonical", " important_pd_proportion "),
+        ("internal_space", "bad metric"),
+        ("colon_prefix", "metric:important_pd_proportion"),
+        ("equals_prefix", "metric=important_pd_proportion"),
+        ("fullwidth_colon_prefix", "metric：important_pd_proportion"),
+        ("pipe_separator", "bad|metric"),
+        ("null_value", None),
+        ("integer_value", 123),
+        ("boolean_value", True),
+        ("list_value", ["a"]),
+        ("object_value", {"key": "important_pd_proportion"}),
+    ],
+)
+def test_usdm_qtl_invalid_explicit_metric_returns_422_zero_writeback(label, bad_metric):
+    # Seed store to assert byte-for-byte non-mutation
+    seeded = client.post("/api/ctq/usdm/drafts", json=_demo_usdm())
+    assert seeded.status_code == 200
+    disk_before = store_path().read_bytes()
+    rbqm_before = client.get("/api/rbqm/thresholds").json()
+
+    doc = _demo_usdm()
+    doc["study"]["rbmExtensions"]["qtl"][0]["metric"] = bad_metric
+
+    for endpoint in ("/api/ctq/usdm/preview", "/api/ctq/usdm/drafts"):
+        res = client.post(endpoint, json=doc)
+        assert res.status_code == 422, f"{label} on {endpoint}: {res.text}"
+        body = res.json()
+        assert body["ok"] is False
+        assert body["code"] == "INVALID_QTL_METRIC"
+        assert body["writesBack"] is False
+        assert body["experimental"] is True
+
+    assert store_path().read_bytes() == disk_before
+    assert client.get("/api/rbqm/thresholds").json() == rbqm_before
+
+
+def test_usdm_custom_arbitrary_syn_study_code_remains_supported():
+    doc = _demo_usdm()
+    doc["study"]["id"] = "SYN-USDM-CUSTOM-009"
+    doc["study"]["studyIdentifiers"] = [
+        {"id": "SYN-USDM-CUSTOM-009", "text": "SYN-USDM-CUSTOM-009"},
+    ]
+    doc["study"]["rbmExtensions"]["qtl"][0]["metric"] = "important_pd_proportion"
+
+    preview_res = client.post("/api/ctq/usdm/preview", json=doc)
+    assert preview_res.status_code == 200, preview_res.text
+    assert preview_res.json()["studyCode"] == "SYN-USDM-CUSTOM-009"
+    assert not store_path().exists()
+
+    draft_res = client.post("/api/ctq/usdm/drafts", json=doc)
+    assert draft_res.status_code == 200, draft_res.text
+    assert draft_res.json()["studyCode"] == "SYN-USDM-CUSTOM-009"
+    qtl_draft = next(c for c in draft_res.json()["candidates"] if c["id"] == "QTL-01")
+    assert qtl_draft["metric"] == "important_pd_proportion"

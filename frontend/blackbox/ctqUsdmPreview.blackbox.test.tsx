@@ -111,7 +111,7 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     storeFile = started.storeFile
   }
 
-  it('Positive: previews SYN-USDM-DEMO-001 with zero write-back, explicitly creates unapproved draft, and requires human approval', async () => {
+  it('Positive: previews SYN-STUDY-001 with zero write-back, explicitly creates unapproved draft, and requires human approval', async () => {
     await boot()
     const rbqmBefore = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
 
@@ -121,6 +121,7 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     // Switch to USDM tab and fill built-in synthetic demo
     fireEvent.click(screen.getByTestId('ctq-mode-usdm'))
     fireEvent.click(screen.getByTestId('usdm-fill-demo'))
+    expect((screen.getByTestId('usdm-json-input') as HTMLTextAreaElement).value).toContain('SYN-STUDY-001')
     fireEvent.click(screen.getByTestId('usdm-run-preview'))
 
     await waitFor(() =>
@@ -134,6 +135,7 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     expect(document.querySelector('[data-usdm-unmapped-field="study.studyDesigns"]')).not.toBeNull()
     expect(document.querySelector('[data-usdm-unmapped-field="study.encounters"]')).not.toBeNull()
     expect(document.querySelector('[data-usdm-candidate="KRI-01"]')).not.toBeNull()
+    expect(document.querySelector('[data-usdm-candidate-metric="important_pd_proportion"]')).not.toBeNull()
 
     // Preview MUST cause byte-for-byte zero write-back on CtQ store & RBQM store
     expect(existsSync(storeFile)).toBe(false)
@@ -159,7 +161,7 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     await waitFor(() => expect(screen.getByText('已写入版本 MP-0001')).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText(/当前版本 MP-0001/)).toBeInTheDocument())
     const activeSection = screen.getByRole('heading', { name: '生效监测计划' }).closest('section') as HTMLElement
-    expect(within(activeSection).getByText(/研究 SYN-USDM-DEMO-001/)).toBeInTheDocument()
+    expect(within(activeSection).getByText(/研究 SYN-STUDY-001/)).toBeInTheDocument()
 
     const rbqmAfterApprove = await sendRaw(port, 'GET', '/api/rbqm/thresholds')
     expect(rbqmAfterApprove.json).toEqual(rbqmBefore.json)
@@ -206,7 +208,7 @@ describe('CtQ USDM v4.0 minimal subset preview black-box end-to-end (/ctq-plan +
     const badNonSyn = structuredClone(SYNTHETIC_USDM_DEMO_DOCUMENT) as unknown as Record<string, unknown>
     ;(badNonSyn.study as Record<string, unknown>).id = 'NCT09999999'
     ;(badNonSyn.study as Record<string, unknown>).studyIdentifiers = [
-      { id: 'SYN-USDM-DEMO-001', text: 'SYN-USDM-DEMO-001', studyIdentifier: 'NCT09999999' },
+      { id: 'SYN-STUDY-001', text: 'SYN-STUDY-001', studyIdentifier: 'NCT09999999' },
     ]
     expect((await sendRaw(port, 'POST', '/api/ctq/usdm/preview', badNonSyn)).status).toBe(422)
 

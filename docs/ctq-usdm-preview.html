@@ -135,7 +135,7 @@
       <tr>
         <td><code>study.id</code> / <code>study.studyIdentifiers</code></td>
         <td>至少提供一项</td>
-        <td>必须匹配 <code>^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$</code>（如 <code>SYN-USDM-DEMO-001</code>）；若同时提供则须一致，否则返回 <code>422</code>。</td>
+        <td>必须匹配 <code>^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$</code>（内置演示示例为 <code>SYN-STUDY-001</code>，同时支持任意合法 <code>SYN-*</code> 合成研究号）；若同时提供则须一致，否则返回 <code>422</code>。</td>
       </tr>
       <tr>
         <td><code>study.title</code> / <code>study.studyTitle</code> / <code>study.officialTitle</code></td>
@@ -160,7 +160,7 @@
       <tr>
         <td><code>study.rbmExtensions.qtl[]</code></td>
         <td>可选</td>
-        <td>字段：<code>id</code>（如 <code>QTL-01</code>）、<code>title</code>、<code>quote</code>、可选 <code>rbmCategoryId</code>、<code>unit</code>、可选 <code>suggestedWarning</code>/<code>suggestedAction</code>（非负有限数值，百分比单位须 ≤ 100，若同时提供须 <code>warning &lt; action</code>）。</td>
+        <td>字段：<code>id</code>（如 <code>QTL-01</code>）、<code>title</code>、可选显式 <code>metric</code>（合法标识符如 <code>important_pd_proportion</code>，原样透传至 <code>/preview</code> 与 <code>/drafts</code> 且不进入 <code>unmappedFields</code>；空串/空白/含内部空白/带 <code>metric:</code> 或 <code>metric=</code> 前缀/非字符串严格返回 <code>422 INVALID_QTL_METRIC</code>；省略时向后兼容标题解析）、<code>quote</code>、可选 <code>rbmCategoryId</code>、<code>unit</code>、可选 <code>suggestedWarning</code>/<code>suggestedAction</code>（非负有限数值，百分比单位须 ≤ 100，若同时提供须 <code>warning &lt; action</code>）。</td>
       </tr>
       <tr>
         <td>其他合法顶层 / <code>study</code> USDM 字段</td>
@@ -212,14 +212,14 @@
 
   <h2>4. 完全合成（SYN）正例、边界与反例</h2>
 
-  <h3>4.1 SYN 正例（内置 <code>SYN-USDM-DEMO-001</code>）</h3>
+  <h3>4.1 SYN 正例（内置 <code>SYN-STUDY-001</code>）</h3>
   <pre>{
   "usdmVersion": "4.0",
   "systemName": "SYN-USDM-AUTHOR",
   "study": {
-    "id": "SYN-USDM-DEMO-001",
+    "id": "SYN-STUDY-001",
     "title": "虚构星露草本茶对办公专注度波动的影响（USDM v4.0 最小子集合成示例，非真实临床试验）",
-    "studyIdentifiers": [{ "id": "SYN-USDM-DEMO-001", "text": "SYN-USDM-DEMO-001" }],
+    "studyIdentifiers": [{ "id": "SYN-STUDY-001", "text": "SYN-STUDY-001" }],
     "studyDesigns": [{ "id": "SD-01", "name": "SYN-Parallel-2Arm", "model": "Parallel" }],
     "epochs": [{ "id": "EP-01", "name": "Screening" }, { "id": "EP-02", "name": "Treatment" }],
     "encounters": [{ "id": "EN-01", "name": "Visit 1" }, { "id": "EN-02", "name": "Visit 2" }],
@@ -234,7 +234,7 @@
         { "id": "KRI-01", "title": "逾期签署比例", "rbmCategoryId": "INFORMED CONSENT", "linkedProcess": "CP-01", "quote": "中心每月逾期签署人数/随机人数", "suggestedWarning": 4, "suggestedAction": 9, "unit": "百分比" }
       ],
       "qtl": [
-        { "id": "QTL-01", "title": "全研究重要偏离比例", "rbmCategoryId": "OTHER", "quote": "重要偏离的虚构志愿者数/随机人数", "suggestedWarning": 3, "suggestedAction": 6, "unit": "百分比" }
+        { "id": "QTL-01", "title": "全研究重要偏离比例", "metric": "important_pd_proportion", "rbmCategoryId": "OTHER", "quote": "重要偏离的虚构志愿者数/随机人数", "suggestedWarning": 3, "suggestedAction": 6, "unit": "百分比" }
       ]
     }
   }
@@ -304,6 +304,11 @@
       <tr>
         <td>负阈值、<code>warning &gt;= action</code>、百分比 &gt; 100、半边阈值、布尔/字符串阈值</td>
         <td><code>INVALID_THRESHOLD</code></td>
+        <td>零写回</td>
+      </tr>
+      <tr>
+        <td><code>qtl[].metric</code> 为空串、空白、首尾/内部空白、带 <code>metric:</code>/<code>metric=</code> 前缀、非法字符或非字符串（<code>null</code>/数字/布尔/数组/对象）</td>
+        <td><code>INVALID_QTL_METRIC</code></td>
         <td>零写回</td>
       </tr>
       <tr>

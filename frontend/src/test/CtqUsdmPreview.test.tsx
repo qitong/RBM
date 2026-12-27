@@ -37,7 +37,7 @@ const PREVIEW_OK = {
   approvalStatus: 'preview_only',
   canCreateDraft: true,
   usdmVersion: '4.0',
-  studyCode: 'SYN-USDM-DEMO-001',
+  studyCode: 'SYN-STUDY-001',
   studyTitle: '虚构星露草本茶对办公专注度波动的影响',
   sourceHash: 'hash-usdm-demo-001',
   mappedCandidates: [
@@ -54,6 +54,20 @@ const PREVIEW_OK = {
       suggestedAction: 9,
       unit: '百分比',
     },
+    {
+      id: 'QTL-01',
+      kind: 'qtl',
+      approvalStatus: 'candidate',
+      title: '全研究重要偏离比例',
+      metric: 'important_pd_proportion',
+      quote: '重要偏离的虚构志愿者数/随机人数',
+      line: 2,
+      rbmCategoryId: 'OTHER',
+      linkedProcess: null,
+      suggestedWarning: 3,
+      suggestedAction: 6,
+      unit: '百分比',
+    },
   ],
   unlinkedCriticalData: [],
   unmappedFields: [
@@ -68,11 +82,11 @@ const PREVIEW_OK = {
     },
   ],
   summary: {
-    totalCandidates: 1,
+    totalCandidates: 2,
     criticalDataCount: 0,
     ctqCount: 0,
     kriCount: 1,
-    qtlCount: 0,
+    qtlCount: 1,
     unmappedFieldCount: 1,
   },
 }
@@ -83,7 +97,7 @@ const USDM_DRAFT = {
   disclaimer: EMPTY_ACTIVE.disclaimer,
   draftId: 'DR-0001',
   approvalStatus: 'unapproved',
-  studyCode: 'SYN-USDM-DEMO-001',
+  studyCode: 'SYN-STUDY-001',
   studyTitle: PREVIEW_OK.studyTitle,
   sourceHash: PREVIEW_OK.sourceHash,
   unlinkedCriticalData: [],
@@ -134,11 +148,14 @@ describe('CtqPrelude USDM v4.0 minimal subset preview (experimental)', () => {
 
     // Fill built-in synthetic demo and run read-only preview
     fireEvent.click(screen.getByTestId('usdm-fill-demo'))
-    expect((screen.getByTestId('usdm-json-input') as HTMLTextAreaElement).value).toContain('SYN-USDM-DEMO-001')
+    const filled = (screen.getByTestId('usdm-json-input') as HTMLTextAreaElement).value
+    expect(filled).toContain('SYN-STUDY-001')
+    expect(filled).toContain('important_pd_proportion')
 
     fireEvent.click(screen.getByTestId('usdm-run-preview'))
     await waitFor(() => expect(screen.getByText(/hash-usdm-demo-001/)).toBeInTheDocument())
     expect(document.querySelector('[data-usdm-disclaimer="true"]')).toHaveTextContent('非完整 CDISC CORE 认证')
+    expect(document.querySelector('[data-usdm-candidate-metric="important_pd_proportion"]')).not.toBeNull()
     expect(screen.getByText(/study\.epochs/)).toBeInTheDocument()
     expect(screen.getByTestId('usdm-create-draft')).not.toBeDisabled()
     expect(screen.queryByText(/草稿 DR-0001/)).not.toBeInTheDocument()

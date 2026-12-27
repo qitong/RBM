@@ -148,7 +148,7 @@ export default function CtqUsdmPreviewPanel({
           disabled={disabled}
           onClick={onFillDemo}
         >
-          填入合成 USDM 示例（SYN-USDM-DEMO-001）
+          填入合成 USDM 示例（SYN-STUDY-001）
         </button>
         <button
           type="button"
@@ -250,6 +250,11 @@ export default function CtqUsdmPreviewPanel({
                         <td className="py-1.5 pr-3">{KIND_LABEL[candidate.kind]}</td>
                         <td className="py-1.5 pr-3">
                           <div>{candidate.title}</div>
+                          {candidate.metric && (
+                            <div className="opacity-80" data-usdm-candidate-metric={candidate.metric}>
+                              指标标识：{candidate.metric}
+                            </div>
+                          )}
                           <div className="opacity-80">{candidate.quote}</div>
                         </td>
                         <td className="py-1.5 pr-3">{candidate.rbmCategoryId ?? '—'}</td>

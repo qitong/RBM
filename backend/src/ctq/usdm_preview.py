@@ -37,6 +37,8 @@ MAX_UNMAPPED_FIELDS = 200
 
 _SYN_STUDY_RE = re.compile(r"^SYN-[A-Z0-9]+(?:-[A-Z0-9]+)+$")
 _CANDIDATE_ID_RE = re.compile(r"^[A-Z]+-\d{2,}$")
+_QTL_METRIC_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+_EXPLICIT_METRIC_PREFIXES = ("metric=", "metric:", "metric：")
 _PERCENT_UNITS = frozenset({"%", "百分比"})
 
 _FORBIDDEN_MARKERS = (
@@ -338,7 +340,7 @@ def _validate_syn_study_code(raw: Any, field_name: str) -> str:
     if not isinstance(raw, str) or raw != raw.strip() or not _SYN_STUDY_RE.match(raw):
         raise UsdmValidationError(
             "NON_SYNTHETIC_STUDY_CODE",
-            f"{field_name} 必须为以 SYN- 开头的完全合成研究编号（示例：SYN-USDM-DEMO-001）",
+            f"{field_name} 必须为以 SYN- 开头的完全合成研究编号（示例：SYN-STUDY-001）",
         )
     return raw
 
@@ -489,6 +491,30 @@ def _validate_candidate_id(raw: Any, seen_ids: set[str], path: str) -> str:
             f"{path}.id（{raw}）重复，已拒绝解析",
         )
     seen_ids.add(raw)
+    return raw
+
+
+def _has_explicit_metric_prefix(value: str) -> bool:
+    return value.lstrip().lower().startswith(_EXPLICIT_METRIC_PREFIXES)
+
+
+def _validate_qtl_metric(raw: Any, path: str) -> str:
+    if not isinstance(raw, str):
+        raise UsdmValidationError(
+            "INVALID_QTL_METRIC",
+            f"{path} 必须为非空字符串标识（禁止 null、数字、布尔、数组或对象）",
+        )
+    if (
+        not raw
+        or raw != raw.strip()
+        or any(ch.isspace() for ch in raw)
+        or _has_explicit_metric_prefix(raw)
+        or not _QTL_METRIC_RE.fullmatch(raw)
+    ):
+        raise UsdmValidationError(
+            "INVALID_QTL_METRIC",
+            f"{path} 必须为合法 QTL 指标标识（无空白、无 metric:/metric= 前缀，如 important_pd_proportion）",
+        )
     return raw
 
 
@@ -806,6 +832,12 @@ def _parse_candidates(rbm_ext: dict[str, Any] | None) -> tuple[list[dict[str, An
                 raise UsdmValidationError("MALFORMED_CANDIDATE", f"{path} 必须为对象")
             cid = _validate_candidate_id(item.get("id"), seen_ids, path)
             title = _validate_nonempty_str(item.get("title"), f"{path}.title", 200)
+            has_explicit_metric = "metric" in item
+            qtl_metric = (
+                _validate_qtl_metric(item["metric"], f"{path}.metric")
+                if has_explicit_metric
+                else None
+            )
             quote = _extract_quote(item, path)
             category = _resolve_category(_extract_category_raw(item), False, path)
             unit = _validate_nonempty_str(item.get("unit"), f"{path}.unit", 32)
@@ -826,7 +858,7 @@ def _parse_candidates(rbm_ext: dict[str, Any] | None) -> tuple[list[dict[str, An
                     "INVALID_THRESHOLD",
                     f"{path} 建议预警阈值（{warn}）必须严格小于建议行动阈值（{act}）",
                 )
-            candidates.append({
+            qtl_candidate: dict[str, Any] = {
                 "id": cid,
                 "kind": "qtl",
                 "approvalStatus": "candidate",
@@ -841,7 +873,10 @@ def _parse_candidates(rbm_ext: dict[str, Any] | None) -> tuple[list[dict[str, An
                 "suggestedWarning": warn,
                 "suggestedAction": act,
                 "unit": unit,
-            })
+            }
+            if has_explicit_metric:
+                qtl_candidate["metric"] = qtl_metric
+            candidates.append(qtl_candidate)
 
     if len(candidates) > MAX_CANDIDATES:
         raise UsdmValidationError(
