@@ -7,6 +7,8 @@ import copy
 import errno
 import json
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,7 @@ from src.rbqm.combined_audit import (
     NON_PART11_NOTICE,
     render_combined_audit_markdown,
 )
-from src.rbqm.service import get_store, reset_store as reset_rbqm
+from src.rbqm.service import Store, get_store, reset_store as reset_rbqm
 
 FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_mist_protocol.txt"
 MIST_PROTOCOL = FIXTURE.read_text(encoding="utf-8")
@@ -568,3 +570,105 @@ def test_negative_fail_closed_422_and_zero_writeback_across_all_endpoints(raw_qu
         assert payload["isSynthetic"] is True
 
     assert _freeze() == frozen
+
+
+def test_audit_source_snapshot_standalone_main_mode_without_lock():
+    store = Store()
+    assert not hasattr(store, "_lock")
+    frozen = copy.deepcopy(store._state)
+
+    snap = store.audit_source_snapshot()
+    assert snap["configVersion"] == store._state["configVersion"]
+    assert snap["inputBatchHash"] == store._state["inputBatchHash"]
+    assert snap["study"] == store._state["study"]
+    assert snap["risks"] == store._state["risks"]
+    assert snap["studyCandidates"] == store._state["studyCandidates"]
+    assert snap["events"] == store._state["events"]
+
+    # Deep-copy isolation: mutating snapshot never affects store state
+    snap["study"]["studyId"] = "SYN-MUTATED"
+    snap["risks"][0]["status"] = "Closed"
+    snap["events"].append({"eventId": "AUD-MUTATED"})
+    assert store._state == frozen
+
+
+def test_audit_source_snapshot_concurrent_locked_writer_zero_tears_and_non_reentrant_safe():
+    store = Store()
+    # Non-reentrant threading.Lock must not deadlock (single lock acquisition, no nested property calls)
+    store._lock = threading.Lock()
+    non_reentrant_snap = store.audit_source_snapshot()
+    assert non_reentrant_snap["configVersion"] == store._state["configVersion"]
+
+    # Simulated #84 concurrent writer mode with threading.RLock
+    store._lock = threading.RLock()
+    iterations = 80
+    writer_started = threading.Event()
+    writer_done = threading.Event()
+    tears: list[tuple[str, str | None]] = []
+    errors: list[BaseException] = []
+    read_count = 0
+
+    def _writer() -> None:
+        try:
+            writer_started.set()
+            for idx in range(1, iterations + 1):
+                new_ver = f"v-sync-{idx:03d}"
+                with store._lock:
+                    store._state["configVersion"] = new_ver
+                    # Intentional window inside the lock so an unlocked reader would observe torn state
+                    time.sleep(0.0002)
+                    store._state["events"].append({
+                        "eventId": f"AUD-SYNC-{idx:04d}",
+                        "type": "THRESHOLD_SET",
+                        "at": f"2026-11-24T09:{idx // 60:02d}:{idx % 60:02d}Z",
+                        "actorRole": "rbqm_lead",
+                        "actorName": "并发测试员",
+                        "fromStatus": None,
+                        "toStatus": None,
+                        "configVersion": new_ver,
+                        "riskId": None,
+                        "taskId": None,
+                        "capaId": None,
+                        "inputBatchHash": store._state["inputBatchHash"],
+                        "note": f"同步阈值更新 {new_ver}",
+                        "before": {},
+                        "after": {"configVersion": new_ver},
+                    })
+        except BaseException as exc:  # pragma: no cover - asserted empty below
+            errors.append(exc)
+        finally:
+            writer_done.set()
+
+    def _reader() -> None:
+        nonlocal read_count
+        try:
+            writer_started.wait(timeout=5.0)
+            while not writer_done.is_set() or read_count < 20:
+                snap = store.audit_source_snapshot()
+                read_count += 1
+                threshold_events = [
+                    ev for ev in snap["events"] if ev.get("type") == "THRESHOLD_SET"
+                ]
+                assert threshold_events, "snapshot must always include THRESHOLD_SET event"
+                latest_after_ver = threshold_events[-1].get("after", {}).get("configVersion")
+                latest_event_ver = threshold_events[-1].get("configVersion")
+                if snap["configVersion"] != latest_after_ver or snap["configVersion"] != latest_event_ver:
+                    tears.append((snap["configVersion"], latest_after_ver))
+                if writer_done.is_set() and read_count >= 20:
+                    break
+        except BaseException as exc:  # pragma: no cover - asserted empty below
+            errors.append(exc)
+
+    t_writer = threading.Thread(target=_writer, name="xpr-p1-1-writer")
+    t_reader = threading.Thread(target=_reader, name="xpr-p1-1-reader")
+    t_writer.start()
+    t_reader.start()
+    t_writer.join(timeout=15.0)
+    t_reader.join(timeout=15.0)
+
+    assert not t_writer.is_alive()
+    assert not t_reader.is_alive()
+    assert errors == []
+    assert read_count >= 20
+    assert tears == []
+    assert store._state["configVersion"] == f"v-sync-{iterations:03d}"

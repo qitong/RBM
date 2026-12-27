@@ -10,6 +10,20 @@ import {
   type CombinedAuditData,
   type CombinedAuditEvent,
 } from '../api/hooks'
+import { ApiError } from '../api/client'
+import {
+  STATIC_COMBINED_AUDIT_NOTICE,
+  STATIC_EXPORT_UNAVAILABLE_MESSAGE,
+  fetchCombinedAudit,
+  fetchCombinedAuditJsonExport,
+  fetchCombinedAuditMarkdownExport,
+  formatCombinedAuditError,
+  isCombinedAuditStaticHost404HtmlResponse,
+} from '../rbqm/combinedAudit'
+import offlineSnapshot from '../../public/api/rbqm-offline.json'
+
+const GITHUB_PAGES_404_HTML =
+  '<!doctype html><html><head><title>Page not found · GitHub Pages</title></head><body><h1>404</h1></body></html>'
 
 const MOCK_EVENTS: CombinedAuditEvent[] = [
   {
@@ -175,13 +189,195 @@ describe('AuditTrail (dual-store combined)', () => {
     expect(screen.getByText(/加载中/)).toBeInTheDocument()
   })
 
-  it('shows error state on fetch failure and does not fall back offline', async () => {
-    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
-    const fetchMock = vi.fn().mockRejectedValue(new Error('network down'))
+  it('shows error state on fetch failure when static fallback is disabled', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
     vi.stubGlobal('fetch', fetchMock)
     setup()
     await waitFor(() => expect(screen.getByText(/无法加载审计日志/)).toBeInTheDocument())
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed on 404 HTML when VITE_RBQM_STATIC_FALLBACK is not enabled', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(GITHUB_PAGES_404_HTML, {
+        status: 404,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    setup()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/无法加载审计日志/))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to offline synthetic RBQM audit on 404 <!doctype html> when VITE_RBQM_STATIC_FALLBACK=1 without fabricating CtQ events or leaking HTML', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('api/rbqm-offline.json')) {
+        return new Response(JSON.stringify(offlineSnapshot), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        })
+      }
+      return new Response(GITHUB_PAGES_404_HTML, {
+        status: 404,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = setup()
+    await waitFor(() => expect(screen.getByText('AUD-0005')).toBeInTheDocument())
+
+    // Offline synthetic RBQM events rendered (5), CtQ strictly 0 and never fabricated
+    expect(within(container.querySelector('[data-audit-kpi="rbqm"]')!).getByText('5')).toBeInTheDocument()
+    expect(within(container.querySelector('[data-audit-kpi="ctq"]')!).getByText('0')).toBeInTheDocument()
+    expect(container.querySelector('[data-source-store="ctq"]')).toBeNull()
+    expect(container.querySelector('[data-static-fallback-notice="true"]')).toHaveTextContent(STATIC_COMBINED_AUDIT_NOTICE)
+    expect(container.querySelector('[data-ctq-empty-notice="true"]')).toHaveTextContent(CTQ_EMPTY_NOTICE)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(container.textContent).not.toContain('<!doctype html')
+
+    // Filtering sourceStore=ctq returns 0 events safely without error or fabricating CtQ events
+    fireEvent.change(screen.getByLabelText('来源存储'), { target: { value: 'ctq' } })
+    await waitFor(() => expect(screen.getByText(/未找到匹配的审计记录/)).toBeInTheDocument())
+    expect(within(container.querySelector('[data-audit-kpi="ctq"]')!).getByText('0')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // Filtering studyId=SYN-FICTION-MIST-001 returns only AUD-0005
+    fireEvent.change(screen.getByLabelText('来源存储'), { target: { value: 'all' } })
+    fireEvent.change(screen.getByLabelText('研究号筛选'), { target: { value: 'SYN-FICTION-MIST-001' } })
+    await waitFor(() => {
+      expect(within(container.querySelector('[data-audit-kpi="rbqm"]')!).getByText('1')).toBeInTheDocument()
+    })
+    expect(screen.getByText('AUD-0005')).toBeInTheDocument()
+    expect(screen.queryByText('AUD-0001')).not.toBeInTheDocument()
+
+    // Clicking JSON & Markdown export on static host shows clean Chinese notice, no raw HTML, no download
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:should-not-happen')
+    fireEvent.click(screen.getByRole('button', { name: /导出 JSON 归档/ }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(STATIC_EXPORT_UNAVAILABLE_MESSAGE))
+    expect(screen.getByRole('alert').textContent).not.toContain('<!doctype html')
+    expect(createUrlSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /导出 Markdown 归档/ }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(STATIC_EXPORT_UNAVAILABLE_MESSAGE))
+    expect(screen.getByRole('alert').textContent).not.toContain('<!doctype html')
+    expect(createUrlSpy).not.toHaveBeenCalled()
+    createUrlSpy.mockRestore()
+  })
+
+  it('falls back to offline synthetic RBQM audit on network TypeError when VITE_RBQM_STATIC_FALLBACK=1', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('api/rbqm-offline.json')) {
+        return new Response(JSON.stringify(offlineSnapshot), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        })
+      }
+      throw new TypeError('Failed to fetch')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = setup()
+    await waitFor(() => expect(screen.getByText('AUD-0001')).toBeInTheDocument())
+    expect(within(container.querySelector('[data-audit-kpi="rbqm"]')!).getByText('5')).toBeInTheDocument()
+    expect(within(container.querySelector('[data-audit-kpi="ctq"]')!).getByText('0')).toBeInTheDocument()
+    expect(container.querySelector('[data-static-fallback-notice="true"]')).toBeTruthy()
+  })
+
+  it('fails closed on 404 text/html plain-text "Not Found" even when VITE_RBQM_STATIC_FALLBACK=1', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('Not Found', {
+        status: 404,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    setup()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Not Found'))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed on 422 and 500 JSON responses even when VITE_RBQM_STATIC_FALLBACK=1', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+
+    const fetch422 = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ ok: false, code: 'CTQ_STORE_CORRUPTED', message: 'CtQ JSON 损坏' }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    vi.stubGlobal('fetch', fetch422)
+    await expect(fetchCombinedAudit()).rejects.toThrow(ApiError)
+    expect(fetch422).toHaveBeenCalledTimes(1)
+
+    const fetch500 = vi.fn().mockImplementation(async () => (
+      new Response(
+        JSON.stringify({ ok: false, code: 'CTQ_STORE_UNREADABLE', message: 'CtQ 文件不可读' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      )
+    ))
+    vi.stubGlobal('fetch', fetch500)
+    await expect(fetchCombinedAudit()).rejects.toThrow(ApiError)
+    await expect(fetchCombinedAuditJsonExport()).rejects.toThrow(ApiError)
+    await expect(fetchCombinedAuditMarkdownExport()).rejects.toThrow(ApiError)
+    expect(fetch500).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects non-SYN studyId and invalid enums fail-closed even under static 404 HTML fallback', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const fetchMock = vi.fn().mockImplementation(async () => (
+      new Response(GITHUB_PAGES_404_HTML, {
+        status: 404,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(fetchCombinedAudit({ studyId: 'REAL-CLINICAL-01' })).rejects.toMatchObject({
+      status: 422,
+    })
+    await expect(fetchCombinedAudit({ studyId: 'SYN-' })).rejects.toMatchObject({
+      status: 422,
+    })
+    await expect(
+      fetchCombinedAudit({ sourceStore: 'merged' as 'all' }),
+    ).rejects.toMatchObject({ status: 422 })
+    await expect(fetchCombinedAudit({ action: 'DELETE_ALL' })).rejects.toMatchObject({
+      status: 422,
+    })
+    await expect(fetchCombinedAudit({ entityId: '../secret' })).rejects.toMatchObject({
+      status: 422,
+    })
+
+    // Helper predicate strictness mirrors #82
+    expect(
+      isCombinedAuditStaticHost404HtmlResponse(
+        new Response(GITHUB_PAGES_404_HTML, { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+        GITHUB_PAGES_404_HTML,
+      ),
+    ).toBe(true)
+    expect(
+      isCombinedAuditStaticHost404HtmlResponse(
+        new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+        'Not Found',
+      ),
+    ).toBe(false)
+    expect(
+      isCombinedAuditStaticHost404HtmlResponse(
+        new Response(GITHUB_PAGES_404_HTML, { status: 500, headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+        GITHUB_PAGES_404_HTML,
+      ),
+    ).toBe(false)
+    expect(
+      formatCombinedAuditError(new ApiError(404, GITHUB_PAGES_404_HTML)),
+    ).toBe(STATIC_EXPORT_UNAVAILABLE_MESSAGE)
   })
 
   it('renders dual-store badges, counts, non-Part-11 notice, and removes legacy CSV export', async () => {

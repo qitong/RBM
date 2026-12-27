@@ -16,6 +16,7 @@ import {
   type CombinedAuditMarkdownExport,
 } from '../api/hooks'
 import SyntheticNote from '../rbqm/SyntheticNote'
+import { STATIC_COMBINED_AUDIT_NOTICE } from '../rbqm/combinedAudit'
 
 const ACTION_META: Record<string, { label: string; bg: string; color: string }> = {
   UPDATE_THRESHOLD:    { label: '阈值变更',   bg: '#FEF3C7', color: '#92400E' },
@@ -411,6 +412,25 @@ export default function AuditTrail({ onJsonExported, onMarkdownExported }: Audit
               {studyOptions.join(', ') || '无'}
             </div>
           </div>
+        </div>
+      )}
+
+      {data?.staticFallbackActive && (
+        <div
+          role="status"
+          data-static-fallback-notice="true"
+          className="flex items-center gap-2 mb-4"
+          style={{
+            background: '#F0F9FF',
+            border: '1px solid #BAE6FD',
+            borderRadius: '8px',
+            padding: '10px 16px',
+            fontSize: '12px',
+            color: '#075985',
+          }}
+        >
+          <Database size={14} />
+          <span>{data.staticFallbackNotice ?? STATIC_COMBINED_AUDIT_NOTICE}</span>
         </div>
       )}
 

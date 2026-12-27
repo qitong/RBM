@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from typing import Any
 
 from src.rbqm.bound_threshold import resolve_bound_threshold
@@ -172,14 +173,15 @@ class Store:
 
         Never advances the clock, never modifies state, and never writes back.
         """
-        return {
-            "configVersion": self.config_version,
-            "inputBatchHash": self.input_batch_hash,
-            "study": copy.deepcopy(self._state.get("study")),
-            "risks": copy.deepcopy(self._state.get("risks", [])),
-            "studyCandidates": copy.deepcopy(self._state.get("studyCandidates", [])),
-            "events": copy.deepcopy(self._state.get("events", [])),
-        }
+        with getattr(self, "_lock", nullcontext()):
+            return {
+                "configVersion": self._state["configVersion"],
+                "inputBatchHash": self._state["inputBatchHash"],
+                "study": copy.deepcopy(self._state.get("study")),
+                "risks": copy.deepcopy(self._state.get("risks", [])),
+                "studyCandidates": copy.deepcopy(self._state.get("studyCandidates", [])),
+                "events": copy.deepcopy(self._state.get("events", [])),
+            }
 
     def comparison(self) -> dict[str, Any]:
         return self._state["comparison"]

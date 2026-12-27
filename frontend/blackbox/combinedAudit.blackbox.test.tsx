@@ -2,10 +2,11 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { useState, type ReactNode } from 'react'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import AuditTrail from '../src/components/AuditTrail'
@@ -15,6 +16,12 @@ import {
   type CombinedAuditJsonExport,
   type CombinedAuditMarkdownExport,
 } from '../src/api/hooks'
+import {
+  STATIC_COMBINED_AUDIT_NOTICE,
+  STATIC_EXPORT_UNAVAILABLE_MESSAGE,
+  fetchCombinedAudit,
+} from '../src/rbqm/combinedAudit'
+import offlineSnapshot from '../public/api/rbqm-offline.json'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
 const BACKEND = path.join(REPO, 'backend')
@@ -268,4 +275,98 @@ describe('dual-store combined audit trail and deterministic JSON/Markdown archiv
     clickSpy.mockRestore()
     cleanup()
   }, 25000)
+})
+
+const PAGES_404_HTML =
+  '<!DOCTYPE html><html><head><title>Page not found · GitHub Pages</title></head><body><h1>404</h1></body></html>'
+
+describe('GitHub Pages static-host HTTP 404 HTML fallback blackbox for /audit', () => {
+  let staticServer: ReturnType<typeof createHttpServer> | null = null
+  let staticOrigin = ''
+
+  beforeAll(async () => {
+    staticServer = createHttpServer((req: IncomingMessage, res: ServerResponse) => {
+      const url = req.url ?? '/'
+      if (url === '/api/rbqm-offline.json' || url === '/RBM/api/rbqm-offline.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify(offlineSnapshot))
+        return
+      }
+      if (url.includes('entityId=PLAIN-TEXT-404')) {
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('Not Found')
+        return
+      }
+      if (url.includes('entityId=JSON-422')) {
+        res.writeHead(422, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: false, code: 'CTQ_STORE_CORRUPTED', message: 'real 422' }))
+        return
+      }
+      if (url.includes('entityId=JSON-500')) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: false, code: 'CTQ_STORE_UNREADABLE', message: 'real 500' }))
+        return
+      }
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(PAGES_404_HTML)
+    })
+    await new Promise<void>((resolve) => {
+      staticServer!.listen(0, '127.0.0.1', () => resolve())
+    })
+    const addr = staticServer.address()
+    if (!addr || typeof addr === 'string') {
+      throw new Error('failed to bind static host simulator')
+    }
+    staticOrigin = `http://127.0.0.1:${addr.port}`
+  })
+
+  afterEach(() => {
+    delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
+    delete import.meta.env.VITE_API_BASE_URL
+    vi.unstubAllGlobals()
+    cleanup()
+  })
+
+  afterAll(async () => {
+    if (staticServer) {
+      await new Promise<void>((resolve) => staticServer!.close(() => resolve()))
+    }
+  })
+
+  it('degrades /audit cleanly on live HTTP 404 HTML when flag=1 and enforces fail-closed boundaries', async () => {
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = raw.startsWith('http') ? raw : `${staticOrigin}${raw}`
+      return nativeFetch(url, init)
+    })
+
+    // 1) Without VITE_RBQM_STATIC_FALLBACK -> fails closed on 404 HTML
+    await expect(fetchCombinedAudit()).rejects.toMatchObject({ status: 404 })
+
+    // 2) With VITE_RBQM_STATIC_FALLBACK=1 -> renders offline RBQM audit cleanly over HTTP 404 HTML
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const { container } = render(<Harness><AuditTrail /></Harness>)
+    await waitFor(() => expect(screen.getByText('AUD-0005')).toBeInTheDocument())
+    expect(within(container.querySelector('[data-audit-kpi="rbqm"]')!).getByText('5')).toBeInTheDocument()
+    expect(within(container.querySelector('[data-audit-kpi="ctq"]')!).getByText('0')).toBeInTheDocument()
+    expect(container.querySelector('[data-static-fallback-notice="true"]')).toHaveTextContent(STATIC_COMBINED_AUDIT_NOTICE)
+    expect(container.querySelector('[data-ctq-empty-notice="true"]')).toHaveTextContent(CTQ_EMPTY_NOTICE)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(container.textContent).not.toContain('<!DOCTYPE html')
+
+    // 3) Export clicks on static host return clean Chinese notice without HTML dump
+    fireEvent.click(screen.getByRole('button', { name: /导出 JSON 归档/ }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(STATIC_EXPORT_UNAVAILABLE_MESSAGE))
+    expect(screen.getByRole('alert').textContent).not.toContain('<!DOCTYPE html')
+
+    fireEvent.click(screen.getByRole('button', { name: /导出 Markdown 归档/ }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(STATIC_EXPORT_UNAVAILABLE_MESSAGE))
+    expect(screen.getByRole('alert').textContent).not.toContain('<!DOCTYPE html')
+
+    // 4) Strict fail-closed boundaries preserved even with flag=1
+    await expect(fetchCombinedAudit({ entityId: 'PLAIN-TEXT-404' })).rejects.toMatchObject({ status: 404 })
+    await expect(fetchCombinedAudit({ entityId: 'JSON-422' })).rejects.toMatchObject({ status: 422 })
+    await expect(fetchCombinedAudit({ entityId: 'JSON-500' })).rejects.toMatchObject({ status: 500 })
+    await expect(fetchCombinedAudit({ studyId: 'REAL-STUDY-001' })).rejects.toMatchObject({ status: 422 })
+  }, 15000)
 })
