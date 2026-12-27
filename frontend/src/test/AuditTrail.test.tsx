@@ -18,6 +18,7 @@ import {
   fetchCombinedAuditJsonExport,
   fetchCombinedAuditMarkdownExport,
   formatCombinedAuditError,
+  isCombinedAuditStaticFallbackEnabled,
   isCombinedAuditStaticHost404HtmlResponse,
 } from '../rbqm/combinedAudit'
 import offlineSnapshot from '../../public/api/rbqm-offline.json'
@@ -208,6 +209,55 @@ describe('AuditTrail (dual-store combined)', () => {
     setup()
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/无法加载审计日志/))
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed on 404 <!doctype html> text/html when VITE_RBQM_STATIC_FALLBACK is "true" instead of "1"', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = 'true'
+    expect(isCombinedAuditStaticFallbackEnabled()).toBe(false)
+
+    const fetchMock = vi.fn().mockImplementation(async () => (
+      new Response(GITHUB_PAGES_404_HTML, {
+        status: 404,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(fetchCombinedAudit()).rejects.toMatchObject({ status: 404 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    setup()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/无法加载审计日志/))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('AUD-0005')).not.toBeInTheDocument()
+  })
+
+  it('fails closed on 404 <!doctype html> when Content-Type header is missing even if VITE_RBQM_STATIC_FALLBACK="1"', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    expect(isCombinedAuditStaticFallbackEnabled()).toBe(true)
+
+    const missingHeaderResponse = {
+      ok: false,
+      status: 404,
+      statusText: 'Not Found',
+      headers: new Headers(),
+      text: async () => GITHUB_PAGES_404_HTML,
+    } as unknown as Response
+
+    expect(
+      isCombinedAuditStaticHost404HtmlResponse(missingHeaderResponse, GITHUB_PAGES_404_HTML),
+    ).toBe(false)
+
+    const fetchMock = vi.fn().mockResolvedValue(missingHeaderResponse)
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(fetchCombinedAudit()).rejects.toMatchObject({ status: 404 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    setup()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/无法加载审计日志/))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('AUD-0005')).not.toBeInTheDocument()
   })
 
   it('falls back to offline synthetic RBQM audit on 404 <!doctype html> when VITE_RBQM_STATIC_FALLBACK=1 without fabricating CtQ events or leaking HTML', async () => {

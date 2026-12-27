@@ -135,7 +135,6 @@ export interface CombinedAuditMarkdownExport {
 }
 
 const UTC_EXPORT_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
-const STATIC_FALLBACK_TRUE_VALUES = new Set(['1', 'true'])
 const HTML_DOCUMENT_PREFIX_RE = /^<(?:!doctype\s+html\b|html(?:\s|>))/i
 const SYNTHETIC_STUDY_RE = /^SYN-[A-Za-z0-9][A-Za-z0-9._-]*$/
 const SAFE_ENTITY_RE = /^[A-Za-z0-9._-]+$/
@@ -161,24 +160,23 @@ function baseUrl(): string {
 }
 
 /**
- * Explicit opt-in flag aligned 1:1 with GitHub Pages static fallback (#82).
- * Default online/backend builds leave VITE_RBQM_STATIC_FALLBACK unset and fail closed.
+ * Explicit opt-in flag strictly matching GitHub Pages deploy.yml (VITE_RBQM_STATIC_FALLBACK=1).
+ * Unset, '0', 'true', or any other value stays strictly fail-closed.
  */
 export function isCombinedAuditStaticFallbackEnabled(): boolean {
-  const raw = (import.meta.env.VITE_RBQM_STATIC_FALLBACK ?? '').toString().trim().toLowerCase()
-  return STATIC_FALLBACK_TRUE_VALUES.has(raw)
+  return import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
 }
 
 /**
- * Strict static-host HTTP 404 HTML detector aligned 1:1 with #82 staticFallback.ts.
+ * Strict static-host HTTP 404 HTML detector.
  *
  * Fail-closed guarantees:
  * - Only HTTP 404 qualifies (never 422, 500, 502, 503, etc.).
- * - application/json (or *+json) responses never qualify.
+ * - Content-Type header MUST be present and include text/html (missing header,
+ *   application/json, *+json, or text/plain never qualify).
  * - Empty, plain-text ("Not Found"), HTML fragments (<div>...), and JSON payloads
  *   never qualify, even when Content-Type is text/html.
- * - Trimmed body MUST start with an HTML document prefix (<!doctype html / <html)
- *   AND Content-Type must be text/html or absent.
+ * - Trimmed body MUST start with an HTML document prefix (<!doctype html / <html).
  */
 export function isCombinedAuditStaticHost404HtmlResponse(
   res: Pick<Response, 'status' | 'headers'>,
@@ -186,14 +184,13 @@ export function isCombinedAuditStaticHost404HtmlResponse(
 ): boolean {
   if (res.status !== 404) return false
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase().trim()
-  if (contentType.includes('application/json') || contentType.includes('+json')) {
+  if (!contentType.includes('text/html')) {
     return false
   }
   const trimmed = bodyText.trim()
   if (trimmed.length === 0) return false
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) return false
-  if (!HTML_DOCUMENT_PREFIX_RE.test(trimmed)) return false
-  return contentType === '' || contentType.includes('text/html')
+  return HTML_DOCUMENT_PREFIX_RE.test(trimmed)
 }
 
 function makeValidationError(code: string, message: string): ApiError {

@@ -292,6 +292,11 @@ describe('GitHub Pages static-host HTTP 404 HTML fallback blackbox for /audit', 
         res.end(JSON.stringify(offlineSnapshot))
         return
       }
+      if (url.includes('entityId=NO-CONTENT-TYPE-404')) {
+        res.writeHead(404)
+        res.end(PAGES_404_HTML)
+        return
+      }
       if (url.includes('entityId=PLAIN-TEXT-404')) {
         res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' })
         res.end('Not Found')
@@ -340,7 +345,9 @@ describe('GitHub Pages static-host HTTP 404 HTML fallback blackbox for /audit', 
       return nativeFetch(url, init)
     })
 
-    // 1) Without VITE_RBQM_STATIC_FALLBACK -> fails closed on 404 HTML
+    // 1) Without VITE_RBQM_STATIC_FALLBACK or with 'true' (non-'1') -> fails closed on 404 HTML
+    await expect(fetchCombinedAudit()).rejects.toMatchObject({ status: 404 })
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = 'true'
     await expect(fetchCombinedAudit()).rejects.toMatchObject({ status: 404 })
 
     // 2) With VITE_RBQM_STATIC_FALLBACK=1 -> renders offline RBQM audit cleanly over HTTP 404 HTML
@@ -364,6 +371,7 @@ describe('GitHub Pages static-host HTTP 404 HTML fallback blackbox for /audit', 
     expect(screen.getByRole('alert').textContent).not.toContain('<!DOCTYPE html')
 
     // 4) Strict fail-closed boundaries preserved even with flag=1
+    await expect(fetchCombinedAudit({ entityId: 'NO-CONTENT-TYPE-404' })).rejects.toMatchObject({ status: 404 })
     await expect(fetchCombinedAudit({ entityId: 'PLAIN-TEXT-404' })).rejects.toMatchObject({ status: 404 })
     await expect(fetchCombinedAudit({ entityId: 'JSON-422' })).rejects.toMatchObject({ status: 422 })
     await expect(fetchCombinedAudit({ entityId: 'JSON-500' })).rejects.toMatchObject({ status: 500 })
