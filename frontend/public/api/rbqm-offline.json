@@ -225,8 +225,195 @@
     "/api/rbqm/tasks": [],
     "/api/rbqm/actions": [],
     "/api/rbqm/audit": {
-      "logs": [],
-      "events": []
+      "logs": [
+        {
+          "logId": "AUD-0001",
+          "timestamp": "2026-11-01T00:00:00Z",
+          "userId": "rbqm_lead",
+          "userName": "合成质量员甲",
+          "actionType": "UPDATE_THRESHOLD",
+          "description": "批准合成阈值版本 v1，含中心级 KRI 与研究级 QTL。",
+          "details": {
+            "riskId": null,
+            "fromStatus": null,
+            "toStatus": null,
+            "configVersion": "v1",
+            "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+            "taskId": null,
+            "capaId": null
+          }
+        },
+        {
+          "logId": "AUD-0002",
+          "timestamp": "2026-11-01T00:00:01Z",
+          "userId": "system",
+          "userName": "合成规则引擎",
+          "actionType": "STATE_TRANSITION",
+          "description": "SYN-SITE-101 知情同意 SD 3.5 超过行动阈 3.0。",
+          "details": {
+            "riskId": "RSK-KRI-101",
+            "fromStatus": null,
+            "toStatus": "Detected",
+            "configVersion": "v1",
+            "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+            "taskId": null,
+            "capaId": null
+          }
+        },
+        {
+          "logId": "AUD-0003",
+          "timestamp": "2026-11-01T00:00:02Z",
+          "userId": "system",
+          "userName": "合成规则引擎",
+          "actionType": "STATE_TRANSITION",
+          "description": "研究级重要方案偏离比例 0.125 达到 QTL 行动阈。",
+          "details": {
+            "riskId": "RSK-QTL-001",
+            "fromStatus": null,
+            "toStatus": "Detected",
+            "configVersion": "v1",
+            "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+            "taskId": null,
+            "capaId": null
+          }
+        },
+        {
+          "logId": "AUD-0004",
+          "timestamp": "2026-10-20T00:00:00Z",
+          "userId": "rbqm_lead",
+          "userName": "合成质量员甲",
+          "actionType": "CLOSE_ALERT",
+          "description": "历史合成例子已关闭。",
+          "details": {
+            "riskId": "RSK-KRI-HIST",
+            "fromStatus": "Effectiveness_Check",
+            "toStatus": "Closed",
+            "configVersion": "v1",
+            "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+            "taskId": "TASK-SYN-003",
+            "capaId": "CAPA-SYN-003"
+          }
+        },
+        {
+          "logId": "AUD-0005",
+          "timestamp": "2026-11-18T03:00:00Z",
+          "userId": "system",
+          "userName": "合成规则引擎",
+          "actionType": "STATE_TRANSITION",
+          "description": "合成逾期签署比例达到绑定行动界限。",
+          "details": {
+            "riskId": "RSK-KRI-01",
+            "fromStatus": null,
+            "toStatus": "Detected",
+            "configVersion": "v1",
+            "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+            "taskId": null,
+            "capaId": null
+          }
+        }
+      ],
+      "events": [
+        {
+          "eventId": "AUD-0001",
+          "type": "THRESHOLD_SET",
+          "at": "2026-11-01T00:00:00Z",
+          "actorRole": "rbqm_lead",
+          "actorName": "合成质量员甲",
+          "fromStatus": null,
+          "toStatus": null,
+          "configVersion": "v1",
+          "riskId": null,
+          "taskId": null,
+          "capaId": null,
+          "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+          "note": "批准合成阈值版本 v1，含中心级 KRI 与研究级 QTL。",
+          "before": {},
+          "after": {
+            "configVersion": "v1"
+          }
+        },
+        {
+          "eventId": "AUD-0002",
+          "type": "RISK_DETECTED",
+          "at": "2026-11-01T00:00:01Z",
+          "actorRole": "system",
+          "actorName": "合成规则引擎",
+          "fromStatus": null,
+          "toStatus": "Detected",
+          "configVersion": "v1",
+          "riskId": "RSK-KRI-101",
+          "taskId": null,
+          "capaId": null,
+          "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+          "note": "SYN-SITE-101 知情同意 SD 3.5 超过行动阈 3.0。",
+          "before": {},
+          "after": {
+            "status": "Detected",
+            "metricValue": 3.5
+          }
+        },
+        {
+          "eventId": "AUD-0003",
+          "type": "RISK_DETECTED",
+          "at": "2026-11-01T00:00:02Z",
+          "actorRole": "system",
+          "actorName": "合成规则引擎",
+          "fromStatus": null,
+          "toStatus": "Detected",
+          "configVersion": "v1",
+          "riskId": "RSK-QTL-001",
+          "taskId": null,
+          "capaId": null,
+          "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+          "note": "研究级重要方案偏离比例 0.125 达到 QTL 行动阈。",
+          "before": {},
+          "after": {
+            "status": "Detected",
+            "metricValue": 0.125
+          }
+        },
+        {
+          "eventId": "AUD-0004",
+          "type": "TRANSITION",
+          "at": "2026-10-20T00:00:00Z",
+          "actorRole": "rbqm_lead",
+          "actorName": "合成质量员甲",
+          "fromStatus": "Effectiveness_Check",
+          "toStatus": "Closed",
+          "configVersion": "v1",
+          "riskId": "RSK-KRI-HIST",
+          "taskId": "TASK-SYN-003",
+          "capaId": "CAPA-SYN-003",
+          "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+          "note": "历史合成例子已关闭。",
+          "before": {
+            "status": "Effectiveness_Check"
+          },
+          "after": {
+            "status": "Closed"
+          }
+        },
+        {
+          "eventId": "AUD-0005",
+          "type": "RISK_DETECTED",
+          "at": "2026-11-18T03:00:00Z",
+          "actorRole": "system",
+          "actorName": "合成规则引擎",
+          "fromStatus": null,
+          "toStatus": "Detected",
+          "configVersion": "v1",
+          "riskId": "RSK-KRI-01",
+          "taskId": null,
+          "capaId": null,
+          "inputBatchHash": "264aaa68163b07fcb9c4469e9f69b451cddd3133f28cf611aa5d70e465ed6c6c",
+          "note": "合成逾期签署比例达到绑定行动界限。",
+          "before": {},
+          "after": {
+            "status": "Detected",
+            "metricValue": 9
+          }
+        }
+      ]
     },
     "/api/rbqm/capa/efficiency": {
       "avgCycleTimeDays": 0,
