@@ -6,6 +6,7 @@ import copy
 import math
 import re
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -286,6 +287,21 @@ class Store:
         with self._lock:
             events = copy.deepcopy(self._state["events"])
             return {"events": events, "logs": [self._to_log(event) for event in events]}
+
+    def audit_source_snapshot(self) -> dict[str, Any]:
+        """Deep-copied read-only snapshot for dual-store audit aggregation.
+
+        Never advances the clock, never modifies state, and never writes back.
+        """
+        with getattr(self, "_lock", nullcontext()):
+            return {
+                "configVersion": self._state["configVersion"],
+                "inputBatchHash": self._state["inputBatchHash"],
+                "study": copy.deepcopy(self._state.get("study")),
+                "risks": copy.deepcopy(self._state.get("risks", [])),
+                "studyCandidates": copy.deepcopy(self._state.get("studyCandidates", [])),
+                "events": copy.deepcopy(self._state.get("events", [])),
+            }
 
     def comparison(self) -> dict[str, Any]:
         with self._lock:
