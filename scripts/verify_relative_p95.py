@@ -12,6 +12,7 @@ import sys
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BASELINE = ROOT / "scripts" / "relative_p95_baseline.json"
 sys.path.insert(0, str(ROOT / "backend"))
 from src.rbqm.service import Store, get_store  # noqa: E402
 
@@ -61,18 +62,38 @@ def sample_three_rounds():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE", "strict"))
+    parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE") or "strict")
+    parser.add_argument("--baseline-file", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument("--calibrate", action="store_true", help="Explicitly replace the versioned baseline with three-round median")
     args = parser.parse_args()
     global_before = get_store().snapshot()
     ctq = ROOT / "backend" / "var" / "ctq-monitoring-plan.json"
     file_before = ctq.read_bytes() if ctq.exists() else None
-    baseline_rounds = sample_three_rounds()
+    if args.calibrate:
+        baseline_rounds = sample_three_rounds()
+        baseline = statistics.median(baseline_rounds)
+        clean = get_store().snapshot() == global_before and (ctq.read_bytes() if ctq.exists() else None) == file_before
+        if not clean:
+            raise RuntimeError("calibration changed RBQM or CtQ storage")
+        record = {"schemaVersion": 1, "provisionalExperimentalAssumption": True,
+                  "runner": os.environ.get("RUNNER_NAME", "local"),
+                  "calibratedFromCiRun": os.environ.get("GITHUB_RUN_ID", "local"),
+                  "seed": 42, "sites": 100, "risks": 500,
+                  "warmupsPerRound": 10, "rounds": 3,
+                  "baselineRoundsMs": baseline_rounds, "baselineP95Ms": baseline,
+                  "zeroWriteback": True}
+        args.baseline_file.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        print(json.dumps(record, sort_keys=True))
+        return 0
+    record = json.loads(args.baseline_file.read_text())
+    baseline = float(record["baselineP95Ms"])
+    if baseline <= 0 or not record.get("provisionalExperimentalAssumption"):
+        parser.error("baseline file must contain positive provisional baselineP95Ms")
     new_rounds = sample_three_rounds()
-    baseline = statistics.median(baseline_rounds)
     current = statistics.median(new_rounds)
     limit = max(baseline * 1.35, baseline + 15.0)
     clean = get_store().snapshot() == global_before and (ctq.read_bytes() if ctq.exists() else None) == file_before
-    result = {"seed": 42, "sites": 100, "risks": 500, "baselineRoundsMs": baseline_rounds,
+    result = {"seed": 42, "sites": 100, "risks": 500, "baselineFile": str(args.baseline_file),
               "newRoundsMs": new_rounds, "baselineP95Ms": baseline, "newP95Ms": current,
               "limitMs": limit, "concurrentReads": 20, "zeroWriteback": clean,
               "mode": args.mode, "provisionalExperimentalAssumption": True,

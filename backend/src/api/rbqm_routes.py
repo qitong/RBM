@@ -100,7 +100,7 @@ def _parse_literal_export_query(
     malformed_code: str,
     malformed_message: str,
     unknown_message: str,
-) -> tuple[str, str | None]:
+) -> tuple[str | None, str | None]:
     """Accept only unencoded literal keys and literal format values.
 
     Starlette decodes ``request.query_params`` before the handler runs, so a
@@ -109,7 +109,7 @@ def _parse_literal_export_query(
     """
     segments = query_segments(request)
     if segments == []:
-        return "json", None
+        return None, None
     if segments is None:
         raise RbqmError(422, malformed_code, malformed_message)
     seen: dict[str, str] = {}
@@ -119,6 +119,8 @@ def _parse_literal_export_query(
         if key in seen:
             if key == "format":
                 raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
+            if key == "raw":
+                raise RbqmError(422, "DUPLICATE_RAW", "不支持重复传入多个 raw 参数，请求已拒绝。")
             raise RbqmError(
                 422,
                 "MULTIPLE_STUDY_FILTERS",
@@ -141,12 +143,12 @@ def _parse_literal_export_query(
         seen[key] = value
     if seen.get("format") == "json" and seen.get("raw") == "1":
         raise RbqmError(422, "CONFLICTING_EXPORT_FORMAT", "format=json 与 raw=1 不可同时使用。")
-    return seen.get("format", "json"), seen.get("studyId")
+    return seen.get("format"), seen.get("studyId")
 
 
-def _wants_raw_markdown(request: Request) -> bool:
+def _wants_raw_markdown(request: Request, selected_format: str | None) -> bool:
     raw = request.query_params.get("raw")
-    return raw == "1" or (raw is None and accepts_markdown(request))
+    return raw == "1" or (raw is None and selected_format != "json" and accepts_markdown(request))
 
 
 def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str | None]:
@@ -507,16 +509,16 @@ def review_summary(request: Request, studyId: str | None = None):
             allowed=_SUMMARY_QUERY_KEYS,
             malformed_code="INVALID_REVIEW_SUMMARY_QUERY",
             malformed_message="复盘汇总查询参数格式非法，已拒绝请求。",
-            unknown_message="复盘汇总仅支持可选单值 studyId 与可选单值 format 参数，未知查询参数已拒绝。",
+            unknown_message="复盘汇总仅支持可选单值 studyId、format 与 raw 参数，未知查询参数已拒绝。",
         )
         summary = get_store().review_summary(study_id=selected_study)
-        if selected_format == "json" and not _wants_raw_markdown(request):
+        if selected_format != "markdown" and not _wants_raw_markdown(request, selected_format):
             return envelope(summary)
         exported_at = _utc_export_stamp()
         scope = summary.get("studyFilter") or "ALL"
         filename = f"rbm-synthetic-review-gap-checklist-{_safe_export_token(str(scope))}.md"
         markdown = render_review_summary_markdown(summary, exported_at=exported_at)
-        if _wants_raw_markdown(request):
+        if _wants_raw_markdown(request, selected_format):
             return Response(content=markdown, media_type="text/markdown; charset=utf-8",
                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
         return JSONResponse(
@@ -620,7 +622,7 @@ def export_review_pack(subject_id: str, request: Request):
             allowed=_EXPORT_QUERY_KEYS,
             malformed_code="INVALID_REVIEW_EXPORT_QUERY",
             malformed_message="复盘导出查询参数格式非法，已拒绝请求。",
-            unknown_message="复盘导出仅支持可选单值 format 参数，未知查询参数已拒绝。",
+            unknown_message="复盘导出仅支持可选单值 format 与 raw 参数，未知查询参数已拒绝。",
         )
         _reject_encoded_export_subject(request, subject_id)
         _reject_dirty_subject_id(subject_id)
@@ -628,7 +630,7 @@ def export_review_pack(subject_id: str, request: Request):
     except RbqmError as error:
         return _fail(error)
     safe_name = _safe_export_token(str(exported["subjectId"]))
-    if selected_format == "json" and not _wants_raw_markdown(request):
+    if selected_format != "markdown" and not _wants_raw_markdown(request, selected_format):
         return JSONResponse(
             status_code=200,
             content=exported,
@@ -638,7 +640,7 @@ def export_review_pack(subject_id: str, request: Request):
         )
     filename = f"rbqm-review-{safe_name}.md"
     markdown = render_review_markdown(exported)
-    if _wants_raw_markdown(request):
+    if _wants_raw_markdown(request, selected_format):
         return Response(content=markdown, media_type="text/markdown; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     return JSONResponse(

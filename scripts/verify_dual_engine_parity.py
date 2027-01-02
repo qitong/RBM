@@ -19,6 +19,7 @@ from src.rbqm.service import get_store  # noqa: E402
 PATHS = {
     "capa": "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001",
     "capaEmpty": "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001&readiness=close_allowed",
+    "capaIntersection": "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001&readiness=missing_root_cause&readiness=missing_effectiveness",
     "review": "/api/rbqm/review-summary?studyId=SYN-STUDY-001",
     "budget": "/api/rbqm/resource-optimizer/budget-brief?studyId=SYN-STUDY-OPT-001&budgets=46",
     "optimizer": "/api/rbqm/resource-optimizer?studyId=SYN-STUDY-OPT-001&maxSignals=46",
@@ -53,19 +54,20 @@ def differences(left, right, pointer=""):
             yield f"{pointer}/length: Python={len(left)} TS={len(right)}"
         for index, (a, b) in enumerate(zip(left, right)):
             yield from differences(a, b, f"{pointer}/{index}")
-    elif left != right:
+    elif (type(left) is bool) != (type(right) is bool) or left != right:
         yield f"{pointer}: Python={left!r} TS={right!r}"
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--inject-drift", action="store_true", help="Flip one TS watermark character for negative test")
-    parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE", "strict"))
+    parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE") or "strict")
     args = parser.parse_args()
     before = normalize(get_store().snapshot())
     ctq_path = ROOT / "backend" / "var" / "ctq-monitoring-plan.json"
     ctq_before = ctq_path.read_bytes() if ctq_path.exists() else None
     with tempfile.TemporaryDirectory() as folder:
+        os.environ["RBM_CTQ_STORE"] = str(Path(folder) / "isolated-ctq.json")
         snapshot = Path(folder) / "snapshot.json"
         env = {**os.environ, "RBM_PARITY_SNAPSHOT_PATH": str(snapshot)}
         command = ["npx", "vitest", "run", "src/test/staticFallbackParity.test.ts", "--reporter=dot"]

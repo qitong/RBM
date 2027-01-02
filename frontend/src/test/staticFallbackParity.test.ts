@@ -12,6 +12,7 @@ describe('five real static engines', () => {
     const snapshot = {
       capa: evaluateCapaEvidenceStatic('SYN-STUDY-001', null),
       capaEmpty: evaluateCapaEvidenceStatic('SYN-STUDY-001', 'close_allowed'),
+      capaIntersection: evaluateCapaEvidenceStatic('SYN-STUDY-001', ['missing_root_cause', 'missing_effectiveness']),
       review: evaluateReviewSummaryStatic('SYN-STUDY-001'),
       budget: evaluateBudgetBriefStatic('studyId=SYN-STUDY-OPT-001&budgets=46'),
       optimizer: evaluateResourceOptimizerStatic('SYN-STUDY-OPT-001', 46),

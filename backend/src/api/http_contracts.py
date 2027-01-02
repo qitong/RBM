@@ -4,6 +4,7 @@ Callers own their domain-specific error codes and value validation.
 """
 
 from fastapi import Request
+import math
 
 
 def raw_query(request: Request) -> str:
@@ -29,7 +30,7 @@ def query_segments(request: Request) -> list[tuple[str, str]] | None:
 def accepts_markdown(request: Request) -> bool:
     """Use explicit Markdown only when it outranks JSON and HTML."""
     weights: dict[str, float] = {}
-    for item in request.headers.get("accept", "").split(","):
+    for item in ",".join(request.headers.getlist("accept")).split(","):
         parts = [part.strip().lower() for part in item.split(";")]
         media = parts[0]
         if media not in {"text/markdown", "application/json", "text/html"}:
@@ -40,6 +41,8 @@ def accepts_markdown(request: Request) -> bool:
                 try:
                     weight = float(part[2:])
                 except ValueError:
+                    weight = 0.0
+                if not math.isfinite(weight) or not 0.0 <= weight <= 1.0:
                     weight = 0.0
         weights[media] = max(weights.get(media, 0.0), weight)
     markdown = weights.get("text/markdown", 0.0)
