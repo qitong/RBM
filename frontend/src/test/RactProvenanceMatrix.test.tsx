@@ -38,6 +38,16 @@ it('shows loading and projects both tables, then fetches the selected gap filter
   )
 })
 
+it('shows a rejected fetch and disables exports when static fallback is off', async () => {
+  vi.stubEnv('VITE_RBQM_STATIC_FALLBACK', 'false')
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network unavailable')))
+  renderChecklist()
+  expect(await screen.findByRole('alert')).toHaveTextContent('无法读取检查清单（请求未完成）')
+  expect(screen.getByRole('button', { name: '导出 JSON' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '导出 Markdown' })).toBeDisabled()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
 it('keeps a CtQ file error visible when offline fallback is enabled', async () => {
   vi.stubEnv('VITE_RBQM_STATIC_FALLBACK', 'true')
   vi.stubGlobal('fetch', vi.fn(async () =>

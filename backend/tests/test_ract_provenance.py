@@ -141,6 +141,7 @@ def test_static_mirror_matches_no_plan_responses():
         query = f"{STUDY}&gap={gap}"
         assert payload[gap]["document"] == client.get(f"{ROOT}?{query}").json()["data"]
         assert payload[gap]["markdown"] == client.get(f"{ROOT}/export?{query}&format=markdown").text
+        assert "合成 eCOA&#44; 日记平台" in payload[gap]["markdown"]
 
 
 @pytest.mark.parametrize(("timestamp", "lag", "code"), [
@@ -159,4 +160,5 @@ def test_date_boundary_and_markdown_cell_escaping(timestamp, lag, code):
     )
     assert row["reconciliationLagDays"] == lag
     assert row["provenanceGapCodes"] == ([code] if code else [])
-    assert markdown_cell(row["sourceSystemName"]) == "lab, A&#124;B&#92;nC"
+    assert markdown_cell(row["sourceSystemName"]) == "lab&#44; A&#124;B&#92;nC"
+    assert markdown_cell([row["sourceSystemName"], "second"]) == "lab&#44; A&#124;B&#92;nC, second"

@@ -37,7 +37,7 @@ class ProvenanceSource:
 
 SOURCES = (
     ProvenanceSource("SYN-SRC-LAB-01", "合成中心实验室", "SYN-LAB-RESULTS", True, "2026-11-24"),
-    ProvenanceSource("SYN-SRC-ECOA-01", "合成 eCOA", "SYN-ECOA-DIARY", True, "2026-10-20"),
+    ProvenanceSource("SYN-SRC-ECOA-01", "合成 eCOA, 日记平台", "SYN-ECOA-DIARY", True, "2026-10-20"),
     ProvenanceSource("SYN-PD-EXT-01", "", "SYN-THIRD-PARTY-PD", True, "2026-11-20"),
 )
 
@@ -175,7 +175,7 @@ def build_checklist(view: dict, plan: dict | None, draft: dict | None, gap: str 
     }
 
 
-_CELL_ESCAPES = {char: f"&#{ord(char)};" for char in r"&<>|\`*_[]~!"}
+_CELL_ESCAPES = {char: f"&#{ord(char)};" for char in r"&<>|\`*_[]~!,"}
 _CELL_ESCAPES.update({"\n": "&#92;n", "\r": "&#92;r"})
 
 
