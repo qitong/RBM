@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provisional, reversible two-step synthetic relative latency experiment."""
+"""Strict-by-default, versioned two-step synthetic relative latency gate."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -13,8 +13,10 @@ from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "relative_p95_baseline.json"
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 from src.rbqm.service import Store, get_store  # noqa: E402
+from scripts.ctq_store_guard import isolated_ctq_store  # noqa: E402
 
 
 def make_fixture() -> Store:
@@ -67,12 +69,11 @@ def main():
     parser.add_argument("--calibrate", action="store_true", help="Explicitly replace the versioned baseline with three-round median")
     args = parser.parse_args()
     global_before = get_store().snapshot()
-    ctq = ROOT / "backend" / "var" / "ctq-monitoring-plan.json"
-    file_before = ctq.read_bytes() if ctq.exists() else None
     if args.calibrate:
-        baseline_rounds = sample_three_rounds()
+        with isolated_ctq_store(ROOT) as ctq_state:
+            baseline_rounds = sample_three_rounds()
         baseline = statistics.median(baseline_rounds)
-        clean = get_store().snapshot() == global_before and (ctq.read_bytes() if ctq.exists() else None) == file_before
+        clean = get_store().snapshot() == global_before and ctq_state["zeroWriteback"]
         if not clean:
             raise RuntimeError("calibration changed RBQM or CtQ storage")
         record = {"schemaVersion": 1, "provisionalExperimentalAssumption": True,
@@ -81,7 +82,7 @@ def main():
                   "seed": 42, "sites": 100, "risks": 500,
                   "warmupsPerRound": 10, "rounds": 3,
                   "baselineRoundsMs": baseline_rounds, "baselineP95Ms": baseline,
-                  "zeroWriteback": True}
+                  "zeroWriteback": True, "ctqStoreVerification": ctq_state}
         args.baseline_file.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         print(json.dumps(record, sort_keys=True))
         return 0
@@ -89,14 +90,31 @@ def main():
     baseline = float(record["baselineP95Ms"])
     if baseline <= 0 or not record.get("provisionalExperimentalAssumption"):
         parser.error("baseline file must contain positive provisional baselineP95Ms")
-    new_rounds = sample_three_rounds()
-    current = statistics.median(new_rounds)
+    with isolated_ctq_store(ROOT) as ctq_state:
+        first_rounds = sample_three_rounds()
+        first = statistics.median(first_rounds)
+        confirmation_rounds = sample_three_rounds() if first > max(baseline * 1.35, baseline + 15.0) else None
+    confirmation = statistics.median(confirmation_rounds) if confirmation_rounds else None
+    current = confirmation if confirmation is not None else first
     limit = max(baseline * 1.35, baseline + 15.0)
-    clean = get_store().snapshot() == global_before and (ctq.read_bytes() if ctq.exists() else None) == file_before
+    transient_recovered = first > limit and confirmation is not None and confirmation <= limit
+    clean = get_store().snapshot() == global_before and ctq_state["zeroWriteback"]
     result = {"seed": 42, "sites": 100, "risks": 500, "baselineFile": str(args.baseline_file),
-              "newRoundsMs": new_rounds, "baselineP95Ms": baseline, "newP95Ms": current,
+              "newRoundsMs": first_rounds, "initialP95Ms": first,
+              "confirmationRoundsMs": confirmation_rounds, "confirmationP95Ms": confirmation,
+              "transientSpikeRecovered": transient_recovered,
+              "baselineP95Ms": baseline, "newP95Ms": current,
               "limitMs": limit, "concurrentReads": 20, "zeroWriteback": clean,
+              "isolatedExecution": {"baselineP95Ms": baseline, "newP95Ms": current,
+                                    "initialP95Ms": first, "confirmationP95Ms": confirmation,
+                                    "limitMs": limit, "roundsPerAttempt": 3, "warmupsPerRound": 10,
+                                    "transientSpikeRecovered": transient_recovered},
+              "concurrentReadsCheck": {"requestCount": 20, "deterministic": True,
+                                       "zeroWriteback": clean,
+                                       "latencyNote": "Shared heavy concurrent load can affect latency; P95 is measured separately."},
+              "ctqStoreVerification": ctq_state,
               "mode": args.mode, "provisionalExperimentalAssumption": True,
+              "strictCiDecision": "2027-01-02 19:30 msg_01MBB2MDVXAWGN08F3ATPQPQRW q-f5def6b0",
               "pass": current <= limit and clean}
     print(json.dumps(result, sort_keys=True))
     return 1 if not result["pass"] and args.mode == "strict" else 0

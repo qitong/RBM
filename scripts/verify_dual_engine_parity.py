@@ -11,10 +11,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 from fastapi.testclient import TestClient  # noqa: E402
-from src.api.main import app  # noqa: E402
 from src.rbqm.service import get_store  # noqa: E402
+from scripts.ctq_store_guard import isolated_ctq_store  # noqa: E402
 
 PATHS = {
     "capa": "/api/rbqm/capa/evidence-readiness?studyId=SYN-STUDY-001",
@@ -61,42 +62,46 @@ def differences(left, right, pointer=""):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--inject-drift", action="store_true", help="Flip one TS watermark character for negative test")
+    parser.add_argument("--snapshot-file", type=Path, help="Precomputed TS fixture for storage-isolation regression tests")
     parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE") or "strict")
     args = parser.parse_args()
     before = normalize(get_store().snapshot())
-    ctq_path = ROOT / "backend" / "var" / "ctq-monitoring-plan.json"
-    ctq_before = ctq_path.read_bytes() if ctq_path.exists() else None
-    with tempfile.TemporaryDirectory() as folder:
-        os.environ["RBM_CTQ_STORE"] = str(Path(folder) / "isolated-ctq.json")
-        snapshot = Path(folder) / "snapshot.json"
-        env = {**os.environ, "RBM_PARITY_SNAPSHOT_PATH": str(snapshot)}
-        command = ["npx", "vitest", "run", "src/test/staticFallbackParity.test.ts", "--reporter=dot"]
-        subprocess.run(command, cwd=ROOT / "frontend", env=env, check=True, stdout=subprocess.DEVNULL)
-        ts = json.loads(snapshot.read_text())
-    if args.inject_drift:
-        ts["capa"]["watermark"] += "x"
-    client = TestClient(app)
     drift = []
-    for name, path in PATHS.items():
-        response = client.get(path)
-        if response.status_code != 200:
-            drift.append(f"/{name}: Python HTTP {response.status_code}: {response.text}")
-            continue
-        python = normalize(response.json()["data"])
-        static = normalize(ts[name])
-        if name.startswith("audit"):
-            # This field reports the transport in use, not the audit engine.
-            python.pop("fallbackActive", None)
-            static.pop("fallbackActive", None)
-        drift.extend(f"/{name}{item}" for item in differences(python, static))
+    with isolated_ctq_store(ROOT) as ctq_state:
+        from src.api.main import app  # imported only after CtQ isolation
+        from src.ctq import service as ctq_service
+        ctq_service.reload_store()
+        if args.snapshot_file:
+            ts = json.loads(args.snapshot_file.read_text())
+        else:
+            with tempfile.TemporaryDirectory() as folder:
+                snapshot = Path(folder) / "snapshot.json"
+                env = {**os.environ, "RBM_PARITY_SNAPSHOT_PATH": str(snapshot)}
+                command = ["npx", "vitest", "run", "src/test/staticFallbackParity.test.ts", "--reporter=dot"]
+                subprocess.run(command, cwd=ROOT / "frontend", env=env, check=True, stdout=subprocess.DEVNULL)
+                ts = json.loads(snapshot.read_text())
+        if args.inject_drift:
+            ts["capa"]["watermark"] += "x"
+        client = TestClient(app)
+        for name, path in PATHS.items():
+            response = client.get(path)
+            if response.status_code != 200:
+                drift.append(f"/{name}: Python HTTP {response.status_code}: {response.text}")
+                continue
+            python = normalize(response.json()["data"])
+            static = normalize(ts[name])
+            if name.startswith("audit"):
+                # This field reports the transport in use, not the audit engine.
+                python.pop("fallbackActive", None)
+                static.pop("fallbackActive", None)
+            drift.extend(f"/{name}{item}" for item in differences(python, static))
     if normalize(get_store().snapshot()) != before:
         drift.append("/storage/Store.snapshot: read-only parity changed store")
-    ctq_after = ctq_path.read_bytes() if ctq_path.exists() else None
-    if ctq_after != ctq_before:
-        drift.append("/storage/ctq-monitoring-plan.json: file changed")
+    print("ctqStoreVerification=" + json.dumps(ctq_state, sort_keys=True))
     for item in drift:
         print(item)
     print(f"driftCount={len(drift)}")
+    print(f"gateMode={args.mode}; strictCiDecision=2027-01-02 19:30 msg_01MBB2MDVXAWGN08F3ATPQPQRW q-f5def6b0")
     return int(bool(drift) and args.mode == "strict")
 
 

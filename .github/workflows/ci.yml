@@ -21,10 +21,10 @@ jobs:
           python-version: "3.12"
       - run: pip install -c constraints-ci.txt -e ".[dev]"
       - run: pytest
-      # Provisional experimental assumption; final gate policy awaits the original review thread.
+      # Strict blocking selected by 启曈 on 2027-01-02 19:30 (msg_01MBB2MDVXAWGN08F3ATPQPQRW; q-f5def6b0).
       - run: python ../scripts/verify_relative_p95.py
         env:
-          RBM_PARITY_PERF_GATE_MODE: ${{ vars.RBM_PARITY_PERF_GATE_MODE || 'warn' }}
+          RBM_PARITY_PERF_GATE_MODE: ${{ vars.RBM_PARITY_PERF_GATE_MODE || 'strict' }}
 
   frontend:
     runs-on: ubuntu-latest
@@ -47,9 +47,9 @@ jobs:
       - run: npm ci
       - run: npx tsc -p tsconfig.app.json --noEmit
       - run: npx vitest run
-      # Provisional experimental assumption; strict/warn remains reversible.
+      # Strict blocking selected by 启曈 on 2027-01-02 19:30; warn remains a diagnostic override.
       - run: python ../scripts/verify_dual_engine_parity.py
         env:
-          RBM_PARITY_PERF_GATE_MODE: ${{ vars.RBM_PARITY_PERF_GATE_MODE || 'warn' }}
+          RBM_PARITY_PERF_GATE_MODE: ${{ vars.RBM_PARITY_PERF_GATE_MODE || 'strict' }}
       - run: npm run blackbox
       - run: npm run build
