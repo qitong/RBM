@@ -356,6 +356,47 @@ def test_deterministic_json_and_markdown_exports_match_funnel_payload():
     assert "0.5067" in md_resp_1.text
     assert "1.2745" in md_resp_1.text
     assert "3.2970" in md_resp_1.text
+    # Regular benchmark has no active guard messages -> omit empty warning lines
+    assert "- smallSitePoolWarningMessage:" not in md_resp_1.text
+    assert "- overdispersionBypassReason:" not in md_resp_1.text
+    assert "- zeroVarianceGuardMessage:" not in md_resp_1.text
+
+
+def test_markdown_export_includes_non_empty_guard_messages_and_omits_empty_ones():
+    # 1) Small site pool (m=4) + n_i=0 exclusion: includes smallSitePoolWarningMessage + Section 4 excluded site
+    small_json = client.get(
+        f"{FUNNEL_URL}?studyId=SYN-STUDY-FUNNEL-SMALLPOOL&metric=important_pd_proportion"
+    ).json()["data"]
+    small_md = client.get(
+        f"{EXPORT_URL}?studyId=SYN-STUDY-FUNNEL-SMALLPOOL&metric=important_pd_proportion&format=markdown"
+    ).text
+    assert f"- smallSitePoolWarningMessage: {small_json['smallSitePoolWarningMessage']}" in small_md
+    assert "- overdispersionBypassReason:" not in small_md
+    assert "- zeroVarianceGuardMessage:" not in small_md
+    assert "SYN-SITE-205" in small_md
+    assert "ERR_ZERO_DENOMINATOR" in small_md
+
+    # 2) m=2 bypass: includes overdispersionBypassReason, omits small-pool and zero-variance messages
+    m2_json = client.get(
+        f"{FUNNEL_URL}?studyId=SYN-STUDY-FUNNEL-EDGE&metric=two_site_pool_proportion"
+    ).json()["data"]
+    m2_md = client.get(
+        f"{EXPORT_URL}?studyId=SYN-STUDY-FUNNEL-EDGE&metric=two_site_pool_proportion&format=markdown"
+    ).text
+    assert f"- overdispersionBypassReason: {m2_json['overdispersionBypassReason']}" in m2_md
+    assert "- smallSitePoolWarningMessage:" not in m2_md
+    assert "- zeroVarianceGuardMessage:" not in m2_md
+
+    # 3) p_hat=0 (m=4): includes zeroVarianceGuardMessage, overdispersionBypassReason, and smallSitePoolWarningMessage
+    zero_json = client.get(
+        f"{FUNNEL_URL}?studyId=SYN-STUDY-FUNNEL-EDGE&metric=zero_event_proportion"
+    ).json()["data"]
+    zero_md = client.get(
+        f"{EXPORT_URL}?studyId=SYN-STUDY-FUNNEL-EDGE&metric=zero_event_proportion&format=markdown"
+    ).text
+    assert f"- overdispersionBypassReason: {zero_json['overdispersionBypassReason']}" in zero_md
+    assert f"- smallSitePoolWarningMessage: {zero_json['smallSitePoolWarningMessage']}" in zero_md
+    assert f"- zeroVarianceGuardMessage: {zero_json['zeroVarianceGuardMessage']}" in zero_md
 
 
 @pytest.mark.parametrize(

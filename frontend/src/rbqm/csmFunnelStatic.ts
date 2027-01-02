@@ -1000,8 +1000,21 @@ export function renderCsmFunnelMarkdown(document: CsmFunnelResult): string {
     `- q10 / q90: ${fmtNum(document.q10)} / ${fmtNum(document.q90)}`,
     `- phiClampedToOne: ${fmtBool(document.phiClampedToOne)}`,
     `- overdispersionBypassed: ${fmtBool(document.overdispersionBypassed)}`,
-    `- smallSitePoolWarning: ${fmtBool(document.smallSitePoolWarning)}`,
-    `- zeroVarianceGuard: ${fmtBool(document.zeroVarianceGuard)}`,
+  ]
+
+  if (document.overdispersionBypassReason) {
+    lines.push(`- overdispersionBypassReason: ${document.overdispersionBypassReason}`)
+  }
+  lines.push(`- smallSitePoolWarning: ${fmtBool(document.smallSitePoolWarning)}`)
+  if (document.smallSitePoolWarningMessage) {
+    lines.push(`- smallSitePoolWarningMessage: ${document.smallSitePoolWarningMessage}`)
+  }
+  lines.push(`- zeroVarianceGuard: ${fmtBool(document.zeroVarianceGuard)}`)
+  if (document.zeroVarianceGuardMessage) {
+    lines.push(`- zeroVarianceGuardMessage: ${document.zeroVarianceGuardMessage}`)
+  }
+
+  lines.push(
     `- bandCounts (active): action_998=${bandCounts.action_998}, warning_95_998=${bandCounts.warning_95_998}, within_95=${bandCounts.within_95}, small_sample_exact_only=${bandCounts.small_sample_exact_only}`,
     `- selfMaskingDeltaSiteIds (win vs raw): ${deltaSites.length > 0 ? deltaSites.join(', ') : '无'}`,
     '',
@@ -1021,7 +1034,7 @@ export function renderCsmFunnelMarkdown(document: CsmFunnelResult): string {
     '',
     '| siteId | y_i / n_i | p_i | n_i·p̂ | z_raw | z_adj(当前) | z_adj(φ̂_win) | z_adj(φ̂_raw) | Fisher 精确 p | 当前分带 | 参照对照(win / raw) | 守卫原因 |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-  ]
+  )
 
   for (const row of document.sites) {
     const reasons = row.guardReasons.length > 0 ? row.guardReasons.join('；') : '满足正态近似前提'

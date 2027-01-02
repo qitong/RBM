@@ -930,33 +930,45 @@ def render_csm_funnel_markdown(document: Mapping[str, Any]) -> str:
         f"- q10 / q90: {_fmt_num(document['q10'])} / {_fmt_num(document['q90'])}",
         f"- phiClampedToOne: {_fmt_bool(bool(document['phiClampedToOne']))}",
         f"- overdispersionBypassed: {_fmt_bool(bool(document['overdispersionBypassed']))}",
-        f"- smallSitePoolWarning: {_fmt_bool(bool(document['smallSitePoolWarning']))}",
-        f"- zeroVarianceGuard: {_fmt_bool(bool(document['zeroVarianceGuard']))}",
-        (
-            f"- bandCounts (active): action_998={band_counts['action_998']}, "
-            f"warning_95_998={band_counts['warning_95_998']}, "
-            f"within_95={band_counts['within_95']}, "
-            f"small_sample_exact_only={band_counts['small_sample_exact_only']}"
-        ),
-        f"- selfMaskingDeltaSiteIds (win vs raw): {', '.join(delta_sites) if delta_sites else '无'}",
-        "",
-        "## 2. 参数与统计公式说明",
-        "",
-        f"- z_95%: {params['zWarning95']} ｜ z_99.8%: {params['zAction998']} ｜ winsorTailProportion: {params['winsorTailProportion']} ｜ smallSampleMinExpected: {params['smallSampleMinExpected']} ｜ fisherTolerance: {params['fisherTolerance']}",
-        f"- pooledRate: {formula['pooledRate']}",
-        f"- rawZ: {formula['rawZ']}",
-        f"- phiRaw: {formula['phiRaw']}",
-        f"- phiWinsorized: {formula['phiWinsorized']}",
-        f"- adjustedZ: {formula['adjustedZ']}",
-        f"- controlLimits: {formula['controlLimits']}",
-        f"- fisherExact: {formula['fisherExact']}",
-        f"- smallSampleGuard: {formula['smallSampleGuard']}",
-        "",
-        "## 3. 逐中心明细表",
-        "",
-        "| siteId | y_i / n_i | p_i | n_i·p̂ | z_raw | z_adj(当前) | z_adj(φ̂_win) | z_adj(φ̂_raw) | Fisher 精确 p | 当前分带 | 参照对照(win / raw) | 守卫原因 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
+
+    if document.get("overdispersionBypassReason"):
+        lines.append(f"- overdispersionBypassReason: {document['overdispersionBypassReason']}")
+    lines.append(f"- smallSitePoolWarning: {_fmt_bool(bool(document['smallSitePoolWarning']))}")
+    if document.get("smallSitePoolWarningMessage"):
+        lines.append(f"- smallSitePoolWarningMessage: {document['smallSitePoolWarningMessage']}")
+    lines.append(f"- zeroVarianceGuard: {_fmt_bool(bool(document['zeroVarianceGuard']))}")
+    if document.get("zeroVarianceGuardMessage"):
+        lines.append(f"- zeroVarianceGuardMessage: {document['zeroVarianceGuardMessage']}")
+
+    lines.extend(
+        [
+            (
+                f"- bandCounts (active): action_998={band_counts['action_998']}, "
+                f"warning_95_998={band_counts['warning_95_998']}, "
+                f"within_95={band_counts['within_95']}, "
+                f"small_sample_exact_only={band_counts['small_sample_exact_only']}"
+            ),
+            f"- selfMaskingDeltaSiteIds (win vs raw): {', '.join(delta_sites) if delta_sites else '无'}",
+            "",
+            "## 2. 参数与统计公式说明",
+            "",
+            f"- z_95%: {params['zWarning95']} ｜ z_99.8%: {params['zAction998']} ｜ winsorTailProportion: {params['winsorTailProportion']} ｜ smallSampleMinExpected: {params['smallSampleMinExpected']} ｜ fisherTolerance: {params['fisherTolerance']}",
+            f"- pooledRate: {formula['pooledRate']}",
+            f"- rawZ: {formula['rawZ']}",
+            f"- phiRaw: {formula['phiRaw']}",
+            f"- phiWinsorized: {formula['phiWinsorized']}",
+            f"- adjustedZ: {formula['adjustedZ']}",
+            f"- controlLimits: {formula['controlLimits']}",
+            f"- fisherExact: {formula['fisherExact']}",
+            f"- smallSampleGuard: {formula['smallSampleGuard']}",
+            "",
+            "## 3. 逐中心明细表",
+            "",
+            "| siteId | y_i / n_i | p_i | n_i·p̂ | z_raw | z_adj(当前) | z_adj(φ̂_win) | z_adj(φ̂_raw) | Fisher 精确 p | 当前分带 | 参照对照(win / raw) | 守卫原因 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
 
     for row in document["sites"]:
         reasons = "；".join(row["guardReasons"]) if row["guardReasons"] else "满足正态近似前提"

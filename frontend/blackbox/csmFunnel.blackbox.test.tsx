@@ -267,6 +267,15 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
     expect(screen.getByTestId('csm-band-badge-SYN-SITE-101')).toHaveTextContent('action_998')
     expect(screen.getByTestId('csm-band-badge-SYN-SITE-106')).toHaveTextContent('small_sample_exact_only')
     expect(screen.getByTestId('csm-method-divergence-note')).toHaveTextContent('SYN-SITE-101')
+    expect(screen.getByTestId('funnel-curve-ucl95')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-curve-ucl998')).toBeInTheDocument()
+    expect(screen.queryByTestId('funnel-asymptotic-hidden-note')).toBeNull()
+
+    // Open print archive sheet and verify D-03 sync across studies
+    fireEvent.click(screen.getByTestId('csm-print-toggle'))
+    expect(screen.getByTestId('csm-print-method-divergence')).toHaveTextContent('SYN-SITE-101')
+    expect(screen.queryByTestId('csm-print-small-pool-warning')).toBeNull()
+    expect(screen.queryByTestId('csm-print-excluded-sites')).toBeNull()
 
     // Export JSON & Markdown against live FastAPI and verify byte-exact parity with live endpoints
     fireEvent.click(screen.getByTestId('csm-export-json'))
@@ -295,13 +304,17 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
     expect(exportedMd).not.toContain('可逆试验假设')
     expect(exportedMd).toBe(renderCsmFunnelMarkdown(exportedJson))
 
-    // Reversible read-only switch to raw_pearson shows self-masking on SYN-SITE-101
+    // Reversible read-only switch to raw_pearson shows self-masking on SYN-SITE-101 in both table and print sheet
     fireEvent.change(screen.getByTestId('csm-method-select'), { target: { value: 'raw_pearson' } })
     await waitFor(() => {
-      expect(screen.getByTestId('csm-band-badge-SYN-SITE-101')).toHaveTextContent('within_95')
+      const badges = screen.getAllByTestId('csm-band-badge-SYN-SITE-101')
+      expect(badges).toHaveLength(2)
+      for (const badge of badges) {
+        expect(badge).toHaveTextContent('within_95')
+      }
     })
 
-    // Small site pool (m=4) + n_i=0 exclusion
+    // Small site pool (m=4) + n_i=0 exclusion: curves stay visible & print sheet syncs warning + excluded site
     fireEvent.change(screen.getByTestId('csm-study-select'), {
       target: { value: 'SYN-STUDY-FUNNEL-SMALLPOOL' },
     })
@@ -309,23 +322,39 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
       expect(screen.getByTestId('csm-small-pool-warning')).toBeInTheDocument()
       expect(screen.getByTestId('csm-excluded-sites')).toHaveTextContent('SYN-SITE-205')
       expect(screen.getByTestId('csm-excluded-sites')).toHaveTextContent('ERR_ZERO_DENOMINATOR')
+      expect(screen.getByTestId('csm-print-small-pool-warning')).toBeInTheDocument()
+      expect(screen.getByTestId('csm-print-excluded-sites')).toHaveTextContent('SYN-SITE-205')
     })
+    expect(screen.getByTestId('funnel-curve-ucl95')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-curve-ucl998')).toBeInTheDocument()
+    expect(screen.queryByTestId('funnel-asymptotic-hidden-note')).toBeNull()
 
-    // Edge study: m=2 bypass -> zero variance guard -> underdispersed clamp
+    // Edge study: m=2 bypass hides asymptotic curves & syncs print bypass reason
     fireEvent.change(screen.getByTestId('csm-study-select'), {
       target: { value: 'SYN-STUDY-FUNNEL-EDGE' },
     })
     await waitFor(() => {
       expect(screen.getByTestId('csm-overdispersion-bypass')).toBeInTheDocument()
+      expect(screen.getByTestId('csm-print-overdispersion-bypass')).toBeInTheDocument()
     })
+    expect(screen.queryByTestId('funnel-curve-ucl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-ucl998')).toBeNull()
+    expect(screen.getByTestId('funnel-asymptotic-hidden-note')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-pooled-line')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-301')).toBeInTheDocument()
 
+    // zero_event_proportion: hides asymptotic curves & syncs print zero-variance guard message
     fireEvent.change(screen.getByTestId('csm-metric-select'), {
       target: { value: 'zero_event_proportion' },
     })
     await waitFor(() => {
       expect(screen.getByTestId('csm-zero-variance-guard')).toBeInTheDocument()
+      expect(screen.getByTestId('csm-print-zero-variance-guard')).toBeInTheDocument()
       expect(screen.getByTestId('csm-pooled-rate')).toHaveTextContent('0.0000')
     })
+    expect(screen.queryByTestId('funnel-curve-ucl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-ucl998')).toBeNull()
+    expect(screen.getByTestId('funnel-asymptotic-hidden-note')).toBeInTheDocument()
 
     // Live fail-closed 422 checks
     for (const badPath of [

@@ -418,4 +418,205 @@ describe('CsmFunnelBoard & static mirror unit suite', () => {
     expect(downloads).toHaveLength(0)
     expect(screen.queryByTestId('csm-export-status')).toBeNull()
   })
+
+  it('syncs non-empty warning messages, self-masking sites, and excluded zero-denominator sites across Markdown and print archive (D-03)', async () => {
+    // 1) Static Markdown renderer positive & negative checks
+    const baseDoc = evaluateCsmFunnelStatic('studyId=SYN-STUDY-FUNNEL-001&metric=important_pd_proportion')
+    const baseMd = renderCsmFunnelMarkdown(baseDoc)
+    expect(baseMd).not.toContain('- smallSitePoolWarningMessage:')
+    expect(baseMd).not.toContain('- overdispersionBypassReason:')
+    expect(baseMd).not.toContain('- zeroVarianceGuardMessage:')
+
+    const smallDoc = evaluateCsmFunnelStatic('studyId=SYN-STUDY-FUNNEL-SMALLPOOL&metric=important_pd_proportion')
+    const smallMd = renderCsmFunnelMarkdown(smallDoc)
+    expect(smallMd).toContain(`- smallSitePoolWarningMessage: ${smallDoc.smallSitePoolWarningMessage}`)
+    expect(smallMd).not.toContain('- overdispersionBypassReason:')
+    expect(smallMd).not.toContain('- zeroVarianceGuardMessage:')
+    expect(smallMd).toContain('SYN-SITE-205')
+    expect(smallMd).toContain('ERR_ZERO_DENOMINATOR')
+
+    const m2Doc = evaluateCsmFunnelStatic('studyId=SYN-STUDY-FUNNEL-EDGE&metric=two_site_pool_proportion')
+    const m2Md = renderCsmFunnelMarkdown(m2Doc)
+    expect(m2Md).toContain(`- overdispersionBypassReason: ${m2Doc.overdispersionBypassReason}`)
+    expect(m2Md).not.toContain('- smallSitePoolWarningMessage:')
+    expect(m2Md).not.toContain('- zeroVarianceGuardMessage:')
+
+    const zeroDoc = evaluateCsmFunnelStatic('studyId=SYN-STUDY-FUNNEL-EDGE&metric=zero_event_proportion')
+    const zeroMd = renderCsmFunnelMarkdown(zeroDoc)
+    expect(zeroMd).toContain(`- overdispersionBypassReason: ${zeroDoc.overdispersionBypassReason}`)
+    expect(zeroMd).toContain(`- smallSitePoolWarningMessage: ${zeroDoc.smallSitePoolWarningMessage}`)
+    expect(zeroMd).toContain(`- zeroVarianceGuardMessage: ${zeroDoc.zeroVarianceGuardMessage}`)
+
+    // 2) Print archive sheet positive & negative checks across studies
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        return envelopeResponse(parsed.search.replace(/^\?/, ''))
+      }),
+    )
+
+    renderBoard()
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-funnel-svg')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('csm-print-toggle'))
+
+    // Regular study SYN-STUDY-FUNNEL-001: self-masking delta shown, no warning/excluded blocks
+    const basePrint = screen.getByTestId('csm-print-sheet')
+    expect(within(basePrint).getByTestId('csm-print-method-divergence')).toHaveTextContent('SYN-SITE-101')
+    expect(within(basePrint).queryByTestId('csm-print-small-pool-warning')).toBeNull()
+    expect(within(basePrint).queryByTestId('csm-print-overdispersion-bypass')).toBeNull()
+    expect(within(basePrint).queryByTestId('csm-print-zero-variance-guard')).toBeNull()
+    expect(within(basePrint).queryByTestId('csm-print-excluded-sites')).toBeNull()
+
+    // Small site pool (m=4) + 0/0 excluded site
+    fireEvent.change(screen.getByTestId('csm-study-select'), {
+      target: { value: 'SYN-STUDY-FUNNEL-SMALLPOOL' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-print-small-pool-warning')).toHaveTextContent(
+        smallDoc.smallSitePoolWarningMessage!,
+      )
+    })
+    const smallPrint = screen.getByTestId('csm-print-sheet')
+    expect(within(smallPrint).getByTestId('csm-print-excluded-sites')).toHaveTextContent('SYN-SITE-205')
+    expect(within(smallPrint).getByTestId('csm-print-excluded-sites')).toHaveTextContent('ERR_ZERO_DENOMINATOR')
+    expect(within(smallPrint).queryByTestId('csm-print-overdispersion-bypass')).toBeNull()
+    expect(within(smallPrint).queryByTestId('csm-print-zero-variance-guard')).toBeNull()
+
+    // m=2 bypass -> zero_event
+    fireEvent.change(screen.getByTestId('csm-study-select'), {
+      target: { value: 'SYN-STUDY-FUNNEL-EDGE' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-print-overdispersion-bypass')).toHaveTextContent(
+        m2Doc.overdispersionBypassReason!,
+      )
+    })
+    expect(within(screen.getByTestId('csm-print-sheet')).queryByTestId('csm-print-zero-variance-guard')).toBeNull()
+
+    fireEvent.change(screen.getByTestId('csm-metric-select'), {
+      target: { value: 'zero_event_proportion' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-print-zero-variance-guard')).toHaveTextContent(
+        zeroDoc.zeroVarianceGuardMessage!,
+      )
+    })
+    expect(within(screen.getByTestId('csm-print-sheet')).getByTestId('csm-print-overdispersion-bypass')).toHaveTextContent(
+      zeroDoc.overdispersionBypassReason!,
+    )
+  })
+
+  it('hides 95%/99.8% asymptotic curves on m<=2, zeroVariance, or all-small-sample cohorts while keeping them for regular studies (D-04)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(raw, 'http://localhost')
+        return envelopeResponse(parsed.search.replace(/^\?/, ''))
+      }),
+    )
+
+    renderBoard()
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-funnel-svg')).toBeInTheDocument()
+    })
+
+    // 1) Regular SYN-STUDY-FUNNEL-001 -> all 4 asymptotic curves shown, hidden-note absent
+    expect(screen.getByTestId('funnel-curve-ucl95')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-curve-lcl95')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-curve-ucl998')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-curve-lcl998')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-pooled-line')).toBeInTheDocument()
+    expect(screen.queryByTestId('funnel-asymptotic-hidden-note')).toBeNull()
+
+    // 2) m=2 overdispersionBypassed=true (zeroVarianceGuard=false) -> curves hidden, pooled line & points retained
+    fireEvent.change(screen.getByTestId('csm-study-select'), {
+      target: { value: 'SYN-STUDY-FUNNEL-EDGE' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-overdispersion-bypass')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('funnel-curve-ucl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-lcl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-ucl998')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-lcl998')).toBeNull()
+    expect(screen.getByTestId('funnel-asymptotic-hidden-note')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-pooled-line')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-301')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-302')).toBeInTheDocument()
+
+    // 3) zeroVarianceGuard=true -> curves hidden, pooled line & points retained
+    fireEvent.change(screen.getByTestId('csm-metric-select'), {
+      target: { value: 'zero_event_proportion' },
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-zero-variance-guard')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('funnel-curve-ucl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-ucl998')).toBeNull()
+    expect(screen.getByTestId('funnel-asymptotic-hidden-note')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-pooled-line')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-301')).toBeInTheDocument()
+
+    // 4) Synthetic m=3 cohort with zeroVarianceGuard=false & overdispersionBypassed=false where ALL sites are small_sample_exact_only
+    cleanup()
+    const baseSmall = evaluateCsmFunnelStatic('studyId=SYN-STUDY-FUNNEL-SMALLPOOL&metric=important_pd_proportion')
+    const allSmallExactPayload = {
+      ...baseSmall,
+      validSiteCount: 3,
+      overdispersionBypassed: false,
+      zeroVarianceGuard: false,
+      sites: baseSmall.sites.slice(0, 3).map((site) => ({
+        ...site,
+        events: 1,
+        denominator: 10,
+        observedRate: 0.1,
+        expectedEvents: 1.0,
+        expectedNonEvents: 9.0,
+        band: 'small_sample_exact_only' as const,
+        bandLabel: '小样本精确守卫',
+        bandWinsorized: 'small_sample_exact_only' as const,
+        bandRawPhi: 'small_sample_exact_only' as const,
+        asymptoticEligible: false,
+        guardCodes: ['EXPECTED_EVENTS_BELOW_5'],
+        guardReasons: ['期望事件数 n_i·p̂ = 1.00 < 5，不满足正态近似前提，强制走双侧 Fisher 精确检验。'],
+      })),
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            dataSourceMode: 'synthetic',
+            isSynthetic: true,
+            disclaimer: allSmallExactPayload.disclaimer,
+            configVersion: 'v1',
+            inputBatchHash: allSmallExactPayload.inputBatchHash,
+            fallbackActive: false,
+            data: allSmallExactPayload,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+        ),
+      ),
+    )
+
+    renderBoard()
+    await waitFor(() => {
+      expect(screen.getByTestId('csm-funnel-svg')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('funnel-curve-ucl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-lcl95')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-ucl998')).toBeNull()
+    expect(screen.queryByTestId('funnel-curve-lcl998')).toBeNull()
+    expect(screen.getByTestId('funnel-asymptotic-hidden-note')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-pooled-line')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-201')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-202')).toBeInTheDocument()
+    expect(screen.getByTestId('funnel-point-SYN-SITE-203')).toBeInTheDocument()
+  })
 })

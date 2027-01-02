@@ -98,13 +98,18 @@ function FunnelSvgChart({
   const maxSiteN = data.sites.reduce((acc, s) => Math.max(acc, s.denominator), 10)
   const xMax = Math.max(maxCurveN, maxSiteN, 10)
 
+  const allSitesSmallSampleExactOnly =
+    data.sites.length > 0 && data.sites.every((site) => site.band === 'small_sample_exact_only')
+  const showAsymptoticCurves =
+    !data.zeroVarianceGuard && !data.overdispersionBypassed && !allSitesSmallSampleExactOnly
+
   const maxRate = Math.min(
     1,
     Math.max(
       0.25,
       data.pooledRate * 2.4,
       ...data.sites.map((s) => s.observedRate + 0.06),
-      ...data.curves.filter((c) => c.n >= 5).map((c) => c.ucl998),
+      ...(showAsymptoticCurves ? data.curves.filter((c) => c.n >= 5).map((c) => c.ucl998) : []),
     ),
   )
   const yMax = Math.min(1, Math.ceil(maxRate * 20) / 20)
@@ -167,8 +172,8 @@ function FunnelSvgChart({
           strokeDasharray="3 3"
         />
 
-        {/* 95% Control Curves (dashed amber) */}
-        {!data.zeroVarianceGuard && (
+        {/* 95% Control Curves (dashed amber) & 99.8% Control Curves (solid red) */}
+        {showAsymptoticCurves && (
           <>
             <path
               data-testid="funnel-curve-ucl95"
@@ -186,7 +191,6 @@ function FunnelSvgChart({
               strokeWidth="1.8"
               strokeDasharray="6 4"
             />
-            {/* 99.8% Control Curves (solid red) */}
             <path
               data-testid="funnel-curve-ucl998"
               d={linePath((pt) => pt.ucl998)}
@@ -309,19 +313,42 @@ function FunnelSvgChart({
         </text>
       </svg>
 
+      {!showAsymptoticCurves && (
+        <div
+          role="note"
+          data-testid="funnel-asymptotic-hidden-note"
+          className="mt-3 rounded-xl px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 flex items-start gap-2"
+        >
+          <Info size={14} className="shrink-0 mt-0.5 text-indigo-700" />
+          <span>
+            当前计算状态下仅适用精确/守卫口径（
+            {data.zeroVarianceGuard
+              ? '零方差守卫'
+              : data.overdispersionBypassed
+                ? `有效中心数 m=${data.validSiteCount} ≤ 2 跳过过离散`
+                : '全部有效中心均处于小样本精确守卫'}
+            ），已隐藏 95% / 99.8% 渐近漏斗控制曲线；保留合并率参考线与各中心观测散点，请以双侧 Fisher 精确检验及明细表为准。
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-4 text-xs text-gray-600 mt-3">
         <span className="inline-flex items-center gap-1.5">
           <span className="inline-block w-5 border-t-2 border-dashed border-gray-900" />
           合并率 p̂ = {fmtPct(data.pooledRate)}
         </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block w-5 border-t-2 border-dashed" style={{ borderColor: '#c37d0d' }} />
-          95% 控制限（z=1.96）
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block w-5 border-t-2" style={{ borderColor: '#d45656' }} />
-          99.8% 控制限（z=3.09）
-        </span>
+        {showAsymptoticCurves && (
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block w-5 border-t-2 border-dashed" style={{ borderColor: '#c37d0d' }} />
+              95% 控制限（z=1.96）
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block w-5 border-t-2" style={{ borderColor: '#d45656' }} />
+              99.8% 控制限（z=3.09）
+            </span>
+          </>
+        )}
         {(['within_95', 'warning_95_998', 'action_998', 'small_sample_exact_only'] as CsmBand[]).map((band) => (
           <span key={band} className="inline-flex items-center gap-1.5">
             <span
@@ -476,6 +503,50 @@ function CsmPrintArchiveSheet({
         </div>
       </div>
 
+      {(data.smallSitePoolWarning && data.smallSitePoolWarningMessage)
+        || (data.overdispersionBypassed && data.overdispersionBypassReason)
+        || (data.zeroVarianceGuard && data.zeroVarianceGuardMessage)
+        || data.summary.selfMaskingDeltaSiteIds.length > 0 ? (
+        <div className="space-y-1.5 text-xs">
+          {data.smallSitePoolWarning && data.smallSitePoolWarningMessage && (
+            <p
+              data-testid="csm-print-small-pool-warning"
+              className="rounded-lg px-3 py-2 bg-amber-50 border border-amber-300 text-amber-950"
+            >
+              {data.smallSitePoolWarningMessage}
+            </p>
+          )}
+          {data.overdispersionBypassed && data.overdispersionBypassReason && (
+            <p
+              data-testid="csm-print-overdispersion-bypass"
+              className="rounded-lg px-3 py-2 bg-indigo-50 border border-indigo-200 text-indigo-950"
+            >
+              {data.overdispersionBypassReason}
+            </p>
+          )}
+          {data.zeroVarianceGuard && data.zeroVarianceGuardMessage && (
+            <p
+              data-testid="csm-print-zero-variance-guard"
+              className="rounded-lg px-3 py-2 bg-slate-100 border border-slate-300 text-slate-900"
+            >
+              {data.zeroVarianceGuardMessage}
+            </p>
+          )}
+          {data.summary.selfMaskingDeltaSiteIds.length > 0 && (
+            <p
+              data-testid="csm-print-method-divergence"
+              className="rounded-lg px-3 py-2 bg-blue-50 border border-blue-200 text-blue-950"
+            >
+              过离散口径对照提示（win vs raw 分带差异中心）：
+              <span className="font-mono font-semibold">
+                {data.summary.selfMaskingDeltaSiteIds.join(', ')}
+              </span>
+              （φ̂_win={fmtNum(data.phiWinsorized)} vs φ̂_raw={fmtNum(data.phiRaw)}）
+            </p>
+          )}
+        </div>
+      ) : null}
+
       <div className="text-xs text-gray-700 space-y-1">
         <p className="font-semibold text-gray-900">统计公式与参数</p>
         <p className="font-mono">{data.formulaSummary.pooledRate} ｜ {data.formulaSummary.phiWinsorized}</p>
@@ -484,6 +555,25 @@ function CsmPrintArchiveSheet({
       </div>
 
       <SiteDetailTable sites={data.sites} selectedSiteId={null} onSelectSite={() => undefined} />
+
+      {data.excludedZeroDenominatorSites.length > 0 && (
+        <div
+          data-testid="csm-print-excluded-sites"
+          className="rounded-lg p-3 bg-amber-50/70 border border-amber-200 text-xs text-gray-800 space-y-1"
+        >
+          <p className="font-semibold text-gray-900">
+            分母为零排除中心（ERR_ZERO_DENOMINATOR，共 {data.excludedZeroDenominatorSites.length} 个）
+          </p>
+          <ul className="space-y-0.5">
+            {data.excludedZeroDenominatorSites.map((item) => (
+              <li key={item.siteId} className="font-mono">
+                {item.siteId}（{item.siteName}）· {item.events}/{item.denominator} · [{item.errorCode}]{' '}
+                <span className="font-sans">{item.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <p className="text-xs text-gray-600">
         合规声明：仅表示统计偏离度，不构成中心质量排名、临床合规认定、欺诈判定或自动根因推断；纯只读零写回。
