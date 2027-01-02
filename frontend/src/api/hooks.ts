@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { fetchBudgetBrief } from '../rbqm/budgetBriefStatic'
 import { fetchCapaEvidence } from '../rbqm/capaEvidenceStatic'
+import { fetchRactCoverage, type RactGap } from '../rbqm/ractProvenanceStatic'
 import { ApiError, apiGet, apiGetStrict, apiSendStrict } from './client'
 import {
   isStaticFallbackEnabled,
@@ -1629,5 +1630,13 @@ export function useBudgetBrief(rawQuery: string) {
   return useQuery({
     queryKey: ['rbqm-budget-brief', rawQuery],
     queryFn: () => fetchBudgetBrief(rawQuery),
+  })
+}
+
+export function useRactCoverage(studyId: string, gap: RactGap) {
+  return useQuery({
+    queryKey: ['rbqm-ract-coverage', studyId, gap],
+    queryFn: ({ signal }) => fetchRactCoverage(studyId, gap, signal),
+    retry: false,
   })
 }

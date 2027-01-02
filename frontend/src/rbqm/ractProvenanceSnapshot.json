@@ -1,0 +1,225 @@
+{
+  "ALL": {
+    "document": {
+      "studyId": "SYN-STUDY-001",
+      "asOfDate": "2026-12-01",
+      "gap": "ALL",
+      "dataSourceMode": "synthetic",
+      "isSynthetic": true,
+      "disclaimer": "合成研究验证数据，非真实临床试验监查证据",
+      "ctqActiveVersionId": null,
+      "staleAfterDays": 30,
+      "demoThresholdNote": "对账滞后超过 30 天的陈旧提示是纯合成演示的可逆试验假设（provisional experimental assumption）。实际对账周期由申办方监查计划审定。覆盖统计仅反映记录存在性，不能用作 GCP 检查结论。",
+      "rbqmControlCoverage": {
+        "covered": 2,
+        "total": 3,
+        "percent": 66.7
+      },
+      "counts": {
+        "coverageRows": 3,
+        "coverageGapRows": 2,
+        "provenanceRows": 3,
+        "provenanceGapRows": 2,
+        "MISSING_ASSESSMENT": 0,
+        "MISSING_MONITORING_CONTROL": 1,
+        "MISSING_PERIODIC_REVIEW": 2,
+        "ORPHAN_ASSESSMENT_LINK": 0,
+        "MISSING_PROVENANCE_META": 1,
+        "INVALID_RECONCILIATION_TIMESTAMP": 0,
+        "STALE_RECONCILIATION_OVER_30D": 1
+      },
+      "coverageRows": [
+        {
+          "rowId": "CTQ-ICF",
+          "ctqId": "CTQ-ICF",
+          "title": "知情同意签署合规性",
+          "sourceStore": "rbqm",
+          "assessmentIds": [
+            "RA-ICF-V1"
+          ],
+          "monitoringControlIds": [
+            "THR-KRI-ICF-V1"
+          ],
+          "periodicReviewStamps": [
+            "2026-11-28"
+          ],
+          "hasAssessment": true,
+          "hasMonitoringControl": true,
+          "hasPeriodicReviewStamp": true,
+          "coverageGapCodes": []
+        },
+        {
+          "rowId": "CTQ-PD",
+          "ctqId": "CTQ-PD",
+          "title": "重要方案偏离比例",
+          "sourceStore": "rbqm",
+          "assessmentIds": [
+            "RA-PD-V1"
+          ],
+          "monitoringControlIds": [
+            "THR-QTL-PD-V1"
+          ],
+          "periodicReviewStamps": [],
+          "hasAssessment": true,
+          "hasMonitoringControl": true,
+          "hasPeriodicReviewStamp": false,
+          "coverageGapCodes": [
+            "MISSING_PERIODIC_REVIEW"
+          ]
+        },
+        {
+          "rowId": "CTQ-LAB-SYN",
+          "ctqId": "CTQ-LAB-SYN",
+          "title": "中心实验室结果完整性",
+          "sourceStore": "rbqm",
+          "assessmentIds": [
+            "RA-LAB-SYN"
+          ],
+          "monitoringControlIds": [],
+          "periodicReviewStamps": [],
+          "hasAssessment": true,
+          "hasMonitoringControl": false,
+          "hasPeriodicReviewStamp": false,
+          "coverageGapCodes": [
+            "MISSING_MONITORING_CONTROL",
+            "MISSING_PERIODIC_REVIEW"
+          ]
+        }
+      ],
+      "provenanceRows": [
+        {
+          "sourceId": "SYN-SRC-LAB-01",
+          "sourceStore": "synthetic_fixture",
+          "sourceSystemName": "合成中心实验室",
+          "linkedDataOrigin": "SYN-LAB-RESULTS",
+          "isThirdParty": true,
+          "lastReconciledAt": "2026-11-24",
+          "reconciliationLagDays": 7,
+          "provenanceGapCodes": []
+        },
+        {
+          "sourceId": "SYN-SRC-ECOA-01",
+          "sourceStore": "synthetic_fixture",
+          "sourceSystemName": "合成 eCOA",
+          "linkedDataOrigin": "SYN-ECOA-DIARY",
+          "isThirdParty": true,
+          "lastReconciledAt": "2026-10-20",
+          "reconciliationLagDays": 42,
+          "provenanceGapCodes": [
+            "STALE_RECONCILIATION_OVER_30D"
+          ]
+        },
+        {
+          "sourceId": "SYN-PD-EXT-01",
+          "sourceStore": "synthetic_fixture",
+          "sourceSystemName": "",
+          "linkedDataOrigin": "SYN-THIRD-PARTY-PD",
+          "isThirdParty": true,
+          "lastReconciledAt": "2026-11-20",
+          "reconciliationLagDays": 11,
+          "provenanceGapCodes": [
+            "MISSING_PROVENANCE_META"
+          ]
+        }
+      ]
+    },
+    "markdown": "# RACT 覆盖与非 EDC 溯源\n\n合成研究验证数据，非真实临床试验监查证据\n\n对账滞后超过 30 天的陈旧提示是纯合成演示的可逆试验假设（provisional experimental assumption）。实际对账周期由申办方监查计划审定。覆盖统计仅反映记录存在性，不能用作 GCP 检查结论。\n\n- 合成研究 `SYN-STUDY-001`\n- 合成快照基准日 `2026-12-01`\n- 缺口筛选 `ALL`\n- CtQ 生效版本 —\n- RBQM 控制覆盖（筛选前）2/3（66.7%）\n\n## 当前筛选的统计\n\n| 项目 | 数量 |\n| --- | --- |\n| `coverageRows` | 3 |\n| `coverageGapRows` | 2 |\n| `provenanceRows` | 3 |\n| `provenanceGapRows` | 2 |\n| `MISSING_ASSESSMENT` | 0 |\n| `MISSING_MONITORING_CONTROL` | 1 |\n| `MISSING_PERIODIC_REVIEW` | 2 |\n| `ORPHAN_ASSESSMENT_LINK` | 0 |\n| `MISSING_PROVENANCE_META` | 1 |\n| `INVALID_RECONCILIATION_TIMESTAMP` | 0 |\n| `STALE_RECONCILIATION_OVER_30D` | 1 |\n\n## RACT 覆盖矩阵\n\n| sourceStore | rowId | ctqId | title | hasAssessment | assessmentIds | hasMonitoringControl | monitoringControlIds | hasPeriodicReviewStamp | periodicReviewStamps | coverageGapCodes |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| rbqm | CTQ-ICF | CTQ-ICF | 知情同意签署合规性 | true | RA-ICF-V1 | true | THR-KRI-ICF-V1 | true | 2026-11-28 | — |\n| rbqm | CTQ-PD | CTQ-PD | 重要方案偏离比例 | true | RA-PD-V1 | true | THR-QTL-PD-V1 | false | — | MISSING&#95;PERIODIC&#95;REVIEW |\n| rbqm | CTQ-LAB-SYN | CTQ-LAB-SYN | 中心实验室结果完整性 | true | RA-LAB-SYN | false | — | false | — | MISSING&#95;MONITORING&#95;CONTROL, MISSING&#95;PERIODIC&#95;REVIEW |\n\n## Annex 2 非 EDC 溯源\n\n| sourceStore | sourceId | sourceSystemName | linkedDataOrigin | isThirdParty | lastReconciledAt | reconciliationLagDays | provenanceGapCodes |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| synthetic&#95;fixture | SYN-SRC-LAB-01 | 合成中心实验室 | SYN-LAB-RESULTS | true | 2026-11-24 | 7 | — |\n| synthetic&#95;fixture | SYN-SRC-ECOA-01 | 合成 eCOA | SYN-ECOA-DIARY | true | 2026-10-20 | 42 | STALE&#95;RECONCILIATION&#95;OVER&#95;30D |\n| synthetic&#95;fixture | SYN-PD-EXT-01 | — | SYN-THIRD-PARTY-PD | true | 2026-11-20 | 11 | MISSING&#95;PROVENANCE&#95;META |\n"
+  },
+  "ANY": {
+    "document": {
+      "studyId": "SYN-STUDY-001",
+      "asOfDate": "2026-12-01",
+      "gap": "ANY",
+      "dataSourceMode": "synthetic",
+      "isSynthetic": true,
+      "disclaimer": "合成研究验证数据，非真实临床试验监查证据",
+      "ctqActiveVersionId": null,
+      "staleAfterDays": 30,
+      "demoThresholdNote": "对账滞后超过 30 天的陈旧提示是纯合成演示的可逆试验假设（provisional experimental assumption）。实际对账周期由申办方监查计划审定。覆盖统计仅反映记录存在性，不能用作 GCP 检查结论。",
+      "rbqmControlCoverage": {
+        "covered": 2,
+        "total": 3,
+        "percent": 66.7
+      },
+      "counts": {
+        "coverageRows": 2,
+        "coverageGapRows": 2,
+        "provenanceRows": 2,
+        "provenanceGapRows": 2,
+        "MISSING_ASSESSMENT": 0,
+        "MISSING_MONITORING_CONTROL": 1,
+        "MISSING_PERIODIC_REVIEW": 2,
+        "ORPHAN_ASSESSMENT_LINK": 0,
+        "MISSING_PROVENANCE_META": 1,
+        "INVALID_RECONCILIATION_TIMESTAMP": 0,
+        "STALE_RECONCILIATION_OVER_30D": 1
+      },
+      "coverageRows": [
+        {
+          "rowId": "CTQ-PD",
+          "ctqId": "CTQ-PD",
+          "title": "重要方案偏离比例",
+          "sourceStore": "rbqm",
+          "assessmentIds": [
+            "RA-PD-V1"
+          ],
+          "monitoringControlIds": [
+            "THR-QTL-PD-V1"
+          ],
+          "periodicReviewStamps": [],
+          "hasAssessment": true,
+          "hasMonitoringControl": true,
+          "hasPeriodicReviewStamp": false,
+          "coverageGapCodes": [
+            "MISSING_PERIODIC_REVIEW"
+          ]
+        },
+        {
+          "rowId": "CTQ-LAB-SYN",
+          "ctqId": "CTQ-LAB-SYN",
+          "title": "中心实验室结果完整性",
+          "sourceStore": "rbqm",
+          "assessmentIds": [
+            "RA-LAB-SYN"
+          ],
+          "monitoringControlIds": [],
+          "periodicReviewStamps": [],
+          "hasAssessment": true,
+          "hasMonitoringControl": false,
+          "hasPeriodicReviewStamp": false,
+          "coverageGapCodes": [
+            "MISSING_MONITORING_CONTROL",
+            "MISSING_PERIODIC_REVIEW"
+          ]
+        }
+      ],
+      "provenanceRows": [
+        {
+          "sourceId": "SYN-SRC-ECOA-01",
+          "sourceStore": "synthetic_fixture",
+          "sourceSystemName": "合成 eCOA",
+          "linkedDataOrigin": "SYN-ECOA-DIARY",
+          "isThirdParty": true,
+          "lastReconciledAt": "2026-10-20",
+          "reconciliationLagDays": 42,
+          "provenanceGapCodes": [
+            "STALE_RECONCILIATION_OVER_30D"
+          ]
+        },
+        {
+          "sourceId": "SYN-PD-EXT-01",
+          "sourceStore": "synthetic_fixture",
+          "sourceSystemName": "",
+          "linkedDataOrigin": "SYN-THIRD-PARTY-PD",
+          "isThirdParty": true,
+          "lastReconciledAt": "2026-11-20",
+          "reconciliationLagDays": 11,
+          "provenanceGapCodes": [
+            "MISSING_PROVENANCE_META"
+          ]
+        }
+      ]
+    },
+    "markdown": "# RACT 覆盖与非 EDC 溯源\n\n合成研究验证数据，非真实临床试验监查证据\n\n对账滞后超过 30 天的陈旧提示是纯合成演示的可逆试验假设（provisional experimental assumption）。实际对账周期由申办方监查计划审定。覆盖统计仅反映记录存在性，不能用作 GCP 检查结论。\n\n- 合成研究 `SYN-STUDY-001`\n- 合成快照基准日 `2026-12-01`\n- 缺口筛选 `ANY`\n- CtQ 生效版本 —\n- RBQM 控制覆盖（筛选前）2/3（66.7%）\n\n## 当前筛选的统计\n\n| 项目 | 数量 |\n| --- | --- |\n| `coverageRows` | 2 |\n| `coverageGapRows` | 2 |\n| `provenanceRows` | 2 |\n| `provenanceGapRows` | 2 |\n| `MISSING_ASSESSMENT` | 0 |\n| `MISSING_MONITORING_CONTROL` | 1 |\n| `MISSING_PERIODIC_REVIEW` | 2 |\n| `ORPHAN_ASSESSMENT_LINK` | 0 |\n| `MISSING_PROVENANCE_META` | 1 |\n| `INVALID_RECONCILIATION_TIMESTAMP` | 0 |\n| `STALE_RECONCILIATION_OVER_30D` | 1 |\n\n## RACT 覆盖矩阵\n\n| sourceStore | rowId | ctqId | title | hasAssessment | assessmentIds | hasMonitoringControl | monitoringControlIds | hasPeriodicReviewStamp | periodicReviewStamps | coverageGapCodes |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| rbqm | CTQ-PD | CTQ-PD | 重要方案偏离比例 | true | RA-PD-V1 | true | THR-QTL-PD-V1 | false | — | MISSING&#95;PERIODIC&#95;REVIEW |\n| rbqm | CTQ-LAB-SYN | CTQ-LAB-SYN | 中心实验室结果完整性 | true | RA-LAB-SYN | false | — | false | — | MISSING&#95;MONITORING&#95;CONTROL, MISSING&#95;PERIODIC&#95;REVIEW |\n\n## Annex 2 非 EDC 溯源\n\n| sourceStore | sourceId | sourceSystemName | linkedDataOrigin | isThirdParty | lastReconciledAt | reconciliationLagDays | provenanceGapCodes |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| synthetic&#95;fixture | SYN-SRC-ECOA-01 | 合成 eCOA | SYN-ECOA-DIARY | true | 2026-10-20 | 42 | STALE&#95;RECONCILIATION&#95;OVER&#95;30D |\n| synthetic&#95;fixture | SYN-PD-EXT-01 | — | SYN-THIRD-PARTY-PD | true | 2026-11-20 | 11 | MISSING&#95;PROVENANCE&#95;META |\n"
+  }
+}

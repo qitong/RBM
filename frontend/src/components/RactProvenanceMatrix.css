@@ -1,0 +1,34 @@
+.ract-snapshot {
+  border-inline-start: 3px solid var(--color-brand);
+  background: #f0f7fa;
+  padding: 1rem;
+}
+
+.ract-snapshot p + p { margin-block-start: .35rem; }
+.ract-table-wrap { overflow-x: auto; }
+.ract-table-wrap table { width: 100%; border-collapse: collapse; }
+.ract-table-wrap :is(th, td) {
+  border-bottom: 1px solid var(--color-border);
+  padding: .65rem .75rem;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ract-table-wrap thead { background: #f4f6f8; }
+
+@media print {
+  body:has(.ract-checklist) #root :is(nav, header button, .ract-actions) { display: none; }
+  body:has(.ract-checklist) #root > div,
+  body:has(.ract-checklist) main,
+  body:has(.ract-checklist) main > div {
+    display: block;
+    height: auto;
+    overflow: visible;
+    padding: 0;
+  }
+  .ract-checklist .ract-table-wrap { overflow: visible; }
+  .ract-checklist table { font-size: 9pt; }
+  .ract-checklist :is(tr, h2, h3) { break-inside: avoid; }
+  .ract-checklist :is(h2, h3) { break-after: avoid; }
+}
