@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+import { parseReviewSearch } from '../rbqm/capaReviewLinks'
+import { canOpenRisk } from '../rbqm/reviewOpenability'
 import { ApiError } from '../api/client'
 import {
   EVIDENCE_GAP_CATALOG,
   SYNTHETIC_REVIEW_WATERMARK,
   fetchReviewExport,
   fetchReviewMarkdownExport,
+  useRbqmRiskDetail,
   useRbqmRisks,
   useReviewList,
   useReviewPack,
@@ -26,10 +30,6 @@ interface PendingPrintRequest {
 
 function matchesReviewTarget(review: ReviewRecord, targetId: string): boolean {
   return review.subjectId === targetId || review.candidateId === targetId
-}
-
-function canOpenRisk(risk: { exceedanceCount?: number; generatedAt?: string }): boolean {
-  return typeof risk.exceedanceCount === 'number' && typeof risk.generatedAt === 'string' && risk.generatedAt.length > 0
 }
 
 function isTraceableReview(review: ReviewRecord): boolean {
@@ -237,6 +237,48 @@ export interface ReviewPackProps {
     payload: ReviewGapChecklistExportPackage
   }) => void
   onSummaryMarkdownExported?: (result: { filename: string; payload: ReviewSummaryMarkdownExport }) => void
+}
+
+export function ReviewPage() {
+  const { search } = useLocation()
+  if (!search) return <ReviewPack />
+  const target = parseReviewSearch(search)
+  if (!target) return <p role="alert" className="text-red-600">复盘链接无效，请检查合成研究及风险参数。</p>
+  const { studyId, subjectId, returnSearch } = target
+  return (
+    <section aria-label="单条合成风险复盘" className="space-y-4">
+      <Link className="btn-secondary inline-block no-print" to={{ pathname: '/capa/evidence', search: returnSearch }}>
+        返回 CAPA 看板
+      </Link>
+      <LinkedReview studyId={studyId} subjectId={subjectId} />
+    </section>
+  )
+}
+
+function LinkedReview({ studyId, subjectId }: { studyId: string; subjectId: string }) {
+  const detail = useRbqmRiskDetail(subjectId)
+  const risk = detail.data?.risk
+  const belongsToStudy = risk?.id === subjectId && risk.studyId === studyId
+  const openable = belongsToStudy && canOpenRisk(risk)
+  const review = useReviewPack(openable && !detail.isError ? subjectId : null)
+
+  if (detail.isPending) return <p>正在核对合成风险…</p>
+  if (detail.isError || !belongsToStudy) {
+    return <p role="alert" className="text-red-600">复盘链接已拒绝。风险不存在或与指定合成研究不匹配。</p>
+  }
+  if (!openable) return <p role="alert">没有记下越界次数和生成时间，不能打开复盘。</p>
+  if (review.isPending) return <p>加载复盘…</p>
+  if (review.isError || review.data.subjectId !== subjectId || review.data.studyId !== studyId || review.data.subjectKind !== 'risk') {
+    return <p role="alert" className="text-red-600">无法加载这条复盘。未改用另一套阈值。</p>
+  }
+
+  return (
+    <>
+      <SyntheticNote />
+      <h2 className="text-h2">{studyId} · {subjectId}</h2>
+      <ReviewBody review={review.data} />
+    </>
+  )
 }
 
 export default function ReviewPack({

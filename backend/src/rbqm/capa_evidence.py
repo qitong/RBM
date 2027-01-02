@@ -241,6 +241,8 @@ def _open_item(
     labels = [label for code, label, _detail in READINESS_CATALOG if code in codes]
     return {
         "riskId": risk.get("id"),
+        "exceedanceCount": deepcopy(risk.get("exceedanceCount")),
+        "generatedAt": deepcopy(risk.get("generatedAt")),
         "studyId": risk.get("studyId"),
         "siteId": risk.get("siteId"),
         "scope": risk.get("scope"),
@@ -370,6 +372,8 @@ def build_capa_evidence_readiness(
 
 _RISK_MARKDOWN_KEYS = (
     "riskId",
+    "exceedanceCount",
+    "generatedAt",
     "studyId",
     "siteId",
     "scope",

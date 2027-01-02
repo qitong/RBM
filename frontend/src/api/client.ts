@@ -163,13 +163,29 @@ async function readExplicitRbqmFallback<T>(path: string): Promise<T> {
   if (marker.fallbackActive !== true) {
     throw new ApiError(0, 'static fallback missing fallbackActive')
   }
+  // A static host has no dynamic risk-detail route. Resolve only known
+  // synthetic risks from the bundled list after the existing strict 404 HTML
+  // or network fallback gate has already admitted this read.
+  let data = marker.datasets?.[path] ?? null
+  const detailMatch = /^\/api\/rbqm\/risks\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(path)
+  if (detailMatch && data === null) {
+    const risks = marker.datasets?.['/api/rbqm/risks']
+    if (Array.isArray(risks)) {
+      const risk = risks.find((item): item is Record<string, unknown> =>
+        item !== null && typeof item === 'object' && !Array.isArray(item)
+        && (item as Record<string, unknown>).id === detailMatch[1]
+        && typeof (item as Record<string, unknown>).studyId === 'string'
+        && String((item as Record<string, unknown>).studyId).startsWith('SYN-'))
+      if (risk) data = { risk, audits: [], boundThreshold: risk.boundThreshold ?? {} }
+    }
+  }
   return {
     ok: true,
     dataSourceMode: marker.dataSourceMode ?? 'synthetic',
     isSynthetic: true,
     disclaimer: marker.disclaimer,
     fallbackActive: true,
-    data: marker.datasets?.[path] ?? null,
+    data,
   } as T
 }
 

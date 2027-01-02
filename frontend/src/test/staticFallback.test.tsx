@@ -215,6 +215,28 @@ describe('staticFallback helper & fail-closed contract', () => {
     }
   })
 
+  it('resolves only known synthetic risk details from a Pages 404 HTML response', async () => {
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
+    const fetchMock = vi.fn()
+    mockPagesHost(fetchMock)
+    vi.stubGlobal('fetch', fetchMock)
+    const known = await apiGetStrict<{ data: { risk: { id: string; studyId: string } } }>('/api/rbqm/risks/RSK-KRI-MISSING')
+    expect(known.data.risk).toMatchObject({ id: 'RSK-KRI-MISSING', studyId: 'SYN-STUDY-001' })
+    const legacy = await apiGetStrict<{ data: { risk: { id: string; exceedanceCount?: number } } }>('/api/rbqm/risks/RSK-KRI-101')
+    expect(legacy.data.risk.id).toBe('RSK-KRI-101')
+    expect(legacy.data.risk.exceedanceCount).toBeUndefined()
+    const unknown = await apiGetStrict<{ data: unknown }>('/api/rbqm/risks/RSK-UNKNOWN')
+    expect(unknown.data).toBeNull()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('rbqm-offline.json'))).toBe(true)
+
+    for (const response of [jsonErrorResponse(404, { code: 'NOT_FOUND' }), jsonErrorResponse(422, { code: 'INVALID' }), new Response('Not Found', { status: 404 }), new Response('error', { status: 500 })]) {
+      const strictFetch = vi.fn().mockResolvedValue(response)
+      vi.stubGlobal('fetch', strictFetch)
+      await expect(apiGetStrict('/api/rbqm/risks/RSK-KRI-MISSING')).rejects.toBeInstanceOf(ApiError)
+      expect(strictFetch).toHaveBeenCalledTimes(1)
+    }
+  })
+
   it('SYN fail-closed #1: never falls back on HTTP 404 HTML when VITE_RBQM_STATIC_FALLBACK is unset', async () => {
     delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
     const fetchMock = vi.fn().mockImplementation(async () => html404Response())
