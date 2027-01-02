@@ -1,4 +1,4 @@
-import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListChecks, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal } from 'lucide-react'
+import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListChecks, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal, Gauge } from 'lucide-react'
 import { NavLink, Route, Routes, Navigate, useLocation } from 'react-router-dom'
 import { ThresholdProvider } from './context/ThresholdContext'
 import GlobalDashboard from './components/GlobalDashboard'
@@ -23,6 +23,7 @@ import ReportCenter from './components/ReportCenter'
 import CtqPrelude from './components/CtqPrelude'
 import ReviewPack from './components/ReviewPack'
 import ResourceOptimizer from './components/ResourceOptimizer'
+import QtlPredictiveMonitor from './components/QtlPredictiveMonitor'
 
 const TAB_TITLES: Record<string, string> = {
   '/dashboard': '全局风险大屏',
@@ -44,6 +45,7 @@ const TAB_TITLES: Record<string, string> = {
   '/review': '监查复盘',
   '/reviews': '监查复盘',
   '/resource-optimizer': '资源约束阈值寻优',
+  '/qtl-monitor': '研究级 QTL 预测预警',
 }
 
 function NavItem({ to, icon: Icon, label, end }: { to: string; icon: React.ComponentType<{ size?: number }>; label: string; end?: boolean }) {
@@ -101,6 +103,7 @@ function App() {
             <NavItem to="/reports" icon={BookOpen} label="报告中心" />
             <NavItem to="/ctq-plan" icon={FileText} label="监测计划审阅" />
             <NavItem to="/review" icon={FileSearch} label="监查复盘" />
+            <NavItem to="/qtl-monitor" icon={Gauge} label="研究级 QTL 预测预警" />
             <div className="mt-8">
               <p className="text-mono px-3 mb-4">系统设置</p>
               <NavItem to="/thresholds" icon={Settings} label="预警阈值配置" />
@@ -145,6 +148,7 @@ function App() {
               <Route path="/review" element={<ReviewPack />} />
               <Route path="/reviews" element={<ReviewPack />} />
               <Route path="/resource-optimizer" element={<ResourceOptimizer />} />
+              <Route path="/qtl-monitor" element={<QtlPredictiveMonitor />} />
             </Routes>
           </div>
         </main>
