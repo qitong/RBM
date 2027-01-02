@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { fetchBudgetBrief } from '../rbqm/budgetBriefStatic'
 import { fetchCapaEvidence } from '../rbqm/capaEvidenceStatic'
+import { fetchRactCoverage, type RactGap } from '../rbqm/ractProvenanceStatic'
 import {
   COMBINED_AUDIT_ACTIONS,
   COMBINED_AUDIT_WATERMARK,
@@ -1693,5 +1694,13 @@ export function useBudgetBrief(rawQuery: string) {
   return useQuery({
     queryKey: ['rbqm-budget-brief', rawQuery],
     queryFn: () => fetchBudgetBrief(rawQuery),
+  })
+}
+
+export function useRactCoverage(studyId: string, gap: RactGap) {
+  return useQuery({
+    queryKey: ['rbqm-ract-coverage', studyId, gap],
+    queryFn: ({ signal }) => fetchRactCoverage(studyId, gap, signal),
+    retry: false,
   })
 }

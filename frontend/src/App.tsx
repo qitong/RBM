@@ -21,6 +21,7 @@ import RiskForecast from './components/RiskForecast'
 import AuditTrail from './components/AuditTrail'
 import ReportCenter from './components/ReportCenter'
 import CtqPrelude from './components/CtqPrelude'
+import RactProvenanceMatrix from './components/RactProvenanceMatrix'
 import ReviewPack from './components/ReviewPack'
 import ResourceOptimizer from './components/ResourceOptimizer'
 
@@ -40,6 +41,7 @@ const TAB_TITLES: Record<string, string> = {
   '/audit': '\u5ba1\u8ba1\u8ffd\u8e2a',
   '/reports': '\u62a5\u544a\u4e2d\u5fc3',
   '/ctq-plan': '监测计划审阅',
+  '/ract-coverage': 'RACT 覆盖与非 EDC 溯源',
   '/thresholds/audit-checklist': '跨源阈值续审清单',
   '/review': '监查复盘',
   '/reviews': '监查复盘',
@@ -100,6 +102,7 @@ function App() {
             <NavItem to="/audit" icon={ScrollText} label="审计追踪" />
             <NavItem to="/reports" icon={BookOpen} label="报告中心" />
             <NavItem to="/ctq-plan" icon={FileText} label="监测计划审阅" />
+            <NavItem to="/ract-coverage" icon={FileSearch} label="RACT 覆盖与非 EDC 溯源" />
             <NavItem to="/review" icon={FileSearch} label="监查复盘" />
             <div className="mt-8">
               <p className="text-mono px-3 mb-4">系统设置</p>
@@ -142,6 +145,7 @@ function App() {
               <Route path="/audit" element={<AuditTrail />} />
               <Route path="/reports" element={<ReportCenter />} />
               <Route path="/ctq-plan" element={<CtqPrelude />} />
+              <Route path="/ract-coverage" element={<RactProvenanceMatrix />} />
               <Route path="/review" element={<ReviewPack />} />
               <Route path="/reviews" element={<ReviewPack />} />
               <Route path="/resource-optimizer" element={<ResourceOptimizer />} />

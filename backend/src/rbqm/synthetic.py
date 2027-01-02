@@ -177,11 +177,18 @@ def initial_state() -> dict[str, Any]:
             "name": "重要方案偏离比例",
             "description": "合成例子：全研究重要方案偏离占已入组受试者的比例。",
         },
+        {
+            "ctqId": "CTQ-LAB-SYN",
+            "studyId": STUDY_ID,
+            "name": "中心实验室结果完整性",
+            "description": "合成例子：中心实验室结果完整性尚无监查控制。",
+        },
     ]
     assessments = [
         {
             "assessmentId": "RA-ICF-V1",
             "ctqId": "CTQ-ICF",
+            "periodicReviewAt": "2026-11-28",
             "likelihood": 3,
             "detectability": 2,
             "impact": 4,
@@ -196,6 +203,11 @@ def initial_state() -> dict[str, Any]:
             "impact": 4,
             "weight": 0.4,
             "rationale": "合成评估：研究级偏离比例一旦越过容忍限，需要人工决定是否升级。",
+        },
+        {
+            "assessmentId": "RA-LAB-SYN",
+            "ctqId": "CTQ-LAB-SYN",
+            "rationale": "合成评估：中心实验室结果完整性等待定义监查控制。",
         },
     ]
     rules = [
