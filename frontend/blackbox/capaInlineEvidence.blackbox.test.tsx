@@ -264,7 +264,7 @@ describe('CAPA inline evidence with the live synthetic API', () => {
 
     const link = within(screen.getByTestId('capa-evidence-row-RSK-CAPA-READY'))
       .getByRole('link', { name: '查看复盘 RSK-CAPA-READY' })
-    expect(link).toHaveAttribute('href', '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY')
+    expect(link).toHaveAttribute('href', '/review?studyId=SYN-STUDY-001&readiness=close_allowed&subjectId=RSK-CAPA-READY')
     fireEvent.click(link)
     const review = await screen.findByRole('heading', { name: '只读复盘' })
     const pack = review.closest('[data-review-pack]')
@@ -273,11 +273,16 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     const liveReview = await request(port, '/api/rbqm/reviews/RSK-CAPA-READY')
     expect(pack).toHaveAttribute('data-config-version', (liveReview.json.data as { configVersion: string }).configVersion)
     expect(within(pack as HTMLElement).getByRole('region', { name: '系统规则触发事实' })).toBeInTheDocument()
+    // Re-enter the review URL without navigation state, as in a copied URL or a fresh history entry.
+    await navigate(link.getAttribute('href')!)
     fireEvent.click(screen.getByRole('link', { name: '返回 CAPA 看板' }))
     expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent('SYN-STUDY-001 · 就绪 close_allowed')
+    expect(screen.getByTestId('capa-kpi-matched')).toHaveTextContent('1')
+    expect(screen.getByTestId('capa-evidence-row-RSK-CAPA-READY')).toBeInTheDocument()
 
     await navigate('/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY-NO-LINK')
     expect(await screen.findByRole('heading', { name: '只读复盘' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '返回 CAPA 看板' })).toHaveAttribute('href', '/capa/evidence?studyId=SYN-STUDY-001')
     await navigate('/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-MULTI')
     expect(await screen.findByRole('alert')).toHaveTextContent('不能打开复盘')
 
@@ -287,6 +292,10 @@ describe('CAPA inline evidence with the live synthetic API', () => {
       '/review?studyId=REAL-STUDY&subjectId=RSK-CAPA-READY',
       '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY&subjectId=RSK-CAPA-MULTI',
       '/review?studyId=SYN-STUDY-001&subjectId=RSK-%2Fwrong',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY&readiness=close_allowed&gap=missing_effectiveness',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY&studyId=SYN-STUDY-999',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY&gap=missing_root_cause&gap=missing_root_cause',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY&returnTo=https%3A%2F%2Fexample.invalid',
       '/capa/evidence?studyId=SYN-DOES-NOT-EXIST',
       '/capa/evidence?readiness=close_allowed&gap=missing_effectiveness',
     ]) {
@@ -301,7 +310,17 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     const intersection = '/capa/evidence?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_effectiveness'
     await navigate(intersection)
     expect(await screen.findByTestId('capa-evidence-row-RSK-CAPA-MULTI')).toBeInTheDocument()
-    const writeText = vi.fn(async (_text: string) => {})
+    const visibleRiskIds = () => Array.from(screen.getByTestId('capa-evidence-items').querySelectorAll('[data-testid^="capa-evidence-row-"]'))
+      .map((row) => row.getAttribute('data-testid')?.replace('capa-evidence-row-', ''))
+    const initialRiskIds = visibleRiskIds()
+    const multiLink = within(screen.getByTestId('capa-evidence-row-RSK-CAPA-MULTI'))
+      .getByRole('link', { name: '查看复盘 RSK-CAPA-MULTI' })
+    await navigate(multiLink.getAttribute('href')!)
+    expect(await screen.findByRole('alert')).toHaveTextContent('不能打开复盘')
+    fireEvent.click(screen.getByRole('link', { name: '返回 CAPA 看板' }))
+    expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent('SYN-STUDY-001 · 就绪 missing_root_cause,missing_effectiveness')
+    expect(visibleRiskIds()).toEqual(initialRiskIds)
+    const writeText = vi.fn<Clipboard['writeText']>().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', Object.create(navigator, {
       clipboard: { value: { writeText } },
     }))
@@ -315,8 +334,7 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     const freshRouter = createMemoryRouter(routes, { initialEntries: [copiedUrl.pathname + copiedUrl.search] })
     render(<QueryClientProvider client={freshClient}><RouterProvider router={freshRouter} /></QueryClientProvider>)
     await screen.findByTestId('capa-evidence-row-RSK-CAPA-MULTI')
-    const currentRiskIds = Array.from(screen.getByTestId('capa-evidence-items').querySelectorAll('[data-testid^="capa-evidence-row-"]'))
-      .map((row) => row.getAttribute('data-testid')?.replace('capa-evidence-row-', ''))
+    const currentRiskIds = visibleRiskIds()
     expect(screen.getByTestId('capa-kpi-matched')).toHaveTextContent(String(currentRiskIds.length))
     const print = vi.spyOn(window, 'print').mockImplementation(() => {
       expect(screen.getByTestId('capa-print-watermark')).toHaveTextContent(CAPA_EVIDENCE_ARCHIVE_WATERMARK)

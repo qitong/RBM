@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { parseCapaSearch, parseReviewSearch } from '../rbqm/capaReviewLinks'
+import { parseReviewSearch } from '../rbqm/capaReviewLinks'
 import { ApiError } from '../api/client'
 import {
   EVIDENCE_GAP_CATALOG,
@@ -243,19 +243,17 @@ export interface ReviewPackProps {
 }
 
 export function ReviewPage() {
-  const { search, state } = useLocation()
+  const { search } = useLocation()
   if (!search) return <ReviewPack />
   const target = parseReviewSearch(search)
   if (!target) return <p role="alert" className="text-red-600">复盘链接无效，请检查合成研究及风险参数。</p>
-  const returnSearch = typeof state?.capaSearch === 'string' && parseCapaSearch(state.capaSearch)
-    ? state.capaSearch
-    : `?studyId=${target.studyId}`
+  const { studyId, subjectId, returnSearch } = target
   return (
     <section aria-label="单条合成风险复盘" className="space-y-4">
       <Link className="btn-secondary inline-block no-print" to={{ pathname: '/capa/evidence', search: returnSearch }}>
         返回 CAPA 看板
       </Link>
-      <LinkedReview {...target} />
+      <LinkedReview studyId={studyId} subjectId={subjectId} />
     </section>
   )
 }

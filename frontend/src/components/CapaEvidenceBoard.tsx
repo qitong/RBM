@@ -253,7 +253,7 @@ function CapaBoard({ filters, search }: { filters: CapaFilters; search: string }
             筛选上下文：研究 {board.studyFilter} · 就绪 {board.readinessFilter ?? 'ALL'}
           </p>
           <CategoryList board={board} />
-          <ItemTable key={`${board.studyFilter}:${board.readinessFilter ?? 'ALL'}`} board={board} returnSearch={search} />
+          <ItemTable key={`${board.studyFilter}:${board.readinessFilter ?? 'ALL'}`} board={board} filters={filters} />
         </>
       )}
     </section>
@@ -282,7 +282,7 @@ function CategoryList({ board }: { board: CapaEvidenceData }) {
   )
 }
 
-function ItemTable({ board, returnSearch }: { board: CapaEvidenceData; returnSearch: string }) {
+function ItemTable({ board, filters }: { board: CapaEvidenceData; filters: CapaFilters }) {
   const [expandedRiskId, setExpandedRiskId] = useState<string | null>(null)
   if (board.items.length === 0) {
     return <p data-testid="capa-evidence-empty">当前筛选下没有开放合成风险。</p>
@@ -303,11 +303,10 @@ function ItemTable({ board, returnSearch }: { board: CapaEvidenceData; returnSea
         <tbody>
           {board.items.map((item) => {
             const expanded = expandedRiskId === item.riskId
-            const target = reviewSearch(item.studyId, item.riskId)
+            const target = reviewSearch(item.studyId, item.riskId, filters)
             const reviewLink = target && (
               <Link className="no-print block text-sky-800 underline underline-offset-2"
-                to={{ pathname: '/review', search: target.toString() }}
-                state={{ capaSearch: returnSearch }}>
+                to={{ pathname: '/review', search: target.toString() }}>
                 查看复盘 {item.riskId}
               </Link>
             )

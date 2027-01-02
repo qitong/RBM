@@ -52,16 +52,22 @@ export function capaSearch({ studyId, readiness, gapFilters }: CapaFilters): URL
   return params
 }
 
-export function reviewSearch(studyId: string, subjectId: string): URLSearchParams | null {
+export function reviewSearch(studyId: string, subjectId: string, filters: CapaFilters): URLSearchParams | null {
   if (!STUDY_ID.test(studyId) || !RISK_ID.test(subjectId)) return null
-  return new URLSearchParams({ studyId, subjectId })
+  const params = capaSearch({ ...filters, studyId })
+  params.set('subjectId', subjectId)
+  return params
 }
 
 export function parseReviewSearch(search: string) {
-  const params = parseQuery(search, ['studyId', 'subjectId'])
-  if (params?.size !== 2) return null
-  const studyId = params.get('studyId')
+  const params = parseQuery(search, ['studyId', 'subjectId', 'readiness', 'gap'])
+  if (!params || params.getAll('subjectId').length !== 1) return null
   const subjectId = params.get('subjectId')
-  if (!studyId || !subjectId || !reviewSearch(studyId, subjectId)) return null
-  return { studyId, subjectId }
+  if (!subjectId || !RISK_ID.test(subjectId)) return null
+
+  // The review and its CAPA return link share one validated study ID.
+  params.delete('subjectId')
+  const filters = parseCapaSearch(`?${params}`)
+  if (!filters || filters.studyId === 'ALL') return null
+  return { studyId: filters.studyId, subjectId, returnSearch: capaSearch(filters).toString() }
 }
