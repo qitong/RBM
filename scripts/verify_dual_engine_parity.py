@@ -59,37 +59,46 @@ def differences(left, right, pointer=""):
         yield f"{pointer}: Python={left!r} TS={right!r}"
 
 
+def python_payload() -> dict[str, dict]:
+    """Read every parity route under the caller's isolated empty CtQ store."""
+    from src.api.main import app
+    from src.ctq import service as ctq_service
+
+    ctq_service.reload_store()
+    client = TestClient(app)
+    payload: dict[str, dict] = {}
+    for name, path in PATHS.items():
+        response = client.get(path)
+        if response.status_code != 200:
+            raise RuntimeError(f"/{name}: Python HTTP {response.status_code}: {response.text}")
+        payload[name] = response.json()["data"]
+    return payload
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--inject-drift", action="store_true", help="Flip one TS watermark character for negative test")
-    parser.add_argument("--snapshot-file", type=Path, help="Precomputed TS fixture for storage-isolation regression tests")
+    parser.add_argument("--static-file", type=Path, help="Current-schema isolated Python fixture for storage-isolation regression tests")
     parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE") or "strict")
     args = parser.parse_args()
     before = normalize(get_store().snapshot())
     drift = []
     with isolated_ctq_store(ROOT) as ctq_state:
-        from src.api.main import app  # imported only after CtQ isolation
-        from src.ctq import service as ctq_service
-        ctq_service.reload_store()
-        if args.snapshot_file:
-            ts = json.loads(args.snapshot_file.read_text())
+        if args.static_file:
+            static_payload = json.loads(args.static_file.read_text())
         else:
             with tempfile.TemporaryDirectory() as folder:
                 snapshot = Path(folder) / "snapshot.json"
                 env = {**os.environ, "RBM_PARITY_SNAPSHOT_PATH": str(snapshot)}
                 command = ["npx", "vitest", "run", "src/test/staticFallbackParity.test.ts", "--reporter=dot"]
                 subprocess.run(command, cwd=ROOT / "frontend", env=env, check=True, stdout=subprocess.DEVNULL)
-                ts = json.loads(snapshot.read_text())
+                static_payload = json.loads(snapshot.read_text())
         if args.inject_drift:
-            ts["capa"]["watermark"] += "x"
-        client = TestClient(app)
-        for name, path in PATHS.items():
-            response = client.get(path)
-            if response.status_code != 200:
-                drift.append(f"/{name}: Python HTTP {response.status_code}: {response.text}")
-                continue
-            python = normalize(response.json()["data"])
-            static = normalize(ts[name])
+            static_payload["capa"]["watermark"] += "x"
+        current_payload = python_payload()
+        for name in PATHS:
+            python = normalize(current_payload[name])
+            static = normalize(static_payload[name])
             if name.startswith("audit"):
                 # This field reports the transport in use, not the audit engine.
                 python.pop("fallbackActive", None)

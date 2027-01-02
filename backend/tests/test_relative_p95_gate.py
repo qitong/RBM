@@ -95,7 +95,7 @@ reject_draft(second['draftId'], 'synthetic-reviewer', 'synthetic rejection')
 
 
 @pytest.mark.parametrize("state", ["missing", "lifecycle", "preapproved"])
-def test_real_ctq_storage_three_states_remain_byte_identical(tmp_path, state):
+def test_real_ctq_storage_three_states_remain_byte_identical(tmp_path, state, monkeypatch):
     real = tmp_path / "var" / "ctq-monitoring-plan.json"
     real.parent.mkdir()
     if state == "lifecycle":
@@ -109,8 +109,19 @@ def test_real_ctq_storage_three_states_remain_byte_identical(tmp_path, state):
     before = _storage_fingerprint(real)
     env = {**os.environ, "RBM_CTQ_STORE": str(real)}
     env.pop("RBM_PARITY_PERF_GATE_MODE", None)
+    spec = importlib.util.spec_from_file_location("dual_parity_storage", ROOT / "scripts/verify_dual_engine_parity.py")
+    assert spec and spec.loader
+    parity_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parity_module)
+    monkeypatch.setenv("RBM_CTQ_STORE", str(real))
+    with parity_module.isolated_ctq_store(ROOT) as isolated:
+        baseline_payload = parity_module.python_payload()
+    assert isolated["zeroWriteback"] is True
+    assert _storage_fingerprint(real) == before
+    baseline_file = tmp_path / "current-schema-python-baseline.json"
+    baseline_file.write_text(json.dumps(baseline_payload, ensure_ascii=False), encoding="utf-8")
     parity = subprocess.run([sys.executable, str(ROOT / "scripts/verify_dual_engine_parity.py"),
-                             "--snapshot-file", str(ROOT / "backend/tests/fixtures/static_parity_snapshot.json"),
+                             "--static-file", str(baseline_file),
                              "--mode", "strict"], cwd=ROOT, env=env, capture_output=True, text=True)
     assert parity.returncode == 0, parity.stdout + parity.stderr
     assert "driftCount=0" in parity.stdout
@@ -130,9 +141,20 @@ def test_real_ctq_storage_three_states_remain_byte_identical(tmp_path, state):
     if state == "preapproved":
         for extra_args, expected in (([], 1), (["--mode", "warn"], 0)):
             drift = subprocess.run([sys.executable, str(ROOT / "scripts/verify_dual_engine_parity.py"),
-                                    "--snapshot-file", str(ROOT / "backend/tests/fixtures/static_parity_snapshot.json"),
+                                    "--static-file", str(baseline_file),
                                     "--inject-drift", *extra_args], cwd=ROOT, env=env,
                                    capture_output=True, text=True)
             assert drift.returncode == expected, drift.stdout + drift.stderr
             assert "driftCount=1" in drift.stdout
             assert _storage_fingerprint(real) == before
+        tampered = json.loads(baseline_file.read_text(encoding="utf-8"))
+        tampered["capa"]["watermark"] += "x"
+        tampered_file = tmp_path / "tampered-python-baseline.json"
+        tampered_file.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+        mismatch = subprocess.run([sys.executable, str(ROOT / "scripts/verify_dual_engine_parity.py"),
+                                   "--static-file", str(tampered_file)], cwd=ROOT, env=env,
+                                  capture_output=True, text=True)
+        assert mismatch.returncode == 1, mismatch.stdout + mismatch.stderr
+        assert "/capa/watermark" in mismatch.stdout
+        assert "driftCount=1" in mismatch.stdout
+        assert _storage_fingerprint(real) == before
