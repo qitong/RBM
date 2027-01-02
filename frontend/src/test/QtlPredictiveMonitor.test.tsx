@@ -223,6 +223,33 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(badResponse))
       await expect(fetchQtlMonitor({ scenarioId: 'SYN-QTL-INTERIM-A' })).rejects.toThrow()
     }
+
+    // 4) Flag === '1' + network TypeError (fetch throws) -> strictly fail closed for monitor AND exports (NO fallback!)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new TypeError('Failed to fetch')),
+    )
+    await expect(
+      fetchQtlMonitor({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' }),
+    ).rejects.toMatchObject({ status: 0 })
+    await expect(
+      fetchQtlMonitor({ sourceStore: 'ctq', scenarioId: 'SYN-QTL-INTERIM-A' }),
+    ).rejects.toMatchObject({ status: 0 })
+    await expect(
+      fetchQtlMonitorExport({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' }, 'json', rbqmRes.data),
+    ).rejects.toMatchObject({ status: 0 })
+    await expect(
+      fetchQtlMonitorExport({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' }, 'markdown', rbqmRes.data),
+    ).rejects.toMatchObject({ status: 0 })
+
+    // UI under VITE_RBQM_STATIC_FALLBACK === '1' also surfaces explicit error alert on network TypeError instead of static data
+    renderWithQuery(<QtlPredictiveMonitor />)
+    await waitFor(() => {
+      expect(screen.getByTestId('qtl-error-panel')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('qtl-error-panel')).toHaveTextContent('Failed to fetch')
+    expect(screen.queryByTestId('qtl-dual-priors')).toBeNull()
+    expect(screen.queryByTestId('qtl-fallback-badge')).toBeNull()
   })
 
   it('renders dual priors, provisional notice, drift diagnostics, CtQ empty state, print sheet, and race-safe export', async () => {

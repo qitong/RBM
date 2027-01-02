@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import QtlPredictiveMonitor from '../src/components/QtlPredictiveMonitor'
-import { fetchQtlMonitor } from '../src/rbqm/qtlPredictive'
+import { fetchQtlMonitor, fetchQtlMonitorExport } from '../src/rbqm/qtlPredictive'
 import {
   QTL_DISCLAIMER,
   QTL_EXCHANGEABILITY_DISCLAIMER,
@@ -482,6 +482,19 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
       expect(ctq.fallbackActive).toBe(true)
       expect(ctq.data.hasApprovedProportionQtl).toBe(false)
       expect(ctq.data.fellBackToRbqm).toBe(false)
+
+      // Flag === '1' + real network error (closed unreachable port -> fetch TypeError) -> strictly fail closed for monitor & exports!
+      const closedPort = await freePort()
+      import.meta.env.VITE_API_BASE_URL = `http://127.0.0.1:${closedPort}`
+      await expect(
+        fetchQtlMonitor({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' }),
+      ).rejects.toMatchObject({ status: 0 })
+      await expect(
+        fetchQtlMonitorExport({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' }, 'json', rbqm.data),
+      ).rejects.toMatchObject({ status: 0 })
+      await expect(
+        fetchQtlMonitorExport({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' }, 'markdown', rbqm.data),
+      ).rejects.toMatchObject({ status: 0 })
     } finally {
       pagesServer.closeAllConnections?.()
       await new Promise<void>((resolve) => pagesServer.close(() => resolve()))

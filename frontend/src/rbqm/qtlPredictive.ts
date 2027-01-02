@@ -10,7 +10,6 @@ import {
   isQtlMonitorDocument,
   qtlMonitorFilename,
   renderQtlMonitorMarkdownStatic,
-  shouldQtlFallbackOnNetworkError,
   shouldQtlFallbackOnStaticHost404,
   type QtlMonitorDocument,
   type QtlMonitorEnvelope,
@@ -99,12 +98,6 @@ export async function fetchQtlMonitor(params: QtlMonitorParams = {}): Promise<Qt
   try {
     res = await fetch(url, { headers: { Accept: 'application/json' } })
   } catch (error) {
-    if (shouldQtlFallbackOnNetworkError(path)) {
-      return {
-        data: evaluateQtlMonitorStatic(params),
-        fallbackActive: true,
-      }
-    }
     throw new ApiError(0, error instanceof Error ? error.message : '后端接口不可达')
   }
 
@@ -184,9 +177,6 @@ export async function fetchQtlMonitorExport(
       },
     })
   } catch (error) {
-    if (shouldQtlFallbackOnNetworkError(path)) {
-      return buildOfflineExport()
-    }
     throw new ApiError(0, error instanceof Error ? error.message : '导出接口不可达')
   }
 

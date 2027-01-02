@@ -515,10 +515,6 @@ export function shouldQtlFallbackOnStaticHost404(
   return HTML_PREFIX_RE.test(trimmed)
 }
 
-export function shouldQtlFallbackOnNetworkError(path: string): boolean {
-  return isQtlStaticFallbackFlagEnabled() && isStaticFallbackAllowedPath(path)
-}
-
 export function qtlMonitorFilename(
   studyId: string,
   sourceStore: QtlSourceStore,
