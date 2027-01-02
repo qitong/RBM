@@ -5,6 +5,7 @@ import GlobalDashboard from './components/GlobalDashboard'
 import AlertTracking from './components/AlertTracking'
 import ThresholdConfig from './components/ThresholdConfig'
 import { ThresholdSourceAuditReviewPage } from './components/ThresholdSourceAuditChecklist'
+import { isAuditReviewRootSearch } from './thresholdSources/thresholdSourceAudit'
 import SiteDeepDive from './components/SiteDeepDive'
 import Benchmark from './components/Benchmark'
 import CorrelationScatter from './components/CorrelationScatter'
@@ -64,12 +65,12 @@ function NavItem({ to, icon: Icon, label, end }: { to: string; icon: React.Compo
 
 function RootEntry() {
   const { search } = useLocation()
-  return search ? <ThresholdSourceAuditReviewPage /> : <Navigate to="/dashboard" replace />
+  return isAuditReviewRootSearch(search) ? <ThresholdSourceAuditReviewPage /> : <Navigate to="/dashboard" replace />
 }
 
 function App() {
   const location = useLocation()
-  const title = (location.pathname === '/' && location.search ? '跨源阈值续审清单' : TAB_TITLES[location.pathname])
+  const title = (location.pathname === '/' && isAuditReviewRootSearch(location.search) ? '跨源阈值续审清单' : TAB_TITLES[location.pathname])
     ?? (location.pathname.startsWith('/sites/') ? '\u4E2D\u5FC3\u6DF1\u5EA6\u5206\u6790'
       : location.pathname.startsWith('/investigators/') ? '\u7814\u7A76\u8005\u8BE6\u60C5'
       : location.pathname.startsWith('/forecast/') ? '\u98CE\u9669\u9884\u6D4B'
