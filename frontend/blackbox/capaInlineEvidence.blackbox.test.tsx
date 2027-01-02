@@ -307,15 +307,31 @@ describe('CAPA inline evidence with the live synthetic API', () => {
       expect(frontendRequests.some(({ path }) => path.includes('/reviews') || path.includes('studyId=ALL'))).toBe(false)
     }
 
+    const oldLinkContext = '/capa/evidence?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_owner_capa'
+    await navigate(oldLinkContext)
+    const unavailableRow = await screen.findByTestId('capa-evidence-row-RSK-KRI-101')
+    expect(within(unavailableRow).queryByRole('link', { name: /查看复盘/ })).toBeNull()
+    expect(unavailableRow).toHaveTextContent('不可打开复盘：缺少越界次数和生成时间')
+    fireEvent.click(within(unavailableRow).getByRole('button', { name: '展开证据 RSK-KRI-101' }))
+    const unavailableDetail = screen.getByTestId('capa-evidence-detail-RSK-KRI-101')
+    expect(within(unavailableDetail).queryByRole('link', { name: /查看复盘/ })).toBeNull()
+    expect(unavailableDetail).toHaveTextContent('不可打开复盘：缺少越界次数和生成时间')
+    await navigate('/review?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_owner_capa&subjectId=RSK-KRI-101')
+    expect(await screen.findByRole('alert')).toHaveTextContent('不能打开复盘')
+    fireEvent.click(screen.getByRole('link', { name: '返回 CAPA 看板' }))
+    expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent('missing_root_cause,missing_owner_capa')
+    expect(Array.from(screen.getByTestId('capa-evidence-items').querySelectorAll('[data-testid^="capa-evidence-row-"]')).map((row) => row.getAttribute('data-testid')?.replace('capa-evidence-row-', ''))).toEqual(['RSK-CAPA-MULTI', 'RSK-KRI-101', 'RSK-KRI-105', 'RSK-KRI-MISSING', 'RSK-QTL-001'])
+
     const intersection = '/capa/evidence?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_effectiveness'
     await navigate(intersection)
     expect(await screen.findByTestId('capa-evidence-row-RSK-CAPA-MULTI')).toBeInTheDocument()
     const visibleRiskIds = () => Array.from(screen.getByTestId('capa-evidence-items').querySelectorAll('[data-testid^="capa-evidence-row-"]'))
       .map((row) => row.getAttribute('data-testid')?.replace('capa-evidence-row-', ''))
     const initialRiskIds = visibleRiskIds()
-    const multiLink = within(screen.getByTestId('capa-evidence-row-RSK-CAPA-MULTI'))
-      .getByRole('link', { name: '查看复盘 RSK-CAPA-MULTI' })
-    await navigate(multiLink.getAttribute('href')!)
+    const multiRowAfterReturn = screen.getByTestId('capa-evidence-row-RSK-CAPA-MULTI')
+    expect(within(multiRowAfterReturn).queryByRole('link', { name: /查看复盘/ })).toBeNull()
+    expect(multiRowAfterReturn).toHaveTextContent('不可打开复盘：缺少越界次数和生成时间')
+    await navigate('/review?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_effectiveness&subjectId=RSK-CAPA-MULTI')
     expect(await screen.findByRole('alert')).toHaveTextContent('不能打开复盘')
     fireEvent.click(screen.getByRole('link', { name: '返回 CAPA 看板' }))
     expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent('SYN-STUDY-001 · 就绪 missing_root_cause,missing_effectiveness')
@@ -325,7 +341,7 @@ describe('CAPA inline evidence with the live synthetic API', () => {
       clipboard: { value: { writeText } },
     }))
     fireEvent.click(screen.getByRole('button', { name: '复制续审链接' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('已复制续审链接')
+    expect(await screen.findByText(/已复制续审链接/)).toBeInTheDocument()
     const copiedUrl = new URL(writeText.mock.calls[0][0])
     expect(copiedUrl.pathname + copiedUrl.search).toBe(intersection)
 

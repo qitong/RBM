@@ -1,6 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useHref, useLocation, useSearchParams } from 'react-router-dom'
 import { capaSearch, parseCapaSearch, reviewSearch, type CapaFilters } from '../rbqm/capaReviewLinks'
+import { canOpenRisk, unavailableReviewReason } from '../rbqm/reviewOpenability'
 import { CAPA_EVIDENCE_ARCHIVE_WATERMARK } from '../rbqm/capaEvidenceStatic'
 import { ApiError } from '../api/client'
 import {
@@ -304,12 +305,12 @@ function ItemTable({ board, filters }: { board: CapaEvidenceData; filters: CapaF
           {board.items.map((item) => {
             const expanded = expandedRiskId === item.riskId
             const target = reviewSearch(item.studyId, item.riskId, filters)
-            const reviewLink = target && (
+            const reviewLink = target && canOpenRisk(item) ? (
               <Link className="no-print block text-sky-800 underline underline-offset-2"
                 to={{ pathname: '/review', search: target.toString() }}>
                 查看复盘 {item.riskId}
               </Link>
-            )
+            ) : <span role="status" className="no-print block text-amber-900">{unavailableReviewReason(item)}</span>
             return (
               <Fragment key={item.riskId}>
                 <tr data-testid={`capa-evidence-row-${item.riskId}`} className="border-t border-slate-100">

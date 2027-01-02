@@ -124,6 +124,8 @@ export interface CapaLinkedTask {
 
 export interface CapaEvidenceItem {
   riskId: string
+  exceedanceCount: number | null
+  generatedAt: string | null
   studyId: string
   siteId: string | null
   scope: string | null
@@ -418,6 +420,8 @@ export function buildCapaEvidenceReadiness(
     const codes = readinessCodesForClose(missing, allowed)
     scoped.push({
       riskId: String(risk.id),
+      exceedanceCount: typeof risk.exceedanceCount === 'number' ? risk.exceedanceCount : null,
+      generatedAt: typeof risk.generatedAt === 'string' ? risk.generatedAt : null,
       studyId: risk.studyId,
       siteId: (risk.siteId as string | null | undefined) ?? null,
       scope: (risk.scope as string | null | undefined) ?? null,
@@ -516,6 +520,8 @@ function markdownScalar(value: unknown): string {
 
 const RISK_MARKDOWN_KEYS = [
   'riskId',
+  'exceedanceCount',
+  'generatedAt',
   'studyId',
   'siteId',
   'scope',

@@ -1735,7 +1735,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-18T03:00:00Z"
         },
         {
           "riskId": "RSK-KRI-101",
@@ -1770,7 +1772,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-105",
@@ -1805,7 +1809,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-MISSING",
@@ -1840,7 +1846,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-03T00:00:00Z"
         },
         {
           "riskId": "RSK-QTL-001",
@@ -1875,7 +1883,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-WRONG-STUDY",
@@ -1910,7 +1920,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-04T00:00:00Z"
         }
       ]
     },
@@ -2036,7 +2048,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-18T03:00:00Z"
         },
         {
           "riskId": "RSK-KRI-101",
@@ -2071,7 +2085,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-105",
@@ -2106,7 +2122,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-MISSING",
@@ -2141,7 +2159,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-03T00:00:00Z"
         },
         {
           "riskId": "RSK-QTL-001",
@@ -2176,7 +2196,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-WRONG-STUDY",
@@ -2211,7 +2233,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-04T00:00:00Z"
         }
       ]
     },
@@ -2331,7 +2355,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-105",
@@ -2366,7 +2392,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         },
         {
           "riskId": "RSK-KRI-MISSING",
@@ -2401,7 +2429,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": 1,
+          "generatedAt": "2026-11-03T00:00:00Z"
         },
         {
           "riskId": "RSK-QTL-001",
@@ -2436,7 +2466,9 @@
           "closeAllowed": false,
           "humanCloseRequired": true,
           "actions": [],
-          "tasks": []
+          "tasks": [],
+          "exceedanceCount": null,
+          "generatedAt": null
         }
       ]
     }

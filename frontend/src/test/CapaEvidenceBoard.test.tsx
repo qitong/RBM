@@ -511,6 +511,18 @@ describe('CapaEvidenceBoard', () => {
     expect(screen.queryByTestId('capa-evidence-detail-RSK-CAPA-READY-NO-LINK')).not.toBeInTheDocument()
   })
 
+  it('keeps review links only on risks with recorded exceedance count and generation time', async () => {
+    installApi()
+    renderBoard('/capa/evidence?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_owner_capa')
+    const row = await screen.findByTestId('capa-evidence-row-RSK-KRI-101')
+    expect(within(row).queryByRole('link', { name: /查看复盘/ })).not.toBeInTheDocument()
+    expect(row).toHaveTextContent('不可打开复盘：缺少越界次数和生成时间')
+    fireEvent.click(within(row).getByRole('button', { name: '展开证据 RSK-KRI-101' }))
+    const detail = screen.getByTestId('capa-evidence-detail-RSK-KRI-101')
+    expect(within(detail).queryByRole('link', { name: /查看复盘/ })).not.toBeInTheDocument()
+    expect(detail).toHaveTextContent('不可打开复盘：缺少越界次数和生成时间')
+  })
+
   it('shows a loading state while the request is pending', () => {
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
     renderBoard()

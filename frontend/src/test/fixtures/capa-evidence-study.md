@@ -34,6 +34,8 @@
 ## 闭环待办清单
 ### RSK-KRI-101
 - riskId: RSK-KRI-101
+- exceedanceCount: null
+- generatedAt: null
 - studyId: SYN-STUDY-001
 - siteId: SYN-SITE-101
 - scope: site_kri
@@ -58,6 +60,8 @@
 - taskCount: 0
 ### RSK-KRI-105
 - riskId: RSK-KRI-105
+- exceedanceCount: null
+- generatedAt: null
 - studyId: SYN-STUDY-001
 - siteId: SYN-SITE-105
 - scope: site_kri
@@ -82,6 +86,8 @@
 - taskCount: 0
 ### RSK-KRI-MISSING
 - riskId: RSK-KRI-MISSING
+- exceedanceCount: 1
+- generatedAt: 2026-11-03T00:00:00Z
 - studyId: SYN-STUDY-001
 - siteId: SYN-SITE-401
 - scope: site_kri
@@ -106,6 +112,8 @@
 - taskCount: 0
 ### RSK-QTL-001
 - riskId: RSK-QTL-001
+- exceedanceCount: null
+- generatedAt: null
 - studyId: SYN-STUDY-001
 - siteId: null
 - scope: study_qtl

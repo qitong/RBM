@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { parseReviewSearch } from '../rbqm/capaReviewLinks'
+import { canOpenRisk } from '../rbqm/reviewOpenability'
 import { ApiError } from '../api/client'
 import {
   EVIDENCE_GAP_CATALOG,
@@ -29,10 +30,6 @@ interface PendingPrintRequest {
 
 function matchesReviewTarget(review: ReviewRecord, targetId: string): boolean {
   return review.subjectId === targetId || review.candidateId === targetId
-}
-
-function canOpenRisk(risk: { exceedanceCount?: number; generatedAt?: string }): boolean {
-  return typeof risk.exceedanceCount === 'number' && typeof risk.generatedAt === 'string' && risk.generatedAt.length > 0
 }
 
 function isTraceableReview(review: ReviewRecord): boolean {
