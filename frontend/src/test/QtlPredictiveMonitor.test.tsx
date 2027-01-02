@@ -13,7 +13,9 @@ import {
 import {
   QTL_DISCLAIMER,
   QTL_EXCHANGEABILITY_DISCLAIMER,
+  QTL_PRIOR_SELECTION_DECISION_REF,
   QTL_PRIOR_SELECTION_NOTE,
+  QTL_PRIOR_SELECTION_STATUS,
   computeMinBreachEventsExact,
   evaluateQtlMonitorStatic,
   isQtlStaticFallbackFlagEnabled,
@@ -114,8 +116,9 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     expect(a.predictiveBand).toBe('secondary_prob_warning')
     expect(a.temporalDriftDetected).toBe(true)
     expect(a.driftZ).toBe(2.2372)
-    expect(a.priorSelectionStatus).toBe('provisional_experimental_assumption')
-    expect(a.priorSelectionLocked).toBe(false)
+    expect(a.priorSelectionStatus).toBe(QTL_PRIOR_SELECTION_STATUS)
+    expect(a.priorSelectionDecisionRef).toBe(QTL_PRIOR_SELECTION_DECISION_REF)
+    expect(a.readOnlyPriorViewSwitchEnabled).toBe(true)
 
     const b = evaluateQtlMonitorStatic({ scenarioId: 'SYN-QTL-EARLY-B' })
     expect(b.remainingBreachThresholdKStar).toBe(21)
@@ -261,7 +264,7 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     expect(screen.queryByTestId('qtl-fallback-badge')).toBeNull()
   })
 
-  it('renders dual priors, provisional notice, drift diagnostics, CtQ empty state, print sheet, and race-safe export', async () => {
+  it('renders dual priors, confirmed prior notice, drift diagnostics, CtQ empty state, print sheet, and race-safe export', async () => {
     const dl = stubDownloads()
     const slowMd = createDeferred<Response>()
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => undefined)
@@ -320,9 +323,12 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     expect(screen.getByTestId('qtl-post-sd-jeffreys')).toHaveTextContent('0.0315')
     expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('检出显著时间漂移')
     expect(screen.getByTestId('qtl-drift-z')).toHaveTextContent('+2.2372')
-    expect(screen.getByTestId('qtl-prior-provisional-banner')).toHaveTextContent('可逆试验假设')
-    expect(document.body.textContent).not.toContain('启曈已选定')
-    expect(document.body.textContent).not.toContain('本人已批准采用')
+    expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('默认采用 Jeffreys Beta(0.5, 0.5)')
+    expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('msg_01MBB20C8W4EHN2EKTS9DJKF7P')
+    expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('msg_01MBB20CAP70JE5BCHD27KJJSC')
+    for (const stale of ['尚无最终定案', '尚未在原评审线程最终定案', '待原评审线程定案', '可逆试验假设']) {
+      expect(document.body.textContent).not.toContain(stale)
+    }
 
     // Zero mutating controls
     expect(screen.queryByRole('button', { name: /修改阈值|保存阈值|创建风险|生成工单/ })).toBeNull()
@@ -352,6 +358,9 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     const text = await readBlobText(blob)
     expect(text).toContain('breachProbJeffreys: 0.7134')
     expect(text).toContain(QTL_EXCHANGEABILITY_DISCLAIMER)
+    expect(text).toContain(QTL_PRIOR_SELECTION_NOTE)
+    expect(text).not.toContain('尚无最终定案')
+    expect(text).not.toContain('可逆试验假设')
 
     // Switch to CtQ source -> explicit empty state, no RBQM fallback
     fireEvent.click(screen.getByTestId('qtl-source-ctq'))

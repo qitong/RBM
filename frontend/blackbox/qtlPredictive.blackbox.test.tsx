@@ -14,7 +14,9 @@ import { fetchQtlMonitor, fetchQtlMonitorExport } from '../src/rbqm/qtlPredictiv
 import {
   QTL_DISCLAIMER,
   QTL_EXCHANGEABILITY_DISCLAIMER,
+  QTL_PRIOR_SELECTION_DECISION_REF,
   QTL_PRIOR_SELECTION_NOTE,
+  QTL_PRIOR_SELECTION_STATUS,
 } from '../src/rbqm/qtlPredictiveStatic'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
@@ -281,7 +283,11 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     expect(screen.getByTestId('qtl-kstar-value')).toHaveTextContent('14')
     expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('检出显著时间漂移')
     expect(screen.getByTestId('qtl-drift-z')).toHaveTextContent('+2.2372')
-    expect(screen.getByTestId('qtl-prior-provisional-banner')).toHaveTextContent('可逆试验假设')
+    expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('默认采用 Jeffreys Beta(0.5, 0.5)')
+    expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('msg_01MBB20C8W4EHN2EKTS9DJKF7P')
+    expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('msg_01MBB20CAP70JE5BCHD27KJJSC')
+    expect(document.body.textContent).not.toContain('尚无最终定案')
+    expect(document.body.textContent).not.toContain('可逆试验假设')
 
     // Scenario B
     fireEvent.click(screen.getByTestId('qtl-scenario-SYN-QTL-EARLY-B'))
@@ -353,7 +359,12 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     expect(exportedJson.breachProbUniform).toBe(0.3252)
     expect(exportedJson.temporalDriftDetected).toBe(true)
     expect(exportedJson.driftZ).toBe(2.2372)
-    expect(exportedJson.priorSelectionLocked).toBe(false)
+    expect(exportedJson.priorSelectionStatus).toBe(QTL_PRIOR_SELECTION_STATUS)
+    expect(exportedJson.priorSelectionDecisionRef).toBe(QTL_PRIOR_SELECTION_DECISION_REF)
+    expect(exportedJson.priorSelectionNote).toBe(QTL_PRIOR_SELECTION_NOTE)
+    expect(exportedJson.readOnlyPriorViewSwitchEnabled).toBe(true)
+    expect(jsonBlobText).not.toContain('尚无最终定案')
+    expect(jsonBlobText).not.toContain('可逆试验假设')
 
     fireEvent.click(screen.getByTestId('qtl-export-markdown'))
     await waitFor(() => {
@@ -363,9 +374,12 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     expect(mdText).toContain(QTL_DISCLAIMER)
     expect(mdText).toContain(QTL_EXCHANGEABILITY_DISCLAIMER)
     expect(mdText).toContain(QTL_PRIOR_SELECTION_NOTE)
+    expect(mdText).toContain(QTL_PRIOR_SELECTION_DECISION_REF)
     expect(mdText).toContain('breachProbJeffreys: 0.2953')
     expect(mdText).toContain('breachProbUniform: 0.3252')
     expect(mdText).toContain('driftZ: 2.2372')
+    expect(mdText).not.toContain('尚无最终定案')
+    expect(mdText).not.toContain('可逆试验假设')
 
     // Switch to sourceStore=ctq before any CtQ approval -> explicit empty state, zero fallback to RBQM
     fireEvent.click(screen.getByTestId('qtl-source-ctq'))

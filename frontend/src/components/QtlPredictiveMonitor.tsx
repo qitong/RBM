@@ -458,17 +458,17 @@ export default function QtlPredictiveMonitor() {
         </div>
       </section>
 
-      {/* Provisional Prior Calibration Banner */}
+      {/* Confirmed Prior Selection Banner */}
       <section
-        data-testid="qtl-prior-provisional-banner"
+        data-testid="qtl-prior-selection-banner"
         className="rounded-xl p-4 border border-blue-200 bg-blue-50/60 text-xs text-blue-950 flex items-start gap-3 no-print"
       >
         <Info size={16} className="shrink-0 mt-0.5 text-blue-700" />
         <p className="leading-relaxed">
-          <strong>先验选型状态（可逆试验假设）：</strong>
-          当前默认的 Jeffreys Beta(0.5, 0.5) 仅作为<strong>可逆试验假设（provisional experimental assumption）</strong>，
-          尚未在原评审线程最终定案。页面与导出归档始终并列呈现 Jeffreys Beta(0.5, 0.5) 与 Uniform Beta(1, 1)
-          两组完整后验预测结果及分带参照，不锁定单一先验。
+          <strong>先验选型口径（已确认）：</strong>
+          已按启曈 2027-01-02 19:19 选型（<code>msg_01MBB20C8W4EHN2EKTS9DJKF7P</code> /{' '}
+          <code>msg_01MBB20CAP70JE5BCHD27KJJSC</code>）默认采用 <strong>Jeffreys Beta(0.5, 0.5)</strong>{' '}
+          弱信息先验，并同步并列展示 <strong>Uniform Beta(1, 1)</strong> 敏感度（保留只读参照视角切换）。
         </p>
       </section>
 
@@ -572,7 +572,7 @@ export default function QtlPredictiveMonitor() {
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-gray-700">3. 参照分带视角（可逆切换，双先验始终并列）：</span>
+            <span className="text-xs font-semibold text-gray-700">3. 只读参照视角切换（默认 Jeffreys，双先验始终并列）：</span>
             <button
               type="button"
               data-testid="qtl-prior-toggle-jeffreys"
@@ -583,7 +583,7 @@ export default function QtlPredictiveMonitor() {
                   : 'bg-white text-gray-700 border border-gray-200'
               }`}
             >
-              Jeffreys Beta(0.5, 0.5)（可逆试验假设）
+              Jeffreys Beta(0.5, 0.5)（默认弱信息先验）
             </button>
             <button
               type="button"
@@ -715,7 +715,7 @@ export default function QtlPredictiveMonitor() {
               <PriorCard
                 prior={doc.priors.jeffreys}
                 isActiveReference={doc.activePrior === 'jeffreys'}
-                badgeText="可逆试验假设 · 待原评审线程定案"
+                badgeText="默认弱信息先验 · 已确认选型"
               />
               <PriorCard
                 prior={doc.priors.uniform}
@@ -844,7 +844,7 @@ export default function QtlPredictiveMonitor() {
                   </td>
                 </tr>
                 <tr>
-                  <td>Jeffreys Beta(0.5, 0.5)（可逆试验假设）</td>
+                  <td>Jeffreys Beta(0.5, 0.5)（默认弱信息先验）</td>
                   <td>
                     P_breach={formatFixed(doc.breachProbJeffreys)} · 后验均值={formatFixed(doc.posteriorMeanJeffreys)} ·
                     SD={formatFixed(doc.posteriorSdJeffreys)} · {doc.predictiveBandJeffreys}

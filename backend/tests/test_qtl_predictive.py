@@ -3,11 +3,11 @@
 Covers:
 - Exact closed-form Beta-Binomial math across all 5 #90 scenarios (A-E) + n=0 priorOnlyMode
 - Decimal ROUND_CEILING floating-point trap resistance (e.g., 100 * 0.14 = 14, 300 * 0.07 = 21)
-- Dual-prior side-by-side output (Jeffreys Beta(0.5, 0.5) provisional experimental assumption vs Uniform Beta(1, 1))
+- Dual-prior side-by-side output (confirmed default Jeffreys Beta(0.5, 0.5) alongside Uniform Beta(1, 1) sensitivity)
 - Two-stage temporal drift z-test (|z| > 2.0 detection and boundary checks)
 - Dual-store physical isolation: sourceStore=rbqm vs sourceStore=ctq (approved proportion QTL, explicit empty state, non-proportion QTLs, corrupted JSON 422)
 - Fail-closed HTTP 422 across every invalid parameter, raw percent-encoding, duplicates, unit != proportion, out-of-range thresholds, and negative/inconsistent counts
-- JSON and Markdown export parity, headers, disclaimers, and provisional prior notice
+- JSON and Markdown export parity, headers, disclaimers, and confirmed prior selection notice
 - Byte-for-byte zero writeback to both RBQM Store and var/ctq-monitoring-plan.json
 """
 
@@ -27,7 +27,9 @@ from src.rbqm.qtl_predictive import (
     ARCHIVE_WATERMARK,
     DEMO_BAND_DISCLAIMER,
     EXCHANGEABILITY_DISCLAIMER,
+    PRIOR_SELECTION_DECISION_REF,
     PRIOR_SELECTION_NOTE,
+    PRIOR_SELECTION_STATUS,
     compute_min_breach_events,
     compute_qtl_predictive,
     compute_temporal_drift,
@@ -444,11 +446,15 @@ class TestQtlMonitorApiAndExports:
         assert data["hasApprovedProportionQtl"] is True
         assert data["sourceStore"] == "rbqm"
         assert data["sourceStoreLabel"] == "RBQM 阈值库"
-        assert data["priorSelectionStatus"] == "provisional_experimental_assumption"
-        assert data["priorSelectionLocked"] is False
-        assert "可逆试验假设" in data["priorSelectionNote"]
-        assert "启曈已选定" not in json.dumps(body, ensure_ascii=False)
-        assert "本人已批准采用" not in json.dumps(body, ensure_ascii=False)
+        assert data["priorSelectionStatus"] == PRIOR_SELECTION_STATUS
+        assert data["priorSelectionDecisionRef"] == PRIOR_SELECTION_DECISION_REF
+        assert data["readOnlyPriorViewSwitchEnabled"] is True
+        assert "msg_01MBB20C8W4EHN2EKTS9DJKF7P" in data["priorSelectionNote"]
+        assert "msg_01MBB20CAP70JE5BCHD27KJJSC" in data["priorSelectionNote"]
+        assert "默认采用 Jeffreys Beta(0.5, 0.5)" in data["priorSelectionNote"]
+        serialized = json.dumps(body, ensure_ascii=False)
+        for stale in ("尚无最终定案", "尚未在原评审线程最终定案", "待原评审线程定案", "可逆试验假设", "provisional_experimental_assumption"):
+            assert stale not in serialized
 
         for key, value in expected.items():
             assert data[key] == value, f"{scenario_id}: mismatch on {key}: {data[key]} != {value}"
@@ -476,8 +482,9 @@ class TestQtlMonitorApiAndExports:
         assert dj["breachProbUniform"] == du["breachProbUniform"] == 0.3898
         assert dj["predictiveBandJeffreys"] == du["predictiveBandJeffreys"] == "secondary_prob_warning"
         assert dj["predictiveBandUniform"] == du["predictiveBandUniform"] == "secondary_prob_warning"
-        assert dj["priorSelectionLocked"] is False
-        assert du["priorSelectionLocked"] is False
+        assert dj["readOnlyPriorViewSwitchEnabled"] is True
+        assert du["readOnlyPriorViewSwitchEnabled"] is True
+        assert dj["priorSelectionStatus"] == du["priorSelectionStatus"] == PRIOR_SELECTION_STATUS
 
     def test_http_n_zero_prior_only_mode(self):
         before = _snapshot_both_stores()
@@ -515,7 +522,10 @@ class TestQtlMonitorApiAndExports:
         assert exported_json["temporalDriftDetected"] is True
         assert exported_json["driftZ"] == 2.2372
         assert exported_json["exchangeabilityDisclaimer"] == EXCHANGEABILITY_DISCLAIMER
+        assert exported_json["priorSelectionStatus"] == PRIOR_SELECTION_STATUS
+        assert exported_json["priorSelectionDecisionRef"] == PRIOR_SELECTION_DECISION_REF
         assert exported_json["priorSelectionNote"] == PRIOR_SELECTION_NOTE
+        assert exported_json["readOnlyPriorViewSwitchEnabled"] is True
 
         md_res = client.get(
             "/api/rbqm/qtl-monitor/export?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A&format=markdown"
@@ -529,6 +539,8 @@ class TestQtlMonitorApiAndExports:
             ARCHIVE_WATERMARK,
             EXCHANGEABILITY_DISCLAIMER,
             PRIOR_SELECTION_NOTE,
+            PRIOR_SELECTION_STATUS,
+            PRIOR_SELECTION_DECISION_REF,
             DEMO_BAND_DISCLAIMER,
             "SYN-STUDY-001",
             "SYN-QTL-INTERIM-A",
@@ -538,11 +550,11 @@ class TestQtlMonitorApiAndExports:
             "remainingBreachThresholdKStar (k*): 14",
             "temporalDriftDetected: true",
             "driftZ: 2.2372",
-            "可逆试验假设",
+            "默认弱信息先验（已确认选型）",
         ):
             assert required_token in md
-        assert "启曈已选定" not in md
-        assert "本人已批准采用" not in md
+        for stale in ("尚无最终定案", "尚未在原评审线程最终定案", "待原评审线程定案", "可逆试验假设", "provisional_experimental_assumption"):
+            assert stale not in md
         assert _snapshot_both_stores() == before
 
 

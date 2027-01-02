@@ -11,9 +11,11 @@ Governance invariants:
   ``sourceStore=ctq`` reads approved CtQ plan only and returns explicit
   ``hasApprovedProportionQtl=False`` when no approved proportion QTL exists
   (never falls back silently to RBQM Store).
-- Reversible prior configuration: Jeffreys Beta(0.5, 0.5) is explicitly marked
-  as a provisional experimental assumption pending final selection in the review
-  thread, and is always computed and returned side-by-side with Uniform Beta(1, 1).
+- Confirmed prior configuration: per Qitong's 2027-01-02 19:19 selection
+  (``msg_01MBB20C8W4EHN2EKTS9DJKF7P`` / ``msg_01MBB20CAP70JE5BCHD27KJJSC``),
+  Jeffreys Beta(0.5, 0.5) is the confirmed default weakly-informative prior,
+  always computed and returned side-by-side with Uniform Beta(1, 1) sensitivity
+  while preserving read-only reference view switching.
 """
 
 from __future__ import annotations
@@ -73,11 +75,13 @@ EXCHANGEABILITY_DISCLAIMER = (
     "人工复核参考，不构成因果疗效、临床最优或监管违规判定。"
 )
 
+PRIOR_SELECTION_STATUS = "confirmed_jeffreys_with_uniform_sensitivity"
+PRIOR_SELECTION_DECISION_REF = "msg_01MBB20C8W4EHN2EKTS9DJKF7P / msg_01MBB20CAP70JE5BCHD27KJJSC"
+
 PRIOR_SELECTION_NOTE = (
-    "当前默认参照先验 Jeffreys Beta(0.5, 0.5) 仅作为可逆试验假设（provisional experimental assumption），"
-    "尚未在原评审线程最终定案；后端引擎、接口响应、前端页面与导出归档均并列完整呈现 "
-    "Jeffreys Beta(0.5, 0.5) 与 Uniform Beta(1, 1) 两组精确 Beta-Binomial 越界概率及对应分带参照，"
-    "未擅自锁定单一先验。"
+    "已按启曈 2027-01-02 19:19 选型（msg_01MBB20C8W4EHN2EKTS9DJKF7P / "
+    "msg_01MBB20CAP70JE5BCHD27KJJSC）默认采用 Jeffreys Beta(0.5, 0.5) 弱信息先验，"
+    "并同步并列展示 Uniform Beta(1, 1) 敏感度（保留只读参照视角切换）。"
 )
 
 DEMO_BAND_DISCLAIMER = (
@@ -540,12 +544,14 @@ def compute_qtl_predictive(
     exact_delta = uniform_raw["_exactBreachProb"] - jeffreys_raw["_exactBreachProb"]
     jeffreys_public = {
         **{k: v for k, v in jeffreys_raw.items() if not k.startswith("_")},
-        "isProvisionalDefault": default_prior == "jeffreys",
-        "selectionStatus": "provisional_experimental_assumption",
+        "isDefaultPrior": True,
+        "isActiveReference": default_prior == "jeffreys",
+        "selectionStatus": "confirmed_default_prior",
     }
     uniform_public = {
         **{k: v for k, v in uniform_raw.items() if not k.startswith("_")},
-        "isProvisionalDefault": default_prior == "uniform",
+        "isDefaultPrior": False,
+        "isActiveReference": default_prior == "uniform",
         "selectionStatus": "side_by_side_sensitivity_reference",
     }
     active_result = jeffreys_public if default_prior == "jeffreys" else uniform_public
@@ -976,8 +982,9 @@ def evaluate_qtl_monitor(query: QtlMonitorQuery) -> dict[str, Any]:
         "scenarioDescription": scenario["description"],
         "countsOverridden": has_count_override,
         "activePrior": query.default_prior,
-        "priorSelectionStatus": "provisional_experimental_assumption",
-        "priorSelectionLocked": False,
+        "priorSelectionStatus": PRIOR_SELECTION_STATUS,
+        "priorSelectionDecisionRef": PRIOR_SELECTION_DECISION_REF,
+        "readOnlyPriorViewSwitchEnabled": True,
         "priorSelectionNote": PRIOR_SELECTION_NOTE,
         "disclaimer": DISCLAIMER,
         "exchangeabilityDisclaimer": EXCHANGEABILITY_DISCLAIMER,
@@ -1196,7 +1203,7 @@ def render_qtl_monitor_markdown(document: dict[str, Any], *, exported_at: str) -
         f"> **合成数据声明**：{document['disclaimer']}",
         f"> **归档水印**：{document['watermark']}",
         f"> **可换性假设声明**：{document['exchangeabilityDisclaimer']}",
-        f"> **先验选型状态（可逆试验假设）**：{document['priorSelectionNote']}",
+        f"> **先验选型口径（已确认）**：{document['priorSelectionNote']}",
         f"> **演示分带与只读声明**：{document['demoBandDisclaimer']}",
         "",
         "## 1. 监查元数据与双存储隔离",
@@ -1211,7 +1218,8 @@ def render_qtl_monitor_markdown(document: dict[str, Any], *, exported_at: str) -
         f"- writesThresholds: {'true' if document['writesThresholds'] else 'false'}",
         f"- activePrior: {document['activePrior']}",
         f"- priorSelectionStatus: {document['priorSelectionStatus']}",
-        f"- priorSelectionLocked: {'true' if document['priorSelectionLocked'] else 'false'}",
+        f"- priorSelectionDecisionRef: {document['priorSelectionDecisionRef']}",
+        f"- readOnlyPriorViewSwitchEnabled: {'true' if document['readOnlyPriorViewSwitchEnabled'] else 'false'}",
     ]
 
     if not document["hasApprovedProportionQtl"]:
@@ -1263,7 +1271,7 @@ def render_qtl_monitor_markdown(document: dict[str, Any], *, exported_at: str) -
             f"| {jeffreys['label']} | Beta({jeffreys['alpha0']}, {jeffreys['beta0']}) "
             f"| {jeffreys['posteriorMean']:.4f} | {jeffreys['posteriorSd']:.4f} "
             f"| {jeffreys['breachProb']:.4f} | {jeffreys['predictiveBand']} ({jeffreys['predictiveBandLabel']}) "
-            "| 可逆试验假设（待原评审线程定案） |"
+            "| 默认弱信息先验（已确认选型） |"
         ),
         (
             f"| {uniform['label']} | Beta({uniform['alpha0']}, {uniform['beta0']}) "

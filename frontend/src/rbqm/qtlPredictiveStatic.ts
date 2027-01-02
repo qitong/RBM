@@ -9,8 +9,11 @@ export const QTL_DEFAULT_PRIOR_KEY = 'jeffreys' as const
 export const QTL_DISCLAIMER = '合成研究验证数据，非真实临床试验监查证据'
 export const QTL_EXCHANGEABILITY_DISCLAIMER =
   '后验预测越界概率严格依赖可换性假设（Exchangeability）：剩余未评价受试者与已评价受试者服从同一独立同分布事件率，且不存在未校正的方案修订、中心结构突变或信息性删失。本输出仅用于期中人工复核参考，不构成因果疗效、临床最优或监管违规判定。'
+export const QTL_PRIOR_SELECTION_STATUS = 'confirmed_jeffreys_with_uniform_sensitivity' as const
+export const QTL_PRIOR_SELECTION_DECISION_REF =
+  'msg_01MBB20C8W4EHN2EKTS9DJKF7P / msg_01MBB20CAP70JE5BCHD27KJJSC'
 export const QTL_PRIOR_SELECTION_NOTE =
-  '当前默认参照先验 Jeffreys Beta(0.5, 0.5) 仅作为可逆试验假设（provisional experimental assumption），尚未在原评审线程最终定案；后端引擎、接口响应、前端页面与导出归档均并列完整呈现 Jeffreys Beta(0.5, 0.5) 与 Uniform Beta(1, 1) 两组精确 Beta-Binomial 越界概率及对应分带参照，未擅自锁定单一先验。'
+  '已按启曈 2027-01-02 19:19 选型（msg_01MBB20C8W4EHN2EKTS9DJKF7P / msg_01MBB20CAP70JE5BCHD27KJJSC）默认采用 Jeffreys Beta(0.5, 0.5) 弱信息先验，并同步并列展示 Uniform Beta(1, 1) 敏感度（保留只读参照视角切换）。'
 export const QTL_DEMO_BAND_DISCLAIMER =
   '演示预测分带线（0.20 二级概率预警 / 0.50 行动级预测告警）为完全合成演示配置，非监管法定值；所有处置必须由人工复核确认，本模块只读不自动修改阈值、不创建风险工单。'
 export const QTL_ARCHIVE_WATERMARK =
@@ -102,7 +105,8 @@ export interface QtlPriorResult {
   breachProb: number
   predictiveBand: QtlPredictiveBand
   predictiveBandLabel: string
-  isProvisionalDefault?: boolean
+  isDefaultPrior?: boolean
+  isActiveReference?: boolean
   selectionStatus?: string
 }
 
@@ -169,8 +173,9 @@ export interface QtlMonitorDocument {
   scenarioDescription: string
   countsOverridden: boolean
   activePrior: QtlPriorKey
-  priorSelectionStatus: 'provisional_experimental_assumption'
-  priorSelectionLocked: false
+  priorSelectionStatus: typeof QTL_PRIOR_SELECTION_STATUS
+  priorSelectionDecisionRef: string
+  readOnlyPriorViewSwitchEnabled: true
   priorSelectionNote: string
   disclaimer: string
   exchangeabilityDisclaimer: string
@@ -572,8 +577,9 @@ export function evaluateQtlMonitorStatic(params: QtlMonitorParams = {}): QtlMoni
     scenarioDescription: scenario.description,
     countsOverridden: false,
     activePrior: defaultPrior,
-    priorSelectionStatus: 'provisional_experimental_assumption' as const,
-    priorSelectionLocked: false as const,
+    priorSelectionStatus: QTL_PRIOR_SELECTION_STATUS,
+    priorSelectionDecisionRef: QTL_PRIOR_SELECTION_DECISION_REF,
+    readOnlyPriorViewSwitchEnabled: true as const,
     priorSelectionNote: QTL_PRIOR_SELECTION_NOTE,
     disclaimer: QTL_DISCLAIMER,
     exchangeabilityDisclaimer: QTL_EXCHANGEABILITY_DISCLAIMER,
@@ -666,12 +672,14 @@ export function evaluateQtlMonitorStatic(params: QtlMonitorParams = {}): QtlMoni
 
   const jeffreysResult: QtlPriorResult = {
     ...jeffreys.result,
-    isProvisionalDefault: defaultPrior === 'jeffreys',
-    selectionStatus: 'provisional_experimental_assumption',
+    isDefaultPrior: true,
+    isActiveReference: defaultPrior === 'jeffreys',
+    selectionStatus: 'confirmed_default_prior',
   }
   const uniformResult: QtlPriorResult = {
     ...uniform.result,
-    isProvisionalDefault: defaultPrior === 'uniform',
+    isDefaultPrior: false,
+    isActiveReference: defaultPrior === 'uniform',
     selectionStatus: 'side_by_side_sensitivity_reference',
   }
   const activeResult = defaultPrior === 'jeffreys' ? jeffreysResult : uniformResult
@@ -801,7 +809,7 @@ export function renderQtlMonitorMarkdownStatic(
     `> **合成数据声明**：${document.disclaimer}`,
     `> **归档水印**：${document.watermark}`,
     `> **可换性假设声明**：${document.exchangeabilityDisclaimer}`,
-    `> **先验选型状态（可逆试验假设）**：${document.priorSelectionNote}`,
+    `> **先验选型口径（已确认）**：${document.priorSelectionNote}`,
     `> **演示分带与只读声明**：${document.demoBandDisclaimer}`,
     '',
     '## 1. 监查元数据与双存储隔离',
@@ -816,7 +824,8 @@ export function renderQtlMonitorMarkdownStatic(
     `- writesThresholds: ${document.writesThresholds ? 'true' : 'false'}`,
     `- activePrior: ${document.activePrior}`,
     `- priorSelectionStatus: ${document.priorSelectionStatus}`,
-    `- priorSelectionLocked: ${document.priorSelectionLocked ? 'true' : 'false'}`,
+    `- priorSelectionDecisionRef: ${document.priorSelectionDecisionRef}`,
+    `- readOnlyPriorViewSwitchEnabled: ${document.readOnlyPriorViewSwitchEnabled ? 'true' : 'false'}`,
   ]
 
   if (!document.hasApprovedProportionQtl || !document.threshold || !document.counts || !document.priors || !document.drift) {
@@ -863,7 +872,7 @@ export function renderQtlMonitorMarkdownStatic(
     '',
     '| 先验模型 | 先验参数 | 后验均值 | 后验标准差 | 终期越界概率 P_breach | 演示预测分带 | 状态说明 |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| ${jeffreys.label} | Beta(${jeffreys.alpha0}, ${jeffreys.beta0}) | ${jeffreys.posteriorMean.toFixed(4)} | ${jeffreys.posteriorSd.toFixed(4)} | ${jeffreys.breachProb.toFixed(4)} | ${jeffreys.predictiveBand} (${jeffreys.predictiveBandLabel}) | 可逆试验假设（待原评审线程定案） |`,
+    `| ${jeffreys.label} | Beta(${jeffreys.alpha0}, ${jeffreys.beta0}) | ${jeffreys.posteriorMean.toFixed(4)} | ${jeffreys.posteriorSd.toFixed(4)} | ${jeffreys.breachProb.toFixed(4)} | ${jeffreys.predictiveBand} (${jeffreys.predictiveBandLabel}) | 默认弱信息先验（已确认选型） |`,
     `| ${uniform.label} | Beta(${uniform.alpha0}, ${uniform.beta0}) | ${uniform.posteriorMean.toFixed(4)} | ${uniform.posteriorSd.toFixed(4)} | ${uniform.breachProb.toFixed(4)} | ${uniform.predictiveBand} (${uniform.predictiveBandLabel}) | 敏感度并列参照 |`,
     '',
     `- breachProbJeffreys: ${(document.breachProbJeffreys ?? 0).toFixed(4)}`,
@@ -903,8 +912,10 @@ export function isQtlMonitorDocument(value: unknown): value is QtlMonitorDocumen
     || value.writesThresholds !== false
     || value.physicalSeparationMaintained !== true
     || value.fellBackToRbqm !== false
-    || value.priorSelectionLocked !== false
-    || value.priorSelectionStatus !== 'provisional_experimental_assumption'
+    || value.readOnlyPriorViewSwitchEnabled !== true
+    || value.priorSelectionStatus !== QTL_PRIOR_SELECTION_STATUS
+    || typeof value.priorSelectionDecisionRef !== 'string'
+    || value.priorSelectionDecisionRef.length === 0
     || typeof value.studyId !== 'string'
     || !SYNTHETIC_STUDY_RE.test(value.studyId)
     || (value.sourceStore !== 'rbqm' && value.sourceStore !== 'ctq')
