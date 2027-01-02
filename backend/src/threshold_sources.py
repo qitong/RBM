@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from src.ctq.extractor import resolve_qtl_metric
 from src.rbqm.bound_threshold import resolve_bound_threshold
 from src.rbqm.service import RbqmError
 from src.rbqm.synthetic import initial_state
@@ -68,14 +69,26 @@ def _approved(version: dict[str, Any]) -> str | None:
     return version_id
 
 
+def _stored_qtl_metric(item: dict[str, Any]) -> str | None:
+    """Resolve the metric key on one persisted CtQ studyQtls entry.
+
+    Explicit ``metric`` keys are validated strictly (blank, null, padded, or
+    non-string values fail closed without fallback). Only legacy persisted
+    entries that omit the ``metric`` key entirely fall back deterministically
+    to their non-empty ``title`` field via ``resolve_qtl_metric``.
+    """
+    if "metric" in item:
+        return resolve_qtl_metric(None, item["metric"])
+    return resolve_qtl_metric(item.get("title"))
+
+
 def ctq_plan_column(risk: dict[str, Any], versions: list[dict[str, Any]]) -> dict[str, Any]:
     """Limits stored on this risk's approved CtQ plan, or a gap.
 
     The plan's studyCode must equal the risk's studyId. Another study's plan
     is not this risk's source. A site risk then uses the plan's existing
-    category join. A study risk uses a stored metric only when that field is
-    already on the plan rule. Zero or several rows is a gap, so this does not
-    pick one.
+    category join. A study risk matches a studyQtls rule by its resolved metric
+    contract. Zero or several rows is a gap, so this does not pick one.
     """
     found: list[dict[str, Any]] = []
     study_id = risk.get("studyId")
@@ -106,7 +119,12 @@ def ctq_plan_column(risk: dict[str, Any], versions: list[dict[str, Any]]) -> dic
             if not isinstance(metric, str) or not metric:
                 continue
             for item in version.get("studyQtls") or []:
-                if item.get("metric") != metric:
+                if not isinstance(item, dict):
+                    _incomplete("studyQtls")
+                stored_metric = _stored_qtl_metric(item)
+                if stored_metric is None:
+                    _incomplete("metric")
+                if stored_metric != metric:
                     continue
                 parsed = _complete(item)
                 if parsed is None:
@@ -333,10 +351,13 @@ def _ctq_rows(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
     for item in plan.get("studyQtls") or []:
         if not isinstance(item, dict):
             _incomplete("studyQtls")
+        metric = _stored_qtl_metric(item)
+        if metric is None:
+            _incomplete("metric")
         rows.append({
             "scope": "study_qtl",
             "category": _optional_text(item.get("rbmCategoryId")),
-            "metric": _require_key(item.get("metric"), "metric"),
+            "metric": metric,
             "candidateId": _optional_text(item.get("candidateId")),
             "thresholdId": None,
             "unit": _require_unit(item),

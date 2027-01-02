@@ -196,3 +196,100 @@ def test_unknown_risk_does_not_change_either_store():
     missing = client.get("/api/rbqm/risks/RSK-NOT-A-RISK/threshold-sources")
     assert missing.status_code == 404
     assert _snapshot() == before
+
+
+def test_approved_study_qtl_shows_both_sources_without_mutating_either_store():
+    risk = client.get("/api/rbqm/risks/RSK-QTL-001").json()["data"]["risk"]
+    extracted = client.post("/api/ctq/extract", json={"protocolText": _protocol_for(risk["studyId"])})
+    assert extracted.status_code == 200, extracted.text
+    draft = extracted.json()
+    saved = client.post(f"/api/ctq/drafts/{draft['draftId']}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": [
+            {
+                "candidateId": "KRI-01",
+                "accept": True,
+                "warningThreshold": 4,
+                "actionThreshold": 9,
+                "monitoringMethod": "CENTRAL_REVIEW",
+            },
+            {
+                "candidateId": "QTL-01",
+                "accept": True,
+                "warningThreshold": 3,
+                "actionThreshold": 6,
+                "monitoringMethod": "SYSTEM_CHECK",
+            },
+        ],
+    })
+    assert saved.status_code == 200, saved.text
+    version_id = saved.json()["version"]["versionId"]
+
+    before = _snapshot()
+    opened = client.get("/api/rbqm/risks/RSK-QTL-001/threshold-sources")
+    assert opened.status_code == 200, opened.text
+    assert _snapshot() == before
+
+    body = opened.json()["data"]
+    assert body["autoSelected"] is False
+    assert body["ctqPlanFile"] == {
+        "present": True,
+        "sourceLabel": "CtQ 计划文件",
+        "recordId": version_id,
+        "unit": "百分比",
+        "warningThreshold": 3.0,
+        "actionThreshold": 6.0,
+    }
+    assert body["rbqmThresholdVersion"]["present"] is True
+    assert body["rbqmThresholdVersion"]["unit"] == "proportion"
+    assert body["rbqmThresholdVersion"]["warningThreshold"] == 0.0625
+    assert body["rbqmThresholdVersion"]["actionThreshold"] == 0.125
+
+
+def test_single_risk_study_qtl_fails_closed_422_on_stored_malformed_or_blank_metric():
+    from src.ctq import service as ctq_service
+
+    risk = client.get("/api/rbqm/risks/RSK-QTL-001").json()["data"]["risk"]
+    extracted = client.post("/api/ctq/extract", json={"protocolText": _protocol_for(risk["studyId"])})
+    assert extracted.status_code == 200, extracted.text
+    draft = extracted.json()
+    saved = client.post(f"/api/ctq/drafts/{draft['draftId']}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": [
+            {
+                "candidateId": "QTL-01",
+                "accept": True,
+                "warningThreshold": 3,
+                "actionThreshold": 6,
+                "monitoringMethod": "SYSTEM_CHECK",
+            },
+        ],
+    })
+    assert saved.status_code == 200, saved.text
+    version_id = saved.json()["version"]["versionId"]
+
+    for bad_metric in ("", "   ", None, " important_pd_proportion ", 123):
+        ctq_service._STORE.versions[version_id]["studyQtls"][0]["metric"] = bad_metric
+        before = _snapshot()
+        opened = client.get("/api/rbqm/risks/RSK-QTL-001/threshold-sources")
+        assert opened.status_code == 422, (bad_metric, opened.text)
+        assert opened.json()["code"] == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+        assert _snapshot() == before
+
+    # Missing metric and missing title must also fail closed 422 (no fallback to candidateId).
+    ctq_service._STORE.versions[version_id]["studyQtls"][0].pop("metric")
+    ctq_service._STORE.versions[version_id]["studyQtls"][0]["title"] = "   "
+    before = _snapshot()
+    opened = client.get("/api/rbqm/risks/RSK-QTL-001/threshold-sources")
+    assert opened.status_code == 422, opened.text
+    assert opened.json()["code"] == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+    assert _snapshot() == before
+
+    # Legacy stored QTL lacking the metric key but having a valid title still resolves deterministically.
+    ctq_service._STORE.versions[version_id]["studyQtls"][0]["title"] = "全研究重要偏离比例"
+    before = _snapshot()
+    legacy_ok = client.get("/api/rbqm/risks/RSK-QTL-001/threshold-sources")
+    assert legacy_ok.status_code == 200, legacy_ok.text
+    assert legacy_ok.json()["data"]["ctqPlanFile"]["present"] is True
+    assert legacy_ok.json()["data"]["ctqPlanFile"]["warningThreshold"] == 3.0
+    assert _snapshot() == before

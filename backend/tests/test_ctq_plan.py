@@ -90,6 +90,7 @@ def test_approval_creates_a_new_version_with_operator_time_and_hash():
         "source": "approved_kri",
     }]
     assert version["studyQtls"][0]["candidateId"] == "QTL-01"
+    assert version["studyQtls"][0]["metric"] == "important_pd_proportion"
     assert "pdZScore" in str(client.get("/api/ctq/active").json()["riskFieldMap"])
 
     active_body = client.get("/api/ctq/active").json()
