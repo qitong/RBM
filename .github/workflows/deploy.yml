@@ -63,7 +63,15 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - run: npm ci
-      - run: npm run build
+      - name: Build synthetic static Pages bundle
+        env:
+          VITE_RBQM_STATIC_FALLBACK: "1"
+          VITE_BASE_PATH: "/RBM/"
+        run: npm run build
+
+      - name: Smoke test static Pages artifact
+        working-directory: ${{ github.workspace }}
+        run: node scripts/verify_pages_dist.mjs --dist frontend/dist --base /RBM/
 
       - name: Confirm main again before upload
         working-directory: ${{ github.workspace }}

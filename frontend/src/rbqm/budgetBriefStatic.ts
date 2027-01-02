@@ -1,5 +1,10 @@
 import { ApiError, apiGetStrict } from '../api/client'
 import {
+  isStaticFallbackEnabled,
+  shouldFallbackOnNetworkError,
+  shouldFallbackOnStaticHostResponse,
+} from '../api/staticFallback'
+import {
   DEFAULT_PRESET_SCENARIOS,
   MAX_DEMO_SIGNAL_BUDGET,
   SYNTHETIC_OPTIMIZER_STUDY_ID,
@@ -424,46 +429,57 @@ function unwrapBrief(payload: unknown): BudgetBrief {
 
 export async function fetchBudgetBrief(rawQuery: string): Promise<BudgetBriefEnvelope> {
   const path = `/api/rbqm/resource-optimizer/budget-brief?${rawQuery}`
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
 
-  if (!explicitStaticFallback) {
+  if (!isStaticFallbackEnabled()) {
     const raw = await apiGetStrict<unknown>(path)
     return { data: unwrapBrief(raw), fallbackActive: isRecord(raw) && raw.fallbackActive === true }
   }
 
+  let res: Response
   try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
-    const text = await res.text()
-    if (res.ok && text) {
-      const parsed = JSON.parse(text) as unknown
-      return { data: unwrapBrief(parsed), fallbackActive: isRecord(parsed) && parsed.fallbackActive === true }
-    }
-    if (res.status === 422 && text) throw new ApiError(422, text)
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'application/json' } })
   } catch (error) {
-    if (error instanceof ApiError && error.status === 422) throw error
+    if (shouldFallbackOnNetworkError(path)) {
+      return { data: evaluateBudgetBriefStatic(rawQuery), fallbackActive: true }
+    }
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
   }
-  return { data: evaluateBudgetBriefStatic(rawQuery), fallbackActive: true }
+  const text = await res.text()
+  if (res.ok && text) {
+    const parsed = JSON.parse(text) as unknown
+    return { data: unwrapBrief(parsed), fallbackActive: isRecord(parsed) && parsed.fallbackActive === true }
+  }
+  if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+    return { data: evaluateBudgetBriefStatic(rawQuery), fallbackActive: true }
+  }
+  throw new ApiError(res.status, text || res.statusText)
 }
 
 export async function fetchBudgetBriefMarkdown(rawQuery: string, document: BudgetBrief): Promise<string> {
-  const explicitStaticFallback = import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
   const base = (import.meta.env.VITE_API_BASE_URL ?? '').toString()
   const path = `/api/rbqm/resource-optimizer/budget-brief?${rawQuery}${rawQuery.includes('format=') ? '' : '&format=markdown'}`
-  if (!explicitStaticFallback) {
+  if (!isStaticFallbackEnabled()) {
     const res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown' } })
     const text = await res.text()
     if (!res.ok) throw new ApiError(res.status, text || res.statusText)
     return text
   }
+  let res: Response
   try {
-    const res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown' } })
-    const text = await res.text()
-    if (res.ok && text.includes(NON_CLINICAL_DISCLAIMER)) return text
-    if (res.status === 422 && text) throw new ApiError(422, text)
+    res = await fetch(`${base}${path}`, { headers: { Accept: 'text/markdown' } })
   } catch (error) {
-    if (error instanceof ApiError && error.status === 422) throw error
+    if (shouldFallbackOnNetworkError(path)) {
+      const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+      return renderBudgetBriefMarkdown(document, exportedAt)
+    }
+    throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
   }
-  const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-  return renderBudgetBriefMarkdown(document, exportedAt)
+  const text = await res.text()
+  if (res.ok && text.includes(NON_CLINICAL_DISCLAIMER)) return text
+  if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+    const exportedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+    return renderBudgetBriefMarkdown(document, exportedAt)
+  }
+  throw new ApiError(res.status, text || res.statusText)
 }

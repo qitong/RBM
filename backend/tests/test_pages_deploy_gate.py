@@ -150,3 +150,6 @@ def test_workflows_keep_the_gate_contract():
     assert deploy.count("pages_deploy_gate.py assert-main") == 3
     assert "ref: ${{ needs.gate.outputs.sha }}" in deploy
     assert "actions/deploy-pages@v4" in deploy
+    assert 'VITE_RBQM_STATIC_FALLBACK: "1"' in deploy
+    assert "verify_pages_dist.mjs" in deploy
+    assert "VITE_RBQM_STATIC_FALLBACK" not in ci
