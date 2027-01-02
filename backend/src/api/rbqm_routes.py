@@ -6,6 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from src.api.http_contracts import accepts_markdown, query_segments, raw_query
 
 from src.rbqm.budget_brief import (
     budget_brief_filename,
@@ -33,8 +34,8 @@ from src.rbqm.service import RbqmError, envelope, get_store
 from src.rbqm.synthetic import DISCLAIMER
 
 _EXPORT_FORMATS = frozenset({"json", "markdown"})
-_SUMMARY_QUERY_KEYS = frozenset({"studyId", "format"})
-_EXPORT_QUERY_KEYS = frozenset({"format"})
+_SUMMARY_QUERY_KEYS = frozenset({"studyId", "format", "raw"})
+_EXPORT_QUERY_KEYS = frozenset({"format", "raw"})
 _CAPA_EVIDENCE_QUERY_KEYS = frozenset({"studyId", "readiness", "format"})
 
 router = APIRouter()
@@ -89,10 +90,7 @@ class ConfirmCandidateIn(BaseModel):
 
 
 def _scope_query_string(request: Request) -> str:
-    raw = request.scope.get("query_string", b"")
-    if isinstance(raw, bytes):
-        return raw.decode("latin-1")
-    return ""
+    return raw_query(request)
 
 
 def _parse_literal_export_query(
@@ -102,27 +100,27 @@ def _parse_literal_export_query(
     malformed_code: str,
     malformed_message: str,
     unknown_message: str,
-) -> tuple[str, str | None]:
+) -> tuple[str | None, str | None]:
     """Accept only unencoded literal keys and literal format values.
 
     Starlette decodes ``request.query_params`` before the handler runs, so a
     check on the decoded map treats ``%6darkdown`` as ``markdown``. This reads
     ``scope["query_string"]`` before that decoding.
     """
-    raw_query = _scope_query_string(request)
-    if raw_query == "":
-        return "json", None
-    segments = raw_query.split("&")
-    if any(not seg or "=" not in seg for seg in segments):
+    segments = query_segments(request)
+    if segments == []:
+        return None, None
+    if segments is None:
         raise RbqmError(422, malformed_code, malformed_message)
     seen: dict[str, str] = {}
-    for segment in segments:
-        key, value = segment.split("=", 1)
+    for key, value in segments:
         if "%" in key or "+" in key or key not in allowed:
             raise RbqmError(422, "UNKNOWN_QUERY_PARAM", unknown_message)
         if key in seen:
             if key == "format":
                 raise RbqmError(422, "DUPLICATE_FORMAT", "不支持重复传入多个 format 参数，请求已拒绝。")
+            if key == "raw":
+                raise RbqmError(422, "DUPLICATE_RAW", "不支持重复传入多个 raw 参数，请求已拒绝。")
             raise RbqmError(
                 422,
                 "MULTIPLE_STUDY_FILTERS",
@@ -134,6 +132,8 @@ def _parse_literal_export_query(
                 "INVALID_EXPORT_FORMAT",
                 "format 仅支持字面量 json 或 markdown，非法参数已拒绝。",
             )
+        if key == "raw" and value not in {"0", "1"}:
+            raise RbqmError(422, "INVALID_RAW", "raw 仅支持字面量 0 或 1，非法参数已拒绝。")
         if key == "studyId" and ("%" in value or "+" in value):
             raise RbqmError(
                 422,
@@ -141,7 +141,14 @@ def _parse_literal_export_query(
                 "仅允许汇总 SYN-* 完全合成研究复盘，非合成或格式非法研究号已拒绝。",
             )
         seen[key] = value
-    return seen.get("format", "json"), seen.get("studyId")
+    if seen.get("format") == "json" and seen.get("raw") == "1":
+        raise RbqmError(422, "CONFLICTING_EXPORT_FORMAT", "format=json 与 raw=1 不可同时使用。")
+    return seen.get("format"), seen.get("studyId")
+
+
+def _wants_raw_markdown(request: Request, selected_format: str | None) -> bool:
+    raw = request.query_params.get("raw")
+    return raw == "1" or (raw is None and selected_format != "json" and accepts_markdown(request))
 
 
 def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str | None]:
@@ -151,16 +158,14 @@ def _parse_capa_evidence_query(request: Request) -> tuple[str, str | None, str |
     repeated readiness values are an intersection. The same readiness value
     twice is rejected.
     """
-    raw_query = _scope_query_string(request)
-    if raw_query == "":
+    segments = query_segments(request)
+    if segments == []:
         return "json", None, None
-    segments = raw_query.split("&")
-    if any(not seg or "=" not in seg for seg in segments):
+    if segments is None:
         raise RbqmError(422, "INVALID_CAPA_EVIDENCE_QUERY", "CAPA 闭环证据查询参数格式非法，已拒绝请求。")
     seen: dict[str, str] = {}
     readiness_values: list[str] = []
-    for segment in segments:
-        key, value = segment.split("=", 1)
+    for key, value in segments:
         if "%" in key or "+" in key or key not in _CAPA_EVIDENCE_QUERY_KEYS:
             raise RbqmError(
                 422,
@@ -504,15 +509,18 @@ def review_summary(request: Request, studyId: str | None = None):
             allowed=_SUMMARY_QUERY_KEYS,
             malformed_code="INVALID_REVIEW_SUMMARY_QUERY",
             malformed_message="复盘汇总查询参数格式非法，已拒绝请求。",
-            unknown_message="复盘汇总仅支持可选单值 studyId 与可选单值 format 参数，未知查询参数已拒绝。",
+            unknown_message="复盘汇总仅支持可选单值 studyId、format 与 raw 参数，未知查询参数已拒绝。",
         )
         summary = get_store().review_summary(study_id=selected_study)
-        if selected_format == "json":
+        if selected_format != "markdown" and not _wants_raw_markdown(request, selected_format):
             return envelope(summary)
         exported_at = _utc_export_stamp()
         scope = summary.get("studyFilter") or "ALL"
         filename = f"rbm-synthetic-review-gap-checklist-{_safe_export_token(str(scope))}.md"
         markdown = render_review_summary_markdown(summary, exported_at=exported_at)
+        if _wants_raw_markdown(request, selected_format):
+            return Response(content=markdown, media_type="text/markdown; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="{filename}"'})
         return JSONResponse(
             status_code=200,
             content={
@@ -552,17 +560,11 @@ def list_reviews(
     evidenceGapCode: str | None = None,
 ):
     _ = (studyId, siteId, hasEvidenceGap, evidenceGapCode)
-    raw_query = request.url.query
     items = list(request.query_params.multi_items())
     try:
-        if raw_query:
-            segments = raw_query.split("&")
-            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
-                raise RbqmError(
-                    422,
-                    "INVALID_REVIEW_LIST_QUERY",
-                    "复盘筛选查询参数格式非法，已拒绝请求。",
-                )
+        segments = query_segments(request)
+        if segments is None or len(segments) != len(items):
+            raise RbqmError(422, "INVALID_REVIEW_LIST_QUERY", "复盘筛选查询参数格式非法，已拒绝请求。")
         for key, _val in items:
             if key not in _REVIEW_LIST_ALLOWED_PARAMS:
                 raise RbqmError(
@@ -620,7 +622,7 @@ def export_review_pack(subject_id: str, request: Request):
             allowed=_EXPORT_QUERY_KEYS,
             malformed_code="INVALID_REVIEW_EXPORT_QUERY",
             malformed_message="复盘导出查询参数格式非法，已拒绝请求。",
-            unknown_message="复盘导出仅支持可选单值 format 参数，未知查询参数已拒绝。",
+            unknown_message="复盘导出仅支持可选单值 format 与 raw 参数，未知查询参数已拒绝。",
         )
         _reject_encoded_export_subject(request, subject_id)
         _reject_dirty_subject_id(subject_id)
@@ -628,7 +630,7 @@ def export_review_pack(subject_id: str, request: Request):
     except RbqmError as error:
         return _fail(error)
     safe_name = _safe_export_token(str(exported["subjectId"]))
-    if selected_format == "json":
+    if selected_format != "markdown" and not _wants_raw_markdown(request, selected_format):
         return JSONResponse(
             status_code=200,
             content=exported,
@@ -638,6 +640,9 @@ def export_review_pack(subject_id: str, request: Request):
         )
     filename = f"rbqm-review-{safe_name}.md"
     markdown = render_review_markdown(exported)
+    if _wants_raw_markdown(request, selected_format):
+        return Response(content=markdown, media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     return JSONResponse(
         status_code=200,
         content={
@@ -695,7 +700,7 @@ def confirm_study_candidate(candidate_id: str, body: ConfirmCandidateIn):
 @router.get("/api/rbqm/resource-optimizer/budget-brief")
 def resource_optimizer_budget_brief(request: Request):
     try:
-        selected_format, spec = parse_budget_brief_query(_scope_query_string(request))
+        selected_format, spec = parse_budget_brief_query(raw_query(request))
         document = build_budget_brief(spec)
         if selected_format == "json":
             return envelope(document)

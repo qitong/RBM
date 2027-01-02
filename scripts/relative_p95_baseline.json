@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "provisionalExperimentalAssumption": true,
+  "runner": "ubuntu-latest",
+  "calibratedFromCiRun": "53285880357",
+  "seed": 42,
+  "sites": 100,
+  "risks": 500,
+  "warmupsPerRound": 10,
+  "rounds": 3,
+  "baselineRoundsMs": [9.352769999999566, 6.652928999997698, 6.508238999998639],
+  "baselineP95Ms": 6.652928999997698
+}
