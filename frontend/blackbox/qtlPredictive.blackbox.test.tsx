@@ -17,6 +17,8 @@ import {
   QTL_PRIOR_SELECTION_DECISION_REF,
   QTL_PRIOR_SELECTION_NOTE,
   QTL_PRIOR_SELECTION_STATUS,
+  renderQtlMonitorMarkdownStatic,
+  type QtlMonitorDocument,
 } from '../src/rbqm/qtlPredictiveStatic'
 
 const REPO = path.resolve(import.meta.dirname, '../..')
@@ -281,7 +283,8 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     expect(screen.getByTestId('qtl-post-sd-jeffreys')).toHaveTextContent('0.0315')
     expect(screen.getByTestId('qtl-mstar-value')).toHaveTextContent('25')
     expect(screen.getByTestId('qtl-kstar-value')).toHaveTextContent('14')
-    expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('检出显著时间漂移')
+    expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('检出显著时间漂移（后半程上升，|z| > 2.0）')
+    expect(screen.getByTestId('qtl-drift-badge')).toHaveAttribute('data-drift-state', 'drift_upward')
     expect(screen.getByTestId('qtl-drift-z')).toHaveTextContent('+2.2372')
     expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('默认采用 Jeffreys Beta(0.5, 0.5)')
     expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('msg_01MBB20C8W4EHN2EKTS9DJKF7P')
@@ -289,11 +292,13 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     expect(document.body.textContent).not.toContain('尚无最终定案')
     expect(document.body.textContent).not.toContain('可逆试验假设')
 
-    // Scenario B
+    // Scenario B (available=true, no drift -> keeps green no_drift badge)
     fireEvent.click(screen.getByTestId('qtl-scenario-SYN-QTL-EARLY-B'))
     await waitFor(() => {
       expect(screen.getByTestId('qtl-breach-prob-jeffreys')).toHaveTextContent('0.3261')
     })
+    expect(screen.getByTestId('qtl-drift-badge')).toHaveAttribute('data-drift-state', 'no_drift')
+    expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('未检出显著时间漂移（|z| ≤ 2.0）')
     expect(screen.getByTestId('qtl-breach-prob-uniform')).toHaveTextContent('0.3898')
     expect(screen.getByTestId('qtl-sensitivity-delta')).toHaveTextContent('+0.0637')
 
@@ -378,8 +383,46 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     expect(mdText).toContain('breachProbJeffreys: 0.2953')
     expect(mdText).toContain('breachProbUniform: 0.3252')
     expect(mdText).toContain('driftZ: 2.2372')
+    expect(mdText).toContain('- countsOverridden: false')
+    expect(mdText).toContain('- driftAvailable: true')
     expect(mdText).not.toContain('尚无最终定案')
     expect(mdText).not.toContain('可逆试验假设')
+
+    // Verify exact byte-for-byte Python vs TS Markdown renderer parity for default AND countsOverridden=true
+    const liveDefaultJson = await sendApi(
+      port,
+      'GET',
+      '/api/rbqm/qtl-monitor?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A',
+    )
+    const liveDefaultMd = await sendApi(
+      port,
+      'GET',
+      '/api/rbqm/qtl-monitor/export?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A&format=markdown',
+    )
+    const defaultExportedAt = liveDefaultMd.text.match(/^- exportedAt: (.+)$/m)?.[1] ?? ''
+    expect(defaultExportedAt).not.toBe('')
+    expect(liveDefaultMd.text).toBe(
+      renderQtlMonitorMarkdownStatic(liveDefaultJson.json?.data as QtlMonitorDocument, defaultExportedAt),
+    )
+
+    const liveOverrideJson = await sendApi(
+      port,
+      'GET',
+      '/api/rbqm/qtl-monitor?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A&observedEvents=10&evaluatedSubjects=80',
+    )
+    const liveOverrideMd = await sendApi(
+      port,
+      'GET',
+      '/api/rbqm/qtl-monitor/export?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A&observedEvents=10&evaluatedSubjects=80&format=markdown',
+    )
+    const overrideExportedAt = liveOverrideMd.text.match(/^- exportedAt: (.+)$/m)?.[1] ?? ''
+    expect(overrideExportedAt).not.toBe('')
+    expect(liveOverrideMd.text).toContain('- countsOverridden: true')
+    expect(liveOverrideMd.text).toContain('已由自定义查询参数覆盖计数，非默认情景原始计数')
+    expect(liveOverrideMd.text).toContain('- driftAvailable: false')
+    expect(liveOverrideMd.text).toBe(
+      renderQtlMonitorMarkdownStatic(liveOverrideJson.json?.data as QtlMonitorDocument, overrideExportedAt),
+    )
 
     // Switch to sourceStore=ctq before any CtQ approval -> explicit empty state, zero fallback to RBQM
     fireEvent.click(screen.getByTestId('qtl-source-ctq'))

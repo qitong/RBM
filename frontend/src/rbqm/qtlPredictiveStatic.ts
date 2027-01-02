@@ -530,6 +530,68 @@ export function qtlMonitorFilename(
   return `rbm-synthetic-qtl-monitor-${safe(studyId)}-${safe(sourceStore)}-${safe(scenarioId)}.${ext}`
 }
 
+export function computeTemporalDriftStatic(
+  stageHalves: QtlStageHalves | null,
+  evaluatedSubjects: number,
+): QtlDriftDiagnostics {
+  if (stageHalves === null || evaluatedSubjects === 0) {
+    return {
+      available: false,
+      temporalDriftDetected: false,
+      driftZ: null,
+      zThreshold: 2.0,
+      earlyEvents: null,
+      earlyEvaluated: null,
+      earlyRate: null,
+      lateEvents: null,
+      lateEvaluated: null,
+      lateRate: null,
+      interpretation: '尚无已评价受试者或未提供前后半程分段计数，暂不进行时间漂移检验。',
+    }
+  }
+
+  const { earlyEvents, earlyEvaluated, lateEvents, lateEvaluated } = stageHalves
+  const p1 = earlyEvents / earlyEvaluated
+  const p2 = lateEvents / lateEvaluated
+  const pPool = (earlyEvents + lateEvents) / (earlyEvaluated + lateEvaluated)
+  const se = Math.sqrt(pPool * (1 - pPool) * (1 / earlyEvaluated + 1 / lateEvaluated))
+  const zExact = se === 0 ? 0 : (p2 - p1) / se
+  const driftDetected = Math.abs(zExact) > 2.0
+  const driftZ = roundTo(zExact, 4)
+
+  let interpretation: string
+  if (driftDetected) {
+    const direction = zExact > 0 ? '后半程上升' : '后半程下降'
+    const followUp =
+      zExact > 0
+        ? '提示可换性假设可能受损，请人工核查近期偏离恶化或方案变化。'
+        : '提示可换性假设可能受损，请人工核查是否属实际改善、延迟上报/裁决积压或方案变化。'
+    interpretation =
+      `检出显著时间漂移（${direction}，z_drift = ${zExact >= 0 ? '+' : ''}${zExact.toFixed(4)}，|z| > 2.0）：`
+      + `前半程 ${earlyEvents}/${earlyEvaluated}（${(p1 * 100).toFixed(1)}%）对比后半程 `
+      + `${lateEvents}/${lateEvaluated}（${(p2 * 100).toFixed(1)}%），${followUp}`
+  } else {
+    interpretation =
+      `未检出显著两阶段时间漂移（z_drift = ${zExact >= 0 ? '+' : ''}${zExact.toFixed(4)}，|z| ≤ 2.0）：`
+      + `前半程 ${earlyEvents}/${earlyEvaluated}（${(p1 * 100).toFixed(1)}%）对比后半程 `
+      + `${lateEvents}/${lateEvaluated}（${(p2 * 100).toFixed(1)}%）。`
+  }
+
+  return {
+    available: true,
+    temporalDriftDetected: driftDetected,
+    driftZ,
+    zThreshold: 2.0,
+    earlyEvents,
+    earlyEvaluated,
+    earlyRate: roundTo(p1, 4),
+    lateEvents,
+    lateEvaluated,
+    lateRate: roundTo(p2, 4),
+    interpretation,
+  }
+}
+
 export function evaluateQtlMonitorStatic(params: QtlMonitorParams = {}): QtlMonitorDocument {
   const studyId = params.studyId ?? QTL_DEFAULT_STUDY_ID
   const sourceStore = params.sourceStore ?? QTL_DEFAULT_SOURCE_STORE
@@ -697,30 +759,7 @@ export function evaluateQtlMonitorStatic(params: QtlMonitorParams = {}): QtlMoni
         ? 'secondary_limit_breached'
         : 'within_secondary_limit'
 
-  const { earlyEvents, earlyEvaluated, lateEvents, lateEvaluated } = scenario.stageHalves
-  const p1 = earlyEvents / earlyEvaluated
-  const p2 = lateEvents / lateEvaluated
-  const pPool = (earlyEvents + lateEvents) / (earlyEvaluated + lateEvaluated)
-  const se = Math.sqrt(pPool * (1 - pPool) * (1 / earlyEvaluated + 1 / lateEvaluated))
-  const zExact = se === 0 ? 0 : (p2 - p1) / se
-  const driftDetected = Math.abs(zExact) > 2.0
-  const driftZ = roundTo(zExact, 4)
-
-  const drift: QtlDriftDiagnostics = {
-    available: true,
-    temporalDriftDetected: driftDetected,
-    driftZ,
-    zThreshold: 2.0,
-    earlyEvents,
-    earlyEvaluated,
-    earlyRate: roundTo(p1, 4),
-    lateEvents,
-    lateEvaluated,
-    lateRate: roundTo(p2, 4),
-    interpretation: driftDetected
-      ? `检出显著时间漂移（${zExact > 0 ? '后半程上升' : '后半程下降'}，z_drift = ${zExact >= 0 ? '+' : ''}${zExact.toFixed(4)}，|z| > 2.0）：前半程 ${earlyEvents}/${earlyEvaluated}（${(p1 * 100).toFixed(1)}%）对比后半程 ${lateEvents}/${lateEvaluated}（${(p2 * 100).toFixed(1)}%），提示可换性假设可能受损，请人工核查近期偏离恶化或方案变化。`
-      : `未检出显著两阶段时间漂移（z_drift = ${zExact >= 0 ? '+' : ''}${zExact.toFixed(4)}，|z| ≤ 2.0）：前半程 ${earlyEvents}/${earlyEvaluated}（${(p1 * 100).toFixed(1)}%）对比后半程 ${lateEvents}/${lateEvaluated}（${(p2 * 100).toFixed(1)}%）。`,
-  }
+  const drift = computeTemporalDriftStatic(scenario.stageHalves, n)
 
   return {
     ...baseMeta,
@@ -799,10 +838,18 @@ export function evaluateQtlMonitorStatic(params: QtlMonitorParams = {}): QtlMoni
   }
 }
 
+function formatPyFloat(value: number): string {
+  return Number.isInteger(value) ? value.toFixed(1) : String(value)
+}
+
 export function renderQtlMonitorMarkdownStatic(
   document: QtlMonitorDocument,
   exportedAt: string,
 ): string {
+  const countsOverridden = document.countsOverridden === true
+  const scenarioLine = countsOverridden
+    ? `- scenarioId: ${document.scenarioId} (${document.scenarioLabel}；已由自定义查询参数覆盖计数，非默认情景原始计数)`
+    : `- scenarioId: ${document.scenarioId} (${document.scenarioLabel})`
   const lines = [
     `# 研究级 QTL 二级预警限与确定性 Beta-Binomial 后验预测越界监查归档（${document.studyId}）`,
     '',
@@ -816,7 +863,8 @@ export function renderQtlMonitorMarkdownStatic(
     `- exportedAt: ${exportedAt}`,
     `- studyId: ${document.studyId}`,
     `- sourceStore: ${document.sourceStore} (${document.sourceStoreLabel})`,
-    `- scenarioId: ${document.scenarioId} (${document.scenarioLabel})`,
+    scenarioLine,
+    `- countsOverridden: ${countsOverridden ? 'true' : 'false'}`,
     `- hasApprovedProportionQtl: ${document.hasApprovedProportionQtl ? 'true' : 'false'}`,
     `- physicalSeparationMaintained: ${document.physicalSeparationMaintained ? 'true' : 'false'}`,
     `- fellBackToRbqm: ${document.fellBackToRbqm ? 'true' : 'false'}`,
@@ -861,7 +909,7 @@ export function renderQtlMonitorMarkdownStatic(
     `- evaluatedSubjects (n): ${counts.evaluatedSubjects}`,
     `- plannedTotalSubjects (N_total): ${counts.plannedTotalSubjects}`,
     `- remainingSubjectsNRem (N_rem): ${counts.remainingSubjects}`,
-    `- enrollmentProgressPct: ${counts.enrollmentProgressPct}%`,
+    `- enrollmentProgressPct: ${formatPyFloat(counts.enrollmentProgressPct)}%`,
     `- observedRate: ${observedRateText}`,
     `- priorOnlyMode: ${document.priorOnlyMode ? 'true' : 'false'}`,
     `- minBreachEventsMStar (M*): ${document.minBreachEventsMStar}`,
@@ -872,8 +920,8 @@ export function renderQtlMonitorMarkdownStatic(
     '',
     '| 先验模型 | 先验参数 | 后验均值 | 后验标准差 | 终期越界概率 P_breach | 演示预测分带 | 状态说明 |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| ${jeffreys.label} | Beta(${jeffreys.alpha0}, ${jeffreys.beta0}) | ${jeffreys.posteriorMean.toFixed(4)} | ${jeffreys.posteriorSd.toFixed(4)} | ${jeffreys.breachProb.toFixed(4)} | ${jeffreys.predictiveBand} (${jeffreys.predictiveBandLabel}) | 默认弱信息先验（已确认选型） |`,
-    `| ${uniform.label} | Beta(${uniform.alpha0}, ${uniform.beta0}) | ${uniform.posteriorMean.toFixed(4)} | ${uniform.posteriorSd.toFixed(4)} | ${uniform.breachProb.toFixed(4)} | ${uniform.predictiveBand} (${uniform.predictiveBandLabel}) | 敏感度并列参照 |`,
+    `| ${jeffreys.label} | Beta(${formatPyFloat(jeffreys.alpha0)}, ${formatPyFloat(jeffreys.beta0)}) | ${jeffreys.posteriorMean.toFixed(4)} | ${jeffreys.posteriorSd.toFixed(4)} | ${jeffreys.breachProb.toFixed(4)} | ${jeffreys.predictiveBand} (${jeffreys.predictiveBandLabel}) | 默认弱信息先验（已确认选型） |`,
+    `| ${uniform.label} | Beta(${formatPyFloat(uniform.alpha0)}, ${formatPyFloat(uniform.beta0)}) | ${uniform.posteriorMean.toFixed(4)} | ${uniform.posteriorSd.toFixed(4)} | ${uniform.breachProb.toFixed(4)} | ${uniform.predictiveBand} (${uniform.predictiveBandLabel}) | 敏感度并列参照 |`,
     '',
     `- breachProbJeffreys: ${(document.breachProbJeffreys ?? 0).toFixed(4)}`,
     `- breachProbUniform: ${(document.breachProbUniform ?? 0).toFixed(4)}`,
@@ -885,9 +933,10 @@ export function renderQtlMonitorMarkdownStatic(
     `- predictiveBandUniform: ${document.predictiveBandUniform}`,
     '',
     '## 4. 两阶段时间漂移诊断（可换性核查）',
+    `- driftAvailable: ${drift.available ? 'true' : 'false'}`,
     `- temporalDriftDetected: ${drift.temporalDriftDetected ? 'true' : 'false'}`,
     `- driftZ: ${driftZText}`,
-    `- zThreshold: ${drift.zThreshold}`,
+    `- zThreshold: ${formatPyFloat(drift.zThreshold)}`,
   )
   if (drift.available && drift.earlyRate !== null && drift.lateRate !== null) {
     lines.push(

@@ -17,6 +17,7 @@ import {
   QTL_PRIOR_SELECTION_NOTE,
   QTL_PRIOR_SELECTION_STATUS,
   computeMinBreachEventsExact,
+  computeTemporalDriftStatic,
   evaluateQtlMonitorStatic,
   isQtlStaticFallbackFlagEnabled,
   renderQtlMonitorMarkdownStatic,
@@ -321,7 +322,8 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     expect(screen.getByTestId('qtl-breach-prob-uniform')).toHaveTextContent('0.3252')
     expect(screen.getByTestId('qtl-post-mean-jeffreys')).toHaveTextContent('0.1139')
     expect(screen.getByTestId('qtl-post-sd-jeffreys')).toHaveTextContent('0.0315')
-    expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('检出显著时间漂移')
+    expect(screen.getByTestId('qtl-drift-badge')).toHaveTextContent('检出显著时间漂移（后半程上升，|z| > 2.0）')
+    expect(screen.getByTestId('qtl-drift-badge')).toHaveAttribute('data-drift-state', 'drift_upward')
     expect(screen.getByTestId('qtl-drift-z')).toHaveTextContent('+2.2372')
     expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('默认采用 Jeffreys Beta(0.5, 0.5)')
     expect(screen.getByTestId('qtl-prior-selection-banner')).toHaveTextContent('msg_01MBB20C8W4EHN2EKTS9DJKF7P')
@@ -441,5 +443,125 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
       expect(dl.downloads).toHaveLength(1)
     })
     expect(screen.queryByTestId('qtl-export-error')).toBeNull()
+  })
+
+  it('D-01/D-02/D-05 regressions: downward drift copy & amber badge, unavailable neutral badge, and countsOverridden Markdown', async () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => undefined)
+
+    // D-01: TS static mirror matches Python verbatim on upward vs downward drift
+    const upDrift = computeTemporalDriftStatic(
+      { earlyEvents: 2, earlyEvaluated: 50, lateEvents: 9, lateEvaluated: 50 },
+      100,
+    )
+    expect(upDrift.available).toBe(true)
+    expect(upDrift.temporalDriftDetected).toBe(true)
+    expect(upDrift.driftZ).toBe(2.2372)
+    expect(upDrift.interpretation).toBe(
+      '检出显著时间漂移（后半程上升，z_drift = +2.2372，|z| > 2.0）：前半程 2/50（4.0%）对比后半程 9/50（18.0%），提示可换性假设可能受损，请人工核查近期偏离恶化或方案变化。',
+    )
+
+    const downDrift = computeTemporalDriftStatic(
+      { earlyEvents: 12, earlyEvaluated: 50, lateEvents: 1, lateEvaluated: 50 },
+      100,
+    )
+    expect(downDrift.available).toBe(true)
+    expect(downDrift.temporalDriftDetected).toBe(true)
+    expect(downDrift.driftZ).toBe(-3.2709)
+    expect(downDrift.interpretation).not.toContain('近期偏离恶化')
+    expect(downDrift.interpretation).toBe(
+      '检出显著时间漂移（后半程下降，z_drift = -3.2709，|z| > 2.0）：前半程 12/50（24.0%）对比后半程 1/50（2.0%），提示可换性假设可能受损，请人工核查是否属实际改善、延迟上报/裁决积压或方案变化。',
+    )
+
+    const unavailDrift = computeTemporalDriftStatic(null, 80)
+    expect(unavailDrift.available).toBe(false)
+    expect(unavailDrift.temporalDriftDetected).toBe(false)
+    expect(unavailDrift.driftZ).toBeNull()
+
+    // D-05: TS static Markdown renderer emits countsOverridden=false vs true + override annotation + driftAvailable
+    const baseDoc = evaluateQtlMonitorStatic({ scenarioId: 'SYN-QTL-INTERIM-A' })
+    const defaultMd = renderQtlMonitorMarkdownStatic(baseDoc, '2027-01-02T13:30:00Z')
+    expect(defaultMd).toContain('- countsOverridden: false')
+    expect(defaultMd).toContain('- driftAvailable: true')
+    expect(defaultMd).not.toContain('已由自定义查询参数覆盖计数')
+
+    const overriddenDoc = {
+      ...baseDoc,
+      countsOverridden: true,
+      temporalDriftDetected: false,
+      driftZ: null,
+      drift: unavailDrift,
+    }
+    const overriddenMd = renderQtlMonitorMarkdownStatic(overriddenDoc, '2027-01-02T13:30:00Z')
+    expect(overriddenMd).toContain('- countsOverridden: true')
+    expect(overriddenMd).toContain('已由自定义查询参数覆盖计数，非默认情景原始计数')
+    expect(overriddenMd).toContain('- driftAvailable: false')
+
+    // D-01 UI: downward drift renders amber badge (NOT red upward badge, NOT 近期偏离恶化)
+    const downwardDoc = {
+      ...baseDoc,
+      temporalDriftDetected: true,
+      driftZ: downDrift.driftZ,
+      drift: downDrift,
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            isSynthetic: true,
+            dataSourceMode: 'synthetic',
+            disclaimer: QTL_DISCLAIMER,
+            fallbackActive: false,
+            data: downwardDoc,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    )
+
+    const { unmount } = renderWithQuery(<QtlPredictiveMonitor />)
+    await waitFor(() => {
+      expect(screen.getByTestId('qtl-drift-badge')).toHaveAttribute('data-drift-state', 'drift_downward')
+    })
+    const downBadge = screen.getByTestId('qtl-drift-badge')
+    expect(downBadge).toHaveTextContent('检出显著时间漂移（后半程下降，|z| > 2.0）')
+    expect(downBadge.style.backgroundColor).toBe('rgb(254, 243, 199)')
+    expect(screen.getByTestId('qtl-drift-panel').textContent).not.toContain('近期偏离恶化')
+    unmount()
+
+    // D-02 UI: drift.available === false renders neutral grey badge & print sheet (NEVER green 未检出显著时间漂移)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            isSynthetic: true,
+            dataSourceMode: 'synthetic',
+            disclaimer: QTL_DISCLAIMER,
+            fallbackActive: false,
+            data: overriddenDoc,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    )
+
+    renderWithQuery(<QtlPredictiveMonitor />)
+    await waitFor(() => {
+      expect(screen.getByTestId('qtl-drift-badge')).toHaveAttribute('data-drift-state', 'unavailable')
+    })
+    const unavailBadge = screen.getByTestId('qtl-drift-badge')
+    expect(unavailBadge).toHaveTextContent('未执行时间漂移检验（缺少分段计数）')
+    expect(unavailBadge).not.toHaveTextContent('未检出显著时间漂移')
+    expect(unavailBadge.style.backgroundColor).toBe('rgb(243, 244, 246)')
+
+    fireEvent.click(screen.getByTestId('qtl-print-view'))
+    expect(printSpy).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('qtl-print-sheet')).toHaveTextContent('已由自定义查询参数覆盖计数')
+    expect(screen.getByTestId('qtl-print-drift-summary')).toHaveTextContent(
+      'available=false · 未执行时间漂移检验（缺少分段计数） · driftZ=null',
+    )
   })
 })

@@ -336,15 +336,52 @@ class TestExactMathEngine:
             assert exc.value.status == 422
             assert exc.value.code == expected_code
 
-    def test_temporal_drift_validation_and_negative_direction(self):
-        # Reverse direction (early high 9/50 vs late low 2/50) also triggers |z| > 2.0
+    def test_temporal_drift_validation_and_direction_specific_copy(self):
+        # D-01 positive: upward drift (2/50 -> 9/50, z = +2.2372) keeps worsening review prompt
+        up = compute_temporal_drift(
+            observed_events=11,
+            evaluated_subjects=100,
+            stage_halves={"earlyEvents": 2, "earlyEvaluated": 50, "lateEvents": 9, "lateEvaluated": 50},
+        )
+        assert up["available"] is True
+        assert up["temporalDriftDetected"] is True
+        assert up["driftZ"] == 2.2372
+        assert "后半程上升" in up["interpretation"]
+        assert "请人工核查近期偏离恶化或方案变化。" in up["interpretation"]
+
+        # D-01 negative: downward drift (9/50 -> 2/50 and 12/50 -> 1/50) MUST NOT say 近期偏离恶化
         rev = compute_temporal_drift(
             observed_events=11,
             evaluated_subjects=100,
             stage_halves={"earlyEvents": 9, "earlyEvaluated": 50, "lateEvents": 2, "lateEvaluated": 50},
         )
+        assert rev["available"] is True
         assert rev["temporalDriftDetected"] is True
         assert rev["driftZ"] == -2.2372
+        assert "后半程下降" in rev["interpretation"]
+        assert "近期偏离恶化" not in rev["interpretation"]
+        assert "请人工核查是否属实际改善、延迟上报/裁决积压或方案变化。" in rev["interpretation"]
+
+        drop_severe = compute_temporal_drift(
+            observed_events=13,
+            evaluated_subjects=100,
+            stage_halves={"earlyEvents": 12, "earlyEvaluated": 50, "lateEvents": 1, "lateEvaluated": 50},
+        )
+        assert drop_severe["temporalDriftDetected"] is True
+        assert drop_severe["driftZ"] == -3.2709
+        assert "后半程下降" in drop_severe["interpretation"]
+        assert "近期偏离恶化" not in drop_severe["interpretation"]
+        assert "请人工核查是否属实际改善、延迟上报/裁决积压或方案变化。" in drop_severe["interpretation"]
+
+        # D-02: unavailable stage halves yields available=False, driftZ=None
+        unavail = compute_temporal_drift(
+            observed_events=10,
+            evaluated_subjects=80,
+            stage_halves=None,
+        )
+        assert unavail["available"] is False
+        assert unavail["temporalDriftDetected"] is False
+        assert unavail["driftZ"] is None
 
         with pytest.raises(RbqmError) as exc:
             compute_temporal_drift(
@@ -544,6 +581,8 @@ class TestQtlMonitorApiAndExports:
             DEMO_BAND_DISCLAIMER,
             "SYN-STUDY-001",
             "SYN-QTL-INTERIM-A",
+            "- countsOverridden: false",
+            "- driftAvailable: true",
             "breachProbJeffreys: 0.2953",
             "breachProbUniform: 0.3252",
             "minBreachEventsMStar (M*): 25",
@@ -553,8 +592,28 @@ class TestQtlMonitorApiAndExports:
             "默认弱信息先验（已确认选型）",
         ):
             assert required_token in md
+        assert "已由自定义查询参数覆盖计数" not in md
         for stale in ("尚无最终定案", "尚未在原评审线程最终定案", "待原评审线程定案", "可逆试验假设", "provisional_experimental_assumption"):
             assert stale not in md
+
+        # D-05 + D-02: countsOverridden=true must surface override flag, scenario annotation, and driftAvailable=false in Markdown
+        override_json_res = client.get(
+            "/api/rbqm/qtl-monitor/export?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A&observedEvents=10&evaluatedSubjects=80&format=json"
+        )
+        assert override_json_res.status_code == 200
+        override_json = override_json_res.json()
+        assert override_json["countsOverridden"] is True
+        assert override_json["drift"]["available"] is False
+
+        override_md_res = client.get(
+            "/api/rbqm/qtl-monitor/export?studyId=SYN-STUDY-001&sourceStore=rbqm&scenarioId=SYN-QTL-INTERIM-A&observedEvents=10&evaluatedSubjects=80&format=markdown"
+        )
+        assert override_md_res.status_code == 200
+        override_md = override_md_res.text
+        assert "- countsOverridden: true" in override_md
+        assert "已由自定义查询参数覆盖计数，非默认情景原始计数" in override_md
+        assert "- driftAvailable: false" in override_md
+        assert "- driftZ: null" in override_md
         assert _snapshot_both_stores() == before
 
 

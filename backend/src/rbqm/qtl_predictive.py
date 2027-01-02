@@ -416,11 +416,16 @@ def compute_temporal_drift(
     detected = abs(z_exact) > TEMPORAL_DRIFT_Z_CUTOFF
 
     if detected:
-        direction = "后半程上升" if z_exact > 0 else "后半程下降"
+        if z_exact > 0:
+            direction = "后半程上升"
+            follow_up = "提示可换性假设可能受损，请人工核查近期偏离恶化或方案变化。"
+        else:
+            direction = "后半程下降"
+            follow_up = "提示可换性假设可能受损，请人工核查是否属实际改善、延迟上报/裁决积压或方案变化。"
         interpretation = (
             f"检出显著时间漂移（{direction}，z_drift = {z_exact:+.4f}，|z| > {TEMPORAL_DRIFT_Z_CUTOFF:.1f}）："
             f"前半程 {y1}/{n1}（{p1 * 100:.1f}%）对比后半程 {y2}/{n2}（{p2 * 100:.1f}%），"
-            "提示可换性假设可能受损，请人工核查近期偏离恶化或方案变化。"
+            f"{follow_up}"
         )
     else:
         interpretation = (
@@ -1197,6 +1202,13 @@ def qtl_monitor_export_filename(
 
 def render_qtl_monitor_markdown(document: dict[str, Any], *, exported_at: str) -> str:
     """Render deterministic, self-contained Markdown archive matching the JSON document."""
+    counts_overridden = bool(document.get("countsOverridden", False))
+    scenario_line = (
+        f"- scenarioId: {document['scenarioId']} ({document['scenarioLabel']}；"
+        "已由自定义查询参数覆盖计数，非默认情景原始计数)"
+        if counts_overridden
+        else f"- scenarioId: {document['scenarioId']} ({document['scenarioLabel']})"
+    )
     lines = [
         f"# 研究级 QTL 二级预警限与确定性 Beta-Binomial 后验预测越界监查归档（{document['studyId']}）",
         "",
@@ -1210,7 +1222,8 @@ def render_qtl_monitor_markdown(document: dict[str, Any], *, exported_at: str) -
         f"- exportedAt: {exported_at}",
         f"- studyId: {document['studyId']}",
         f"- sourceStore: {document['sourceStore']} ({document['sourceStoreLabel']})",
-        f"- scenarioId: {document['scenarioId']} ({document['scenarioLabel']})",
+        scenario_line,
+        f"- countsOverridden: {'true' if counts_overridden else 'false'}",
         f"- hasApprovedProportionQtl: {'true' if document['hasApprovedProportionQtl'] else 'false'}",
         f"- physicalSeparationMaintained: {'true' if document['physicalSeparationMaintained'] else 'false'}",
         f"- fellBackToRbqm: {'true' if document['fellBackToRbqm'] else 'false'}",
@@ -1301,6 +1314,7 @@ def render_qtl_monitor_markdown(document: dict[str, Any], *, exported_at: str) -
     lines.extend([
         "",
         "## 4. 两阶段时间漂移诊断（可换性核查）",
+        f"- driftAvailable: {'true' if drift['available'] else 'false'}",
         f"- temporalDriftDetected: {'true' if drift['temporalDriftDetected'] else 'false'}",
         f"- driftZ: {drift_z_text}",
         f"- zThreshold: {drift['zThreshold']}",

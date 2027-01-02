@@ -24,6 +24,7 @@ import {
   QTL_DEFAULT_SOURCE_STORE,
   QTL_DEFAULT_STUDY_ID,
   SYN_QTL_SCENARIOS,
+  type QtlDriftDiagnostics,
   type QtlMonitorDocument,
   type QtlPredictiveBand,
   type QtlPriorKey,
@@ -55,6 +56,50 @@ function bandStyle(band: QtlPredictiveBand): { bg: string; color: string; border
     return { bg: '#fef3c7', color: '#92400e', border: '#fcd34d' }
   }
   return { bg: '#d4fae8', color: '#065f46', border: '#6ee7b7' }
+}
+
+function driftBadgePresentation(drift: QtlDriftDiagnostics): {
+  state: 'unavailable' | 'no_drift' | 'drift_upward' | 'drift_downward'
+  label: string
+  style: { backgroundColor: string; color: string; border?: string }
+  iconClass: string
+  printSummary: string
+} {
+  if (!drift.available) {
+    return {
+      state: 'unavailable',
+      label: '未执行时间漂移检验（缺少分段计数）',
+      style: { backgroundColor: '#f3f4f6', color: '#374151', border: '1px solid #d1d5db' },
+      iconClass: 'text-gray-500',
+      printSummary: 'available=false · 未执行时间漂移检验（缺少分段计数） · driftZ=null',
+    }
+  }
+  const zText = drift.driftZ === null ? 'null' : formatSigned(drift.driftZ)
+  if (!drift.temporalDriftDetected) {
+    return {
+      state: 'no_drift',
+      label: `未检出显著时间漂移（|z| ≤ ${drift.zThreshold.toFixed(1)}）`,
+      style: { backgroundColor: '#d4fae8', color: '#065f46' },
+      iconClass: 'text-emerald-700',
+      printSummary: `available=true · temporalDriftDetected=false · driftZ=${zText}`,
+    }
+  }
+  if ((drift.driftZ ?? 0) < 0) {
+    return {
+      state: 'drift_downward',
+      label: `检出显著时间漂移（后半程下降，|z| > ${drift.zThreshold.toFixed(1)}）`,
+      style: { backgroundColor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' },
+      iconClass: 'text-amber-700',
+      printSummary: `available=true · temporalDriftDetected=true（后半程下降） · driftZ=${zText}`,
+    }
+  }
+  return {
+    state: 'drift_upward',
+    label: `检出显著时间漂移（后半程上升，|z| > ${drift.zThreshold.toFixed(1)}）`,
+    style: { backgroundColor: '#fee2e2', color: '#991b1b' },
+    iconClass: 'text-red-700',
+    printSummary: `available=true · temporalDriftDetected=true（后半程上升） · driftZ=${zText}`,
+  }
 }
 
 function downloadBlob(filename: string, content: string, mimeType: string): void {
@@ -726,30 +771,28 @@ export default function QtlPredictiveMonitor() {
           </section>
 
           {/* Two-Stage Temporal Drift Diagnostic */}
-          <section
-            data-testid="qtl-drift-panel"
-            aria-label="两阶段时间漂移与可换性诊断"
-            className="card space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Activity size={18} className={doc.drift.temporalDriftDetected ? 'text-amber-700' : 'text-emerald-700'} />
-                <h2 className="text-h3">两阶段时间漂移诊断（可换性核查）</h2>
-              </div>
-              <span
-                data-testid="qtl-drift-badge"
-                className="badge"
-                style={
-                  doc.drift.temporalDriftDetected
-                    ? { backgroundColor: '#fee2e2', color: '#991b1b' }
-                    : { backgroundColor: '#d4fae8', color: '#065f46' }
-                }
+          {(() => {
+            const driftBadge = driftBadgePresentation(doc.drift)
+            return (
+              <section
+                data-testid="qtl-drift-panel"
+                aria-label="两阶段时间漂移与可换性诊断"
+                className="card space-y-4"
               >
-                {doc.drift.temporalDriftDetected
-                  ? `检出显著时间漂移（|z| > ${doc.drift.zThreshold.toFixed(1)}）`
-                  : `未检出显著时间漂移（|z| ≤ ${doc.drift.zThreshold.toFixed(1)}）`}
-              </span>
-            </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Activity size={18} className={driftBadge.iconClass} />
+                    <h2 className="text-h3">两阶段时间漂移诊断（可换性核查）</h2>
+                  </div>
+                  <span
+                    data-testid="qtl-drift-badge"
+                    data-drift-state={driftBadge.state}
+                    className="badge"
+                    style={driftBadge.style}
+                  >
+                    {driftBadge.label}
+                  </span>
+                </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="rounded-xl p-4 bg-gray-50 border border-gray-100">
@@ -791,6 +834,8 @@ export default function QtlPredictiveMonitor() {
               </p>
             </div>
           </section>
+            )
+          })()}
         </>
       )}
 
@@ -808,6 +853,7 @@ export default function QtlPredictiveMonitor() {
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-gray-900">
               只读打印归档：{doc.studyId} · {doc.sourceStoreLabel} · {doc.scenarioId}
+              {doc.countsOverridden ? '（已由自定义查询参数覆盖计数）' : ''}
             </h2>
             <button
               type="button"
@@ -859,9 +905,8 @@ export default function QtlPredictiveMonitor() {
                 </tr>
                 <tr>
                   <td>两阶段时间漂移诊断</td>
-                  <td>
-                    temporalDriftDetected={doc.drift.temporalDriftDetected ? 'true' : 'false'} · driftZ=
-                    {doc.drift.driftZ === null ? 'null' : formatSigned(doc.drift.driftZ)}
+                  <td data-testid="qtl-print-drift-summary">
+                    {driftBadgePresentation(doc.drift).printSummary}
                   </td>
                 </tr>
               </tbody>
