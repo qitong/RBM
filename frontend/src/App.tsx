@@ -21,7 +21,7 @@ import RiskForecast from './components/RiskForecast'
 import AuditTrail from './components/AuditTrail'
 import ReportCenter from './components/ReportCenter'
 import CtqPrelude from './components/CtqPrelude'
-import ReviewPack from './components/ReviewPack'
+import { ReviewPage } from './components/ReviewPack'
 import ResourceOptimizer from './components/ResourceOptimizer'
 
 const TAB_TITLES: Record<string, string> = {
@@ -142,8 +142,8 @@ function App() {
               <Route path="/audit" element={<AuditTrail />} />
               <Route path="/reports" element={<ReportCenter />} />
               <Route path="/ctq-plan" element={<CtqPrelude />} />
-              <Route path="/review" element={<ReviewPack />} />
-              <Route path="/reviews" element={<ReviewPack />} />
+              <Route path="/review" element={<ReviewPage />} />
+              <Route path="/reviews" element={<ReviewPage />} />
               <Route path="/resource-optimizer" element={<ResourceOptimizer />} />
             </Routes>
           </div>

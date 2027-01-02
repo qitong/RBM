@@ -1,4 +1,7 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { Link, useHref, useLocation, useSearchParams } from 'react-router-dom'
+import { capaSearch, parseCapaSearch, reviewSearch, type CapaFilters } from '../rbqm/capaReviewLinks'
+import { CAPA_EVIDENCE_ARCHIVE_WATERMARK } from '../rbqm/capaEvidenceStatic'
 import { ApiError } from '../api/client'
 import {
   CAPA_EVIDENCE_BANNER_TEXT,
@@ -41,9 +44,17 @@ function downloadBlob(filename: string, blob: Blob): void {
 }
 
 export default function CapaEvidenceBoard() {
-  const [studyId, setStudyId] = useState('ALL')
-  const [readiness, setReadiness] = useState<string | null>(null)
-  const [gapFilters, setGapFilters] = useState<string[]>([])
+  const { search } = useLocation()
+  const filters = parseCapaSearch(search)
+  if (!filters) return <p role="alert" className="text-red-700">CAPA 续审链接无效，请检查研究及筛选参数。</p>
+  return <CapaBoard filters={filters} search={search} />
+}
+
+function CapaBoard({ filters, search }: { filters: CapaFilters; search: string }) {
+  const { studyId, readiness, gapFilters } = filters
+  const [, setSearchParams] = useSearchParams()
+  const shareHref = useHref({ pathname: '/capa/evidence', search })
+  const [copyStatus, setCopyStatus] = useState<{ search: string; copied: boolean } | null>(null)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const exportRequestToken = useRef(0)
@@ -51,14 +62,32 @@ export default function CapaEvidenceBoard() {
   const query = useCapaEvidence(studyId, activeFilter)
   const board = query.data?.data
 
-  useEffect(() => () => {
-    exportRequestToken.current += 1
-  }, [])
-
-  function invalidatePendingExport() {
-    exportRequestToken.current += 1
+  const [exportSearch, setExportSearch] = useState(search)
+  if (exportSearch !== search) {
+    setExportSearch(search)
     setExporting(false)
     setExportError(null)
+    setCopyStatus(null)
+  }
+  useLayoutEffect(() => () => {
+    exportRequestToken.current += 1
+  }, [search])
+
+  function updateFilters(next: Partial<CapaFilters>) {
+    const params = capaSearch({ ...filters, ...next })
+    if (params.toString() === search.slice(1)) return
+    exportRequestToken.current += 1
+    setSearchParams(params)
+  }
+
+  const shareUrl = new URL(shareHref, window.location.origin).href
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setCopyStatus({ search, copied: true })
+    } catch {
+      setCopyStatus({ search, copied: false })
+    }
   }
 
   async function exportJson() {
@@ -118,19 +147,17 @@ export default function CapaEvidenceBoard() {
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-4">
+      <div className="flex flex-wrap gap-4 no-print">
         <label className="text-sm text-slate-700">
           研究
           <select
             className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1"
             data-testid="capa-evidence-study"
             value={studyId}
-            onChange={(event) => {
-              invalidatePendingExport()
-              setStudyId(event.target.value)
-            }}
+            onChange={(event) => updateFilters({ studyId: event.target.value })}
           >
             <option value="ALL">ALL 全部合成研究</option>
+            {studyId !== 'ALL' && !board?.availableStudies.includes(studyId) && <option value={studyId}>{studyId}</option>}
             {(board?.availableStudies ?? []).map((id) => (
               <option key={id} value={id}>{id}</option>
             ))}
@@ -142,11 +169,7 @@ export default function CapaEvidenceBoard() {
             className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1"
             data-testid="capa-evidence-readiness"
             value={readiness ?? ''}
-            onChange={(event) => {
-              invalidatePendingExport()
-              setReadiness(event.target.value === '' ? null : event.target.value)
-              setGapFilters([])
-            }}
+            onChange={(event) => updateFilters({ readiness: event.target.value || null, gapFilters: [] })}
           >
             <option value="">全部就绪状态</option>
             {CAPA_READINESS_CATALOG.map((row) => (
@@ -166,13 +189,12 @@ export default function CapaEvidenceBoard() {
                   data-testid={`capa-evidence-gap-${row.code}`}
                   checked={gapFilters.includes(row.code)}
                   onChange={(event) => {
-                    invalidatePendingExport()
-                    setReadiness(null)
-                    setGapFilters((current) => {
-                      const next = event.target.checked
-                        ? [...current, row.code]
-                        : current.filter((code) => code !== row.code)
-                      return CAPA_GAP_READINESS_CODES.filter((code) => next.includes(code))
+                    const next = event.target.checked
+                      ? [...gapFilters, row.code]
+                      : gapFilters.filter((code) => code !== row.code)
+                    updateFilters({
+                      readiness: null,
+                      gapFilters: CAPA_GAP_READINESS_CODES.filter((code) => next.includes(code)),
                     })
                   }}
                 />
@@ -182,15 +204,30 @@ export default function CapaEvidenceBoard() {
           </div>
         </fieldset>
         <div className="flex items-end gap-2">
-          <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={exporting} onClick={() => void exportJson()}>
+          <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={exporting || !board} onClick={() => void exportJson()}>
             导出闭环待办 JSON
           </button>
-          <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={exporting} onClick={() => void exportMarkdown()}>
+          <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={exporting || !board} onClick={() => void exportMarkdown()}>
             导出闭环待办 Markdown
+          </button>
+          <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={!board} onClick={() => void copyLink()}>
+            复制续审链接
+          </button>
+          <button type="button" className="rounded border border-slate-300 px-3 py-1 text-sm" disabled={!board} onClick={() => window.print()}>
+            打印只读归档
           </button>
         </div>
       </div>
 
+      {copyStatus?.search === search && (
+        <div role="status" className="no-print text-sm">
+          {copyStatus.copied ? '已复制续审链接。' : (
+            <label>请手动复制续审链接
+              <input className="ml-2 w-full" readOnly value={shareUrl} onFocus={(event) => event.target.select()} />
+            </label>
+          )}
+        </div>
+      )}
       {query.isLoading && <p className="text-slate-500">加载中…</p>}
       {query.isError && (
         <p className="text-red-700" data-testid="capa-evidence-error" role="alert">
@@ -203,6 +240,7 @@ export default function CapaEvidenceBoard() {
 
       {board && (
         <>
+          <p className="hidden print:block" data-testid="capa-print-watermark">{CAPA_EVIDENCE_ARCHIVE_WATERMARK}</p>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Kpi testId="capa-kpi-openRiskCount" label="开放合成风险" value={board.totals.openRiskCount} />
             <Kpi testId="capa-kpi-evidence" label="三项证据齐备" value={board.totals.evidenceCompleteCount} />
@@ -215,7 +253,7 @@ export default function CapaEvidenceBoard() {
             筛选上下文：研究 {board.studyFilter} · 就绪 {board.readinessFilter ?? 'ALL'}
           </p>
           <CategoryList board={board} />
-          <ItemTable key={`${board.studyFilter}:${board.readinessFilter ?? 'ALL'}`} board={board} />
+          <ItemTable key={`${board.studyFilter}:${board.readinessFilter ?? 'ALL'}`} board={board} returnSearch={search} />
         </>
       )}
     </section>
@@ -244,13 +282,13 @@ function CategoryList({ board }: { board: CapaEvidenceData }) {
   )
 }
 
-function ItemTable({ board }: { board: CapaEvidenceData }) {
+function ItemTable({ board, returnSearch }: { board: CapaEvidenceData; returnSearch: string }) {
   const [expandedRiskId, setExpandedRiskId] = useState<string | null>(null)
   if (board.items.length === 0) {
     return <p data-testid="capa-evidence-empty">当前筛选下没有开放合成风险。</p>
   }
   return (
-    <div className="overflow-x-auto rounded-2xl border border-slate-200" data-testid="capa-evidence-items">
+    <div className="overflow-x-auto print:overflow-visible rounded-2xl border border-slate-200" data-testid="capa-evidence-items">
       <table className="w-full text-sm">
         <thead className="text-left text-xs text-slate-500">
           <tr>
@@ -265,6 +303,14 @@ function ItemTable({ board }: { board: CapaEvidenceData }) {
         <tbody>
           {board.items.map((item) => {
             const expanded = expandedRiskId === item.riskId
+            const target = reviewSearch(item.studyId, item.riskId)
+            const reviewLink = target && (
+              <Link className="no-print block text-sky-800 underline underline-offset-2"
+                to={{ pathname: '/review', search: target.toString() }}
+                state={{ capaSearch: returnSearch }}>
+                查看复盘 {item.riskId}
+              </Link>
+            )
             return (
               <Fragment key={item.riskId}>
                 <tr data-testid={`capa-evidence-row-${item.riskId}`} className="border-t border-slate-100">
@@ -278,8 +324,10 @@ function ItemTable({ board }: { board: CapaEvidenceData }) {
                     >
                       {expanded ? '收起证据' : '展开证据'} {item.riskId}
                     </button>
+                    <span className="hidden print:inline print:whitespace-nowrap">{item.riskId}</span>
+                    {reviewLink}
                   </td>
-                  <td className="px-3 py-2">{item.studyId}</td>
+                  <td className="px-3 py-2 print:whitespace-nowrap">{item.studyId}</td>
                   <td className="px-3 py-2">{item.status}</td>
                   <td className="px-3 py-2">{item.readinessLabels.join('、')}</td>
                   <td className="px-3 py-2">{item.actions.map((action) => action.id).join('、') || '无关联 CAPA'}</td>
@@ -287,7 +335,7 @@ function ItemTable({ board }: { board: CapaEvidenceData }) {
                 </tr>
                 {expanded && (
                   <tr id={`capa-evidence-detail-${item.riskId}`} data-testid={`capa-evidence-detail-${item.riskId}`} className="border-t border-slate-100 bg-slate-50">
-                    <td colSpan={6} className="px-4 py-4"><EvidenceDetail item={item} /></td>
+                    <td colSpan={6} className="px-4 py-4"><EvidenceDetail item={item} />{reviewLink}</td>
                   </tr>
                 )}
               </Fragment>

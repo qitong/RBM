@@ -24,11 +24,11 @@ import {
 
 const datasets = offlineSnapshot.datasets as unknown as Record<string, CapaEvidenceData>
 
-function renderBoard() {
+function renderBoard(path = "/capa/evidence") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <CapaEvidenceBoard />
+      <MemoryRouter initialEntries={[path]}><CapaEvidenceBoard /></MemoryRouter>
     </QueryClientProvider>,
   )
 }
@@ -909,5 +909,34 @@ describe('CAPA evidence route', () => {
     )
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('CAPA 闭环证据')
     expect(screen.getByText('加载中…')).toBeInTheDocument()
+  })
+})
+
+describe('CAPA continuation URLs', () => {
+  it('restores an explicit study and gap intersection', async () => {
+    installApi()
+    renderBoard('/capa/evidence?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_effectiveness')
+    expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent(
+      'SYN-STUDY-001 · 就绪 missing_root_cause,missing_effectiveness',
+    )
+    expect(screen.getByTestId('capa-evidence-gap-missing_effectiveness')).toBeChecked()
+  })
+
+  it.each([
+    'studyId=ALL',
+    'studyId=REAL-STUDY',
+    'studyId=SYN-%FF',
+    'studyId=SYN-A&studyId=SYN-A',
+    'readiness=missing_root_cause&gap=missing_effectiveness',
+    'gap=missing_effectiveness&gap=missing_effectiveness',
+    'gap=close_allowed',
+    'readiness=bad',
+    'unrecognized=1',
+  ])('rejects %s before requesting data', (search) => {
+    installApi()
+    renderBoard('/capa/evidence?' + search)
+    expect(screen.getByRole('alert')).toHaveTextContent('续审链接无效')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('capa-evidence-items')).not.toBeInTheDocument()
   })
 })

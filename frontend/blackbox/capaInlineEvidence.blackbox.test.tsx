@@ -5,9 +5,12 @@ import path from 'node:path'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import CapaEvidenceBoard from '../src/components/CapaEvidenceBoard'
+import { ReviewPage } from '../src/components/ReviewPack'
+import { CAPA_EVIDENCE_ARCHIVE_WATERMARK } from '../src/rbqm/capaEvidenceStatic'
 import inlineSeed from '../src/test/fixtures/capa-inline-synthetic.json'
 
 const BACKEND = path.resolve(import.meta.dirname, '../../backend')
@@ -20,6 +23,15 @@ import uvicorn
 from src.rbqm.service import get_store
 
 seed = json.loads(os.environ["RBM_CAPA_INLINE_FIXTURE"])
+reference = next(risk for risk in get_store().risks() if risk["id"] == "RSK-KRI-101")
+for risk in seed["risks"][:2]:
+    risk.update(
+        exceedanceCount=2,
+        generatedAt="2026-12-17T03:00:00Z",
+        metric=reference["metric"],
+        metricValue=reference["metricValue"],
+        configVersion=reference["configVersion"],
+    )
 for key in ("risks", "actions", "tasks"):
     get_store()._state[key].extend(seed[key])
 uvicorn.run("src.api.main:app", host="127.0.0.1", port=int(os.environ["RBM_TEST_PORT"]))
@@ -128,8 +140,10 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     const beforeRbqm = await captureRbqm(port)
     const beforeCtq = readFileSync(planFile)
 
+    const frontendRequests: Array<{ path: string; method: string }> = []
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
       const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      frontendRequests.push({ path: raw, method: init?.method ?? 'GET' })
       return nativeFetch(raw.startsWith('http') ? raw : `http://127.0.0.1:${port}${raw}`, init)
     })
     const blobs: Blob[] = []
@@ -141,7 +155,13 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(<QueryClientProvider client={client}><CapaEvidenceBoard /></QueryClientProvider>)
+    const routes = [
+      { path: '/capa/evidence', element: <CapaEvidenceBoard /> },
+      { path: '/review', element: <ReviewPage /> },
+    ]
+    const router = createMemoryRouter(routes, { initialEntries: ['/capa/evidence'] })
+    const view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
+    const navigate = (url: string) => act(() => router.navigate(url))
     await screen.findByTestId('capa-evidence-row-RSK-CAPA-READY')
     fireEvent.change(screen.getByTestId('capa-evidence-study'), { target: { value: 'SYN-STUDY-001' } })
     await waitFor(() => expect(screen.getByTestId('capa-evidence-filter-context')).toHaveTextContent('研究 SYN-STUDY-001'))
@@ -241,6 +261,80 @@ describe('CAPA inline evidence with the live synthetic API', () => {
     expect(screen.queryByTestId('capa-evidence-row-RSK-CAPA-READY-NO-LINK')).not.toBeInTheDocument()
     expect(screen.queryByTestId('capa-evidence-row-RSK-CAPA-MULTI')).not.toBeInTheDocument()
     expect(screen.queryByTestId('capa-evidence-detail-RSK-CAPA-MULTI')).not.toBeInTheDocument()
+
+    const link = within(screen.getByTestId('capa-evidence-row-RSK-CAPA-READY'))
+      .getByRole('link', { name: '查看复盘 RSK-CAPA-READY' })
+    expect(link).toHaveAttribute('href', '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY')
+    fireEvent.click(link)
+    const review = await screen.findByRole('heading', { name: '只读复盘' })
+    const pack = review.closest('[data-review-pack]')
+    expect(pack).toHaveAttribute('data-review-pack', 'RSK-CAPA-READY')
+    expect(pack).toHaveAttribute('data-traceable', 'true')
+    const liveReview = await request(port, '/api/rbqm/reviews/RSK-CAPA-READY')
+    expect(pack).toHaveAttribute('data-config-version', (liveReview.json.data as { configVersion: string }).configVersion)
+    expect(within(pack as HTMLElement).getByRole('region', { name: '系统规则触发事实' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: '返回 CAPA 看板' }))
+    expect(await screen.findByTestId('capa-evidence-filter-context')).toHaveTextContent('SYN-STUDY-001 · 就绪 close_allowed')
+
+    await navigate('/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY-NO-LINK')
+    expect(await screen.findByRole('heading', { name: '只读复盘' })).toBeInTheDocument()
+    await navigate('/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-MULTI')
+    expect(await screen.findByRole('alert')).toHaveTextContent('不能打开复盘')
+
+    for (const invalid of [
+      '/review?studyId=SYN-STUDY-999&subjectId=RSK-CAPA-READY',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-DOES-NOT-EXIST',
+      '/review?studyId=REAL-STUDY&subjectId=RSK-CAPA-READY',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-CAPA-READY&subjectId=RSK-CAPA-MULTI',
+      '/review?studyId=SYN-STUDY-001&subjectId=RSK-%2Fwrong',
+      '/capa/evidence?studyId=SYN-DOES-NOT-EXIST',
+      '/capa/evidence?readiness=close_allowed&gap=missing_effectiveness',
+    ]) {
+      frontendRequests.length = 0
+      await navigate(invalid)
+      expect(await screen.findByRole('alert')).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: '只读复盘' })).not.toBeInTheDocument()
+      expect(screen.queryByTestId('capa-evidence-items')).not.toBeInTheDocument()
+      expect(frontendRequests.some(({ path }) => path.includes('/reviews') || path.includes('studyId=ALL'))).toBe(false)
+    }
+
+    const intersection = '/capa/evidence?studyId=SYN-STUDY-001&gap=missing_root_cause&gap=missing_effectiveness'
+    await navigate(intersection)
+    expect(await screen.findByTestId('capa-evidence-row-RSK-CAPA-MULTI')).toBeInTheDocument()
+    const writeText = vi.fn(async (_text: string) => {})
+    vi.stubGlobal('navigator', Object.create(navigator, {
+      clipboard: { value: { writeText } },
+    }))
+    fireEvent.click(screen.getByRole('button', { name: '复制续审链接' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('已复制续审链接')
+    const copiedUrl = new URL(writeText.mock.calls[0][0])
+    expect(copiedUrl.pathname + copiedUrl.search).toBe(intersection)
+
+    view.unmount()
+    const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const freshRouter = createMemoryRouter(routes, { initialEntries: [copiedUrl.pathname + copiedUrl.search] })
+    render(<QueryClientProvider client={freshClient}><RouterProvider router={freshRouter} /></QueryClientProvider>)
+    await screen.findByTestId('capa-evidence-row-RSK-CAPA-MULTI')
+    const currentRiskIds = Array.from(screen.getByTestId('capa-evidence-items').querySelectorAll('[data-testid^="capa-evidence-row-"]'))
+      .map((row) => row.getAttribute('data-testid')?.replace('capa-evidence-row-', ''))
+    expect(screen.getByTestId('capa-kpi-matched')).toHaveTextContent(String(currentRiskIds.length))
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {
+      expect(screen.getByTestId('capa-print-watermark')).toHaveTextContent(CAPA_EVIDENCE_ARCHIVE_WATERMARK)
+      expect(screen.getByTestId('capa-evidence-filter-context')).toHaveTextContent('SYN-STUDY-001 · 就绪 missing_root_cause,missing_effectiveness')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '打印只读归档' }))
+    expect(print).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: '导出闭环待办 JSON' }))
+    await waitFor(() => expect(blobs).toHaveLength(3))
+    const intersectionJson = JSON.parse(await blobs[2].text())
+    expect(intersectionJson.matchedCount).toBe(currentRiskIds.length)
+    expect(intersectionJson.items.map((item: { riskId: string }) => item.riskId)).toEqual(currentRiskIds)
+    fireEvent.click(screen.getByRole('button', { name: '导出闭环待办 Markdown' }))
+    await waitFor(() => expect(blobs).toHaveLength(4))
+    const intersectionMarkdown = await blobs[3].text()
+    expect(intersectionMarkdown).toContain(`- matchedCount: ${currentRiskIds.length}`)
+    expect(Array.from(intersectionMarkdown.matchAll(/^### (RSK-.*)$/gm), (match) => match[1])).toEqual(currentRiskIds)
+    expect(frontendRequests.every(({ method }) => method === 'GET')).toBe(true)
 
     const afterRbqm = await captureRbqm(port)
     const afterCtq = readFileSync(planFile)
