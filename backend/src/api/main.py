@@ -9,6 +9,7 @@ from src.edc.generator import (generate_sites, generate_site_metrics,
                                 generate_capa_records)
 from src.edc.correlation import compute_correlation, compute_trend_with_confidence
 from src.edc.forecast import linear_forecast
+from src.api.csm_funnel_routes import router as csm_funnel_router
 from src.api.ctq_routes import router as ctq_router
 from src.api.rbqm_routes import router as rbqm_router
 from src.api.threshold_source_routes import router as threshold_source_router
@@ -18,6 +19,7 @@ install_server_bind_guard()
 
 app = FastAPI(title="RBM API", version="0.1.0")
 app._rbm_legacy_open_demo = True  # type: ignore[attr-defined]
+app.include_router(csm_funnel_router)
 app.include_router(ctq_router)
 app.include_router(rbqm_router)
 app.include_router(threshold_source_router)
