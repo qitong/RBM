@@ -286,6 +286,13 @@ function recorded(value: string | null, gap: string): string {
   return value?.trim() ? value : gap
 }
 
+const KNOWN_TASK_STATUSES = new Set(['To Do', 'In Progress', 'Resolved'])
+
+function taskSourceStatus(status: string | null): string {
+  if (!status?.trim()) return '状态未录入'
+  return KNOWN_TASK_STATUSES.has(status) ? status : `未知状态（原始值：${status}）`
+}
+
 function EvidenceDetail({ item }: { item: CapaEvidenceData['items'][number] }) {
   const closeGaps = CAPA_READINESS_CATALOG
     .filter((row) => item.readinessCodes.includes(row.code) && CAPA_GAP_READINESS_CODES.includes(row.code as typeof CAPA_GAP_READINESS_CODES[number]))
@@ -320,7 +327,9 @@ function EvidenceDetail({ item }: { item: CapaEvidenceData['items'][number] }) {
         {item.tasks.length === 0 ? <p>无关联任务</p> : (
           <ul className="list-inside list-disc">
             {item.tasks.map((task) => (
-              <li key={task.taskId}>{task.taskId} · 到期日：{recorded(task.dueDate, '到期日未录入')}</li>
+              <li key={task.taskId}>
+                {task.taskId} · 原始状态：{taskSourceStatus(task.status)} · 到期日：{recorded(task.dueDate, '到期日未录入')}
+              </li>
             ))}
           </ul>
         )}

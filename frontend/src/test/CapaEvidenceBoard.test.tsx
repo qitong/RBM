@@ -460,12 +460,21 @@ describe('CapaEvidenceBoard', () => {
     expect(detail).toHaveTextContent('合成CRA-甲')
     expect(detail).toHaveTextContent('合成复核：随后两次访视未再超限。')
     expect(detail).toHaveTextContent('合成 CAPA：待人工关闭。')
-    expect(detail).toHaveTextContent('2026-12-01T00:00:00Z')
+    for (const [taskId, status, dueDate] of [
+      ['TASK-CAPA-READY', 'In Progress', '2026-12-01T00:00:00Z'],
+      ['TASK-CAPA-TODO', 'To Do', '2026-12-10T00:00:00Z'],
+      ['TASK-CAPA-RESOLVED', 'Resolved', '2026-12-11T00:00:00Z'],
+      ['TASK-CAPA-UNKNOWN', '未知状态（原始值：SYN-NOVEL-STATE）', '2026-12-12T00:00:00Z'],
+    ]) {
+      const taskLine = within(detail).getByText(new RegExp(`^${taskId} · 原始状态：${status.replace(/[()]/g, '\\$&')} · 到期日：${dueDate}$`))
+      expect(taskLine.tagName).toBe('LI')
+    }
     expect(detail).toHaveTextContent('待人工复核关闭')
     expect(detail).not.toHaveTextContent('跨研究内容不得展示')
     expect(detail).not.toHaveTextContent('非合成内容不得展示')
     expect(detail).not.toHaveTextContent('TASK-CROSS-STUDY')
     expect(detail).not.toHaveTextContent('TASK-NON-SYN')
+    expect(detail).not.toHaveTextContent('TASK-WRONG-SITE')
     fireEvent.click(within(row).getByRole('button', { name: '收起证据 RSK-CAPA-READY' }))
     expect(screen.queryByTestId('capa-evidence-detail-RSK-CAPA-READY')).not.toBeInTheDocument()
   })
@@ -489,6 +498,8 @@ describe('CapaEvidenceBoard', () => {
     expect(multiDetail).toHaveTextContent('缺有效性验证')
     expect(multiDetail).toHaveTextContent('摘要未录入')
     expect(multiDetail).toHaveTextContent('到期日未录入')
+    expect(within(multiDetail).getByText('TASK-CAPA-MULTI · 原始状态：状态未录入 · 到期日：到期日未录入')).toBeInTheDocument()
+    expect(within(multiDetail).getByText('TASK-CAPA-BLANK · 原始状态：状态未录入 · 到期日：到期日未录入')).toBeInTheDocument()
     const gapSummary = within(multiDetail).getByText('证据缺口').parentElement
     expect(gapSummary).toHaveTextContent('CAPA-MULTI 摘要未录入')
     expect(gapSummary).toHaveTextContent('TASK-CAPA-MULTI 到期日未录入')
