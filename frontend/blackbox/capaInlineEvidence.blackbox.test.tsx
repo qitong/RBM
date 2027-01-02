@@ -341,7 +341,7 @@ describe('CAPA inline evidence with the live synthetic API', () => {
       clipboard: { value: { writeText } },
     }))
     fireEvent.click(screen.getByRole('button', { name: '复制续审链接' }))
-    expect(await screen.findByText(/已复制续审链接/)).toBeInTheDocument()
+    expect(await screen.findByRole('status')).toHaveTextContent('已复制续审链接')
     const copiedUrl = new URL(writeText.mock.calls[0][0])
     expect(copiedUrl.pathname + copiedUrl.search).toBe(intersection)
 

@@ -305,12 +305,14 @@ function ItemTable({ board, filters }: { board: CapaEvidenceData; filters: CapaF
           {board.items.map((item) => {
             const expanded = expandedRiskId === item.riskId
             const target = reviewSearch(item.studyId, item.riskId, filters)
-            const reviewLink = target && canOpenRisk(item) ? (
+            const reviewLink = !target ? (
+              <span className="no-print block text-amber-900">复盘链接不可用：风险或研究标识无效。</span>
+            ) : canOpenRisk(item) ? (
               <Link className="no-print block text-sky-800 underline underline-offset-2"
                 to={{ pathname: '/review', search: target.toString() }}>
                 查看复盘 {item.riskId}
               </Link>
-            ) : <span role="status" className="no-print block text-amber-900">{unavailableReviewReason(item)}</span>
+            ) : <span className="no-print block text-amber-900">{unavailableReviewReason(item)}</span>
             return (
               <Fragment key={item.riskId}>
                 <tr data-testid={`capa-evidence-row-${item.riskId}`} className="border-t border-slate-100">
