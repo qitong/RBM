@@ -430,13 +430,30 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
     try {
       import.meta.env.VITE_API_BASE_URL = `http://127.0.0.1:${staticPort}`
 
-      // Flag OFF -> fail closed, no HTML leak
+      // Flag OFF or whitespace-padded ' 1 ' -> fail closed, no HTML leak
       delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
       await expect(
         fetchCsmFunnel({
           studyId: 'SYN-STUDY-FUNNEL-001',
           metric: 'important_pd_proportion',
           overdispersionMethod: 'winsorized_10',
+        }),
+      ).rejects.toMatchObject({ status: 404 })
+
+      import.meta.env.VITE_RBQM_STATIC_FALLBACK = ' 1 '
+      await expect(
+        fetchCsmFunnel({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+        }),
+      ).rejects.toMatchObject({ status: 404 })
+      await expect(
+        fetchCsmFunnelExport({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+          format: 'markdown',
         }),
       ).rejects.toMatchObject({ status: 404 })
 
@@ -468,6 +485,33 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
           overdispersionMethod: 'winsorized_10',
         }),
       ).rejects.toMatchObject({ status: 422 })
+
+      // Flag === '1' + real network error (closed loopback port) -> fail closed for query & exports
+      const closedPort = await freePort()
+      import.meta.env.VITE_API_BASE_URL = `http://127.0.0.1:${closedPort}`
+      await expect(
+        fetchCsmFunnel({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+        }),
+      ).rejects.toMatchObject({ status: 0 })
+      await expect(
+        fetchCsmFunnelExport({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+          format: 'json',
+        }),
+      ).rejects.toMatchObject({ status: 0 })
+      await expect(
+        fetchCsmFunnelExport({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+          format: 'markdown',
+        }),
+      ).rejects.toMatchObject({ status: 0 })
     } finally {
       await new Promise<void>((resolve) => staticServer.close(() => resolve()))
     }

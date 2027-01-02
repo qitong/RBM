@@ -324,10 +324,10 @@ export const SYNTHETIC_FUNNEL_DATASETS: Record<string, CsmStudyCatalogEntry> = {
 }
 
 /**
- * Strictly requires VITE_RBQM_STATIC_FALLBACK === '1' for CSM static fallback.
+ * Strictly requires import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1' (no trim/coercion).
  */
 export function isCsmStaticFallbackEnabled(): boolean {
-  return (import.meta.env.VITE_RBQM_STATIC_FALLBACK ?? '').toString().trim() === '1'
+  return import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
 }
 
 /**
@@ -346,10 +346,6 @@ export function shouldCsmFallbackOnStaticHostResponse(
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase().trim()
   if (!contentType.includes('text/html')) return false
   return isStaticHost404HtmlResponse(res, bodyText)
-}
-
-export function shouldCsmFallbackOnNetworkError(path: string): boolean {
-  return isCsmStaticFallbackEnabled() && isStaticFallbackAllowedPath(path)
 }
 
 function fail422(code: string, message: string): never {

@@ -11,7 +11,6 @@ import {
   evaluateCsmFunnelStatic,
   isCsmFunnelResult,
   renderCsmFunnelMarkdown,
-  shouldCsmFallbackOnNetworkError,
   shouldCsmFallbackOnStaticHostResponse,
   type CsmExportFormat,
   type CsmFunnelResult,
@@ -94,9 +93,6 @@ export async function fetchCsmFunnel(params: CsmFunnelQueryParams): Promise<CsmF
       headers: { Accept: 'application/json' },
     })
   } catch (error) {
-    if (shouldCsmFallbackOnNetworkError(path)) {
-      return { data: evaluateCsmFunnelStatic(query, false), fallbackActive: true }
-    }
     throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
   }
 
@@ -131,16 +127,6 @@ export async function fetchCsmFunnelExport(
       headers: { Accept: accept },
     })
   } catch (error) {
-    if (shouldCsmFallbackOnNetworkError(path)) {
-      const doc = evaluateCsmFunnelStatic(fullQuery, true)
-      return {
-        filename,
-        format: params.format,
-        fallbackActive: true,
-        data: params.format === 'json' ? doc : undefined,
-        content: params.format === 'markdown' ? renderCsmFunnelMarkdown(doc) : JSON.stringify(doc, null, 2),
-      }
-    }
     throw new ApiError(0, error instanceof Error ? error.message : 'API unavailable')
   }
 

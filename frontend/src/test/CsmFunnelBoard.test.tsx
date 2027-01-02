@@ -253,15 +253,25 @@ describe('CsmFunnelBoard & static mirror unit suite', () => {
     expect(mdExport.content).toContain(CSM_FUNNEL_ARCHIVE_WATERMARK)
     expect(mdExport.content).not.toContain('<!DOCTYPE html>')
 
-    // 2) Flag === 'true' (strictly not '1') + 404 text/html -> fail closed, no raw HTML leak
-    import.meta.env.VITE_RBQM_STATIC_FALLBACK = 'true'
-    await expect(
-      fetchCsmFunnel({
-        studyId: 'SYN-STUDY-FUNNEL-001',
-        metric: 'important_pd_proportion',
-        overdispersionMethod: 'winsorized_10',
-      }),
-    ).rejects.toMatchObject({ status: 404 })
+    // 2) Flag === 'true' or whitespace-padded ' 1 ' (strictly not '1') + 404 text/html -> fail closed
+    for (const invalidFlag of ['true', ' 1 ', '1 ', ' 1']) {
+      import.meta.env.VITE_RBQM_STATIC_FALLBACK = invalidFlag
+      await expect(
+        fetchCsmFunnel({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+        }),
+      ).rejects.toMatchObject({ status: 404 })
+      await expect(
+        fetchCsmFunnelExport({
+          studyId: 'SYN-STUDY-FUNNEL-001',
+          metric: 'important_pd_proportion',
+          overdispersionMethod: 'winsorized_10',
+          format: 'markdown',
+        }),
+      ).rejects.toMatchObject({ status: 404 })
+    }
 
     // 3) Flag unset + 404 text/html in UI -> fail closed and sanitized alert (zero raw HTML)
     delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
@@ -323,6 +333,34 @@ describe('CsmFunnelBoard & static mirror unit suite', () => {
         overdispersionMethod: 'winsorized_10',
       }),
     ).rejects.toMatchObject({ status: 500 })
+
+    // 5) Flag === '1' + network TypeError -> strictly fail closed for query, JSON export, and Markdown export
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch')
+    }))
+    await expect(
+      fetchCsmFunnel({
+        studyId: 'SYN-STUDY-FUNNEL-001',
+        metric: 'important_pd_proportion',
+        overdispersionMethod: 'winsorized_10',
+      }),
+    ).rejects.toMatchObject({ status: 0 })
+    await expect(
+      fetchCsmFunnelExport({
+        studyId: 'SYN-STUDY-FUNNEL-001',
+        metric: 'important_pd_proportion',
+        overdispersionMethod: 'winsorized_10',
+        format: 'json',
+      }),
+    ).rejects.toMatchObject({ status: 0 })
+    await expect(
+      fetchCsmFunnelExport({
+        studyId: 'SYN-STUDY-FUNNEL-001',
+        metric: 'important_pd_proportion',
+        overdispersionMethod: 'winsorized_10',
+        format: 'markdown',
+      }),
+    ).rejects.toMatchObject({ status: 0 })
   })
 
   it('guards in-flight exports with a race token when switching parameters mid-request', async () => {
