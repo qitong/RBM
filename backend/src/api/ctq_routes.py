@@ -3,6 +3,7 @@ import re
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from src.api.http_contracts import query_segments, raw_query
 
 from src.ctq.archive import (
     build_ctq_archive,
@@ -92,10 +93,7 @@ def _archive_fail(error: PlanError) -> JSONResponse:
 
 
 def _raw_query_string(request: Request) -> str:
-    raw = request.scope.get("query_string", b"")
-    if isinstance(raw, bytes):
-        return raw.decode("latin-1")
-    return "" if raw is None else str(raw)
+    return raw_query(request)
 
 
 def _reject_encoded_archive_version(request: Request, version_id: str) -> None:
@@ -208,13 +206,11 @@ def _from_preview_blocked(error: PreviewBlockedError) -> JSONResponse:
 
 @router.get("/api/ctq/version-preview/scenarios")
 def preview_scenarios(request: Request):
-    raw_query = request.url.query
     items = list(request.query_params.multi_items())
     try:
-        if raw_query:
-            segments = raw_query.split("&")
-            if any(not seg or "=" not in seg for seg in segments) or len(segments) != len(items):
-                raise PreviewBlockedError("INVALID_QUERY_PARAM", "场景查询参数格式无效")
+        segments = query_segments(request)
+        if segments is None or len(segments) != len(items):
+            raise PreviewBlockedError("INVALID_QUERY_PARAM", "场景查询参数格式无效")
         seen_keys: set[str] = set()
         study_filter: str | None = None
         for key, value in items:

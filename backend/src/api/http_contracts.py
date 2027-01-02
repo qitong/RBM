@@ -11,6 +11,11 @@ def raw_query(request: Request) -> str:
     return value.decode("latin-1") if isinstance(value, bytes) else ""
 
 
+def query_bytes(request: Request) -> bytes | None:
+    value = request.scope.get("query_string", b"")
+    return bytes(value) if isinstance(value, (bytes, bytearray)) else None
+
+
 def query_segments(request: Request) -> list[tuple[str, str]] | None:
     raw = raw_query(request)
     if not raw:

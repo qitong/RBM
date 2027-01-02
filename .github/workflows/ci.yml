@@ -21,6 +21,10 @@ jobs:
           python-version: "3.12"
       - run: pip install -c constraints-ci.txt -e ".[dev]"
       - run: pytest
+      # Provisional experimental assumption; final gate policy awaits the original review thread.
+      - run: python ../scripts/verify_relative_p95.py
+        env:
+          RBM_PARITY_PERF_GATE_MODE: ${{ vars.RBM_PARITY_PERF_GATE_MODE || 'warn' }}
 
   frontend:
     runs-on: ubuntu-latest
@@ -43,5 +47,9 @@ jobs:
       - run: npm ci
       - run: npx tsc -p tsconfig.app.json --noEmit
       - run: npx vitest run
+      # Provisional experimental assumption; strict/warn remains reversible.
+      - run: python ../scripts/verify_dual_engine_parity.py
+        env:
+          RBM_PARITY_PERF_GATE_MODE: ${{ vars.RBM_PARITY_PERF_GATE_MODE || 'warn' }}
       - run: npm run blackbox
       - run: npm run build

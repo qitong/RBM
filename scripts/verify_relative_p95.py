@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Provisional, reversible two-step synthetic relative latency experiment."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import json
+import os
+from pathlib import Path
+import statistics
+import sys
+from time import perf_counter
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+from src.rbqm.service import Store, get_store  # noqa: E402
+
+
+def make_fixture() -> Store:
+    store = Store(persist_path=None)
+    seed = 42
+    source = [row for row in store._state["risks"] if row.get("studyId") == "SYN-STUDY-001"]
+    store._state["risks"] = []
+    for index in range(500):
+        row = copy.deepcopy(source[(index + seed) % len(source)])
+        row["id"] = f"RSK-SYN-PERF-{index:03d}"
+        row["siteId"] = f"SYN-SITE-PERF-{index % 100:03d}"
+        store._state["risks"].append(row)
+    assert len({row["siteId"] for row in store._state["risks"]}) == 100
+    return store
+
+
+def p95(values):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int((len(ordered) * 95 + 99) / 100) - 1)]
+
+
+def measure(store):
+    durations = []
+    for _ in range(20):
+        start = perf_counter()
+        store.capa_evidence_readiness(study_id="SYN-STUDY-001")
+        durations.append((perf_counter() - start) * 1000)
+    return p95(durations)
+
+
+def sample_three_rounds():
+    samples = []
+    for _ in range(3):
+        store = make_fixture()
+        for _ in range(10):
+            store.capa_evidence_readiness(study_id="SYN-STUDY-001")
+        before = store.snapshot()
+        samples.append(measure(store))
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            outputs = list(pool.map(lambda _: store.capa_evidence_readiness(study_id="SYN-STUDY-001"), range(20)))
+        assert all(output == outputs[0] for output in outputs)
+        assert store.snapshot() == before
+    return samples
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("strict", "warn"), default=os.environ.get("RBM_PARITY_PERF_GATE_MODE", "strict"))
+    args = parser.parse_args()
+    global_before = get_store().snapshot()
+    ctq = ROOT / "backend" / "var" / "ctq-monitoring-plan.json"
+    file_before = ctq.read_bytes() if ctq.exists() else None
+    baseline_rounds = sample_three_rounds()
+    new_rounds = sample_three_rounds()
+    baseline = statistics.median(baseline_rounds)
+    current = statistics.median(new_rounds)
+    limit = max(baseline * 1.35, baseline + 15.0)
+    clean = get_store().snapshot() == global_before and (ctq.read_bytes() if ctq.exists() else None) == file_before
+    result = {"seed": 42, "sites": 100, "risks": 500, "baselineRoundsMs": baseline_rounds,
+              "newRoundsMs": new_rounds, "baselineP95Ms": baseline, "newP95Ms": current,
+              "limitMs": limit, "concurrentReads": 20, "zeroWriteback": clean,
+              "mode": args.mode, "provisionalExperimentalAssumption": True,
+              "pass": current <= limit and clean}
+    print(json.dumps(result, sort_keys=True))
+    return 1 if not result["pass"] and args.mode == "strict" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from src.api.http_contracts import query_bytes
 
 from src.ctq.service import PlanError, get_active, list_versions
 from src.rbqm.service import RbqmError, envelope, get_store
@@ -100,9 +101,9 @@ def _audit_document(query):
 
 
 def _audit_response(request: Request, *, export_route: bool):
-    raw = request.scope.get("query_string", b"")
+    raw = query_bytes(request)
     try:
-        if not isinstance(raw, (bytes, bytearray)):
+        if raw is None:
             raise AuditQueryError("INVALID_AUDIT_QUERY", "跨源核对查询参数格式非法，已拒绝请求。")
         query = parse_audit_query(bytes(raw), export_route=export_route)
         document = _audit_document(query)

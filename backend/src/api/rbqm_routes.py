@@ -698,7 +698,7 @@ def confirm_study_candidate(candidate_id: str, body: ConfirmCandidateIn):
 @router.get("/api/rbqm/resource-optimizer/budget-brief")
 def resource_optimizer_budget_brief(request: Request):
     try:
-        selected_format, spec = parse_budget_brief_query(_scope_query_string(request))
+        selected_format, spec = parse_budget_brief_query(raw_query(request))
         document = build_budget_brief(spec)
         if selected_format == "json":
             return envelope(document)
