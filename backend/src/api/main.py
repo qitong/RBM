@@ -10,6 +10,7 @@ from src.edc.generator import (generate_sites, generate_site_metrics,
 from src.edc.correlation import compute_correlation, compute_trend_with_confidence
 from src.edc.forecast import linear_forecast
 from src.api.ctq_routes import router as ctq_router
+from src.api.qtl_predictive_routes import router as qtl_predictive_router
 from src.api.rbqm_routes import router as rbqm_router
 from src.api.threshold_source_routes import router as threshold_source_router
 from src.trial.bind import install_server_bind_guard, is_public_bind_host, normalize_secret
@@ -21,6 +22,7 @@ app._rbm_legacy_open_demo = True  # type: ignore[attr-defined]
 app.include_router(ctq_router)
 app.include_router(rbqm_router)
 app.include_router(threshold_source_router)
+app.include_router(qtl_predictive_router)
 
 app.add_middleware(
     CORSMiddleware,
