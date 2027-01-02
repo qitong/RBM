@@ -7,12 +7,12 @@ from typing import Any
 from src.rbqm.synthetic import DISCLAIMER, STUDY_ID
 
 SNAPSHOT_AS_OF = date.fromisoformat("2026-12-01")
-# Provisional experimental assumption for this synthetic snapshot.
-STALE_AFTER_DAYS = 30
-STALE_GAP_CODE = f"STALE_RECONCILIATION_OVER_{STALE_AFTER_DAYS}D"
+STALE_GAP_CODE = "STALE_RECONCILIATION_OVER_CYCLE"
+MISSING_FREQUENCY_CODE = "MISSING_RECONCILIATION_FREQUENCY"
+INVALID_FREQUENCY_CODE = "INVALID_RECONCILIATION_FREQUENCY"
 DEMO_THRESHOLD_NOTE = (
-    f"对账滞后超过 {STALE_AFTER_DAYS} 天的陈旧提示是纯合成演示的可逆试验假设"
-    "（provisional experimental assumption）。实际对账周期由申办方监查计划审定。"
+    "按各数据流约定的 reconciliationFrequencyDays 判定对账超期；"
+    "未约定对账周期，无法按周期判定是否超期；非法周期也明确标缺，不冒用 30 天。"
     "覆盖统计仅反映记录存在性，不能用作 GCP 检查结论。"
 )
 GAP_CODES = (
@@ -23,6 +23,8 @@ GAP_CODES = (
     "MISSING_PROVENANCE_META",
     "INVALID_RECONCILIATION_TIMESTAMP",
     STALE_GAP_CODE,
+    MISSING_FREQUENCY_CODE,
+    INVALID_FREQUENCY_CODE,
 )
 
 
@@ -33,12 +35,20 @@ class ProvenanceSource:
     origin: str
     third_party: bool
     last_reconciled_at: str | None
+    reconciliation_frequency_days: Any = None
 
 
 SOURCES = (
-    ProvenanceSource("SYN-SRC-LAB-01", "合成中心实验室", "SYN-LAB-RESULTS", True, "2026-11-24"),
-    ProvenanceSource("SYN-SRC-ECOA-01", "合成 eCOA, 日记平台", "SYN-ECOA-DIARY", True, "2026-10-20"),
-    ProvenanceSource("SYN-PD-EXT-01", "", "SYN-THIRD-PARTY-PD", True, "2026-11-20"),
+    ProvenanceSource("SYN-SRC-LAB-01", "合成中心实验室", "SYN-LAB-RESULTS", True, "2026-11-24", 7),
+    ProvenanceSource("SYN-SRC-ECOA-01", "合成 eCOA, 日记平台", "SYN-ECOA-DIARY", True, "2026-10-20", 30),
+    ProvenanceSource("SYN-PD-EXT-01", "", "SYN-THIRD-PARTY-PD", True, "2026-11-20", 30),
+    ProvenanceSource("SYN-SRC-WEEKLY-01", "合成周频流", "SYN-WEEKLY", True, "2026-11-17", 7),
+    ProvenanceSource("SYN-SRC-MONTHLY-01", "合成月频流", "SYN-MONTHLY", True, "2026-11-17", 30),
+    ProvenanceSource("SYN-SRC-MISSING-14", "合成未约定流", "SYN-MISSING-14", True, "2026-11-17", None),
+    ProvenanceSource("SYN-SRC-MISSING-45", "合成未约定流", "SYN-MISSING-45", True, "2026-10-17", None),
+    ProvenanceSource("SYN-SRC-INVALID-0", "合成非法周期流", "SYN-INVALID-0", True, "2026-11-17", 0),
+    ProvenanceSource("SYN-SRC-INVALID-NEG", "合成非法周期流", "SYN-INVALID-NEG", True, "2026-11-17", -7),
+    ProvenanceSource("SYN-SRC-INVALID-BOOL", "合成非法周期流", "SYN-INVALID-BOOL", True, "2026-11-17", True),
 )
 
 
@@ -60,8 +70,20 @@ def project_provenance(source: ProvenanceSource, as_of: date) -> dict[str, Any]:
     lag = (as_of - reconciled).days if reconciled is not None else None
     if lag is None:
         gaps.append("INVALID_RECONCILIATION_TIMESTAMP")
-    elif lag > STALE_AFTER_DAYS:
+    frequency = source.reconciliation_frequency_days
+    if frequency is None:
+        gaps.append(MISSING_FREQUENCY_CODE)
+        status = "未约定对账周期，无法按周期判定是否超期"
+    elif not (isinstance(frequency, int) and not isinstance(frequency, bool) and frequency > 0):
+        gaps.append(INVALID_FREQUENCY_CODE)
+        status = "约定对账周期非法，无法按周期判定是否超期"
+    elif lag is None:
+        status = "对账日期无效，无法按周期判定是否超期"
+    elif lag > frequency:
         gaps.append(STALE_GAP_CODE)
+        status = f"对账滞后 {lag} 天，超过该流约定周期 {frequency} 天"
+    else:
+        status = f"对账滞后 {lag} 天，未超过该流约定周期 {frequency} 天"
     return {
         "sourceId": source.source_id,
         "sourceStore": "synthetic_fixture",
@@ -70,6 +92,8 @@ def project_provenance(source: ProvenanceSource, as_of: date) -> dict[str, Any]:
         "isThirdParty": source.third_party,
         "lastReconciledAt": source.last_reconciled_at,
         "reconciliationLagDays": lag,
+        "reconciliationFrequencyDays": frequency,
+        "reconciliationStatusText": status,
         "provenanceGapCodes": gaps,
     }
 
@@ -163,7 +187,7 @@ def build_checklist(view: dict, plan: dict | None, draft: dict | None, gap: str 
         "studyId": STUDY_ID, "asOfDate": SNAPSHOT_AS_OF.isoformat(), "gap": gap,
         "dataSourceMode": "synthetic", "isSynthetic": True, "disclaimer": DISCLAIMER,
         "ctqActiveVersionId": plan["versionId"] if plan else None,
-        "staleAfterDays": STALE_AFTER_DAYS, "demoThresholdNote": DEMO_THRESHOLD_NOTE,
+        "demoThresholdNote": DEMO_THRESHOLD_NOTE,
         "rbqmControlCoverage": {"covered": covered, "total": total,
                                 "percent": round(100 * covered / total, 1) if total else None},
         "counts": {
@@ -219,7 +243,8 @@ def render_markdown(document: dict) -> str:
         "", "## Annex 2 非 EDC 溯源", "",
         *_table((
             "sourceStore", "sourceId", "sourceSystemName", "linkedDataOrigin",
-            "isThirdParty", "lastReconciledAt", "reconciliationLagDays", "provenanceGapCodes",
+            "isThirdParty", "lastReconciledAt", "reconciliationFrequencyDays",
+            "reconciliationLagDays", "reconciliationStatusText", "provenanceGapCodes",
         ), document["provenanceRows"]),
         "",
     ])

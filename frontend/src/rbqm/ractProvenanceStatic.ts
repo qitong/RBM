@@ -30,6 +30,8 @@ interface ProvenanceRow {
   isThirdParty: boolean
   lastReconciledAt: string | null
   reconciliationLagDays: number | null
+  reconciliationFrequencyDays: number | null
+  reconciliationStatusText: string
   provenanceGapCodes: string[]
 }
 

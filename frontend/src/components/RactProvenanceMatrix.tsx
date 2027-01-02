@@ -134,7 +134,7 @@ export default function RactProvenanceMatrix() {
         {checklist.provenanceRows.length === 0 ? <p>当前筛选无溯源记录</p> :
           <div className="ract-table-wrap">
             <table aria-label="非 EDC 溯源">
-              <thead><tr>{['数据源', '源系统', '数据来源', '第三方', '最近对账日', '滞后天数', '溯源缺口'].map(label =>
+              <thead><tr>{['数据源', '源系统', '数据来源', '第三方', '最近对账日', '约定周期（天）', '滞后天数', '周期判定', '溯源缺口'].map(label =>
                 <th key={label} scope="col">{label}</th>,
               )}</tr></thead>
               <tbody>{checklist.provenanceRows.map(row =>
@@ -142,7 +142,8 @@ export default function RactProvenanceMatrix() {
                   <th scope="row">{row.sourceId}<span className="block font-normal text-xs">{row.sourceStore}</span></th>
                   <td>{row.sourceSystemName || '—'}</td><td>{row.linkedDataOrigin || '—'}</td>
                   <td>{row.isThirdParty ? '是' : '否'}</td><td>{row.lastReconciledAt ?? '—'}</td>
-                  <td>{row.reconciliationLagDays ?? '—'}</td><td><GapCodes codes={row.provenanceGapCodes} /></td>
+                  <td>{row.reconciliationFrequencyDays ?? '—'}</td><td>{row.reconciliationLagDays ?? '—'}</td>
+                  <td>{row.reconciliationStatusText}</td><td><GapCodes codes={row.provenanceGapCodes} /></td>
                 </tr>,
               )}</tbody>
             </table>

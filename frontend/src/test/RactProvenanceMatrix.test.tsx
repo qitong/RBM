@@ -26,8 +26,11 @@ it('shows loading and projects both tables, then fetches the selected gap filter
   expect(screen.getByRole('status')).toHaveTextContent('正在读取')
   expect(await screen.findByText('CTQ-LAB-SYN')).toBeInTheDocument()
   expect(screen.getByText('无已批准计划', { exact: false })).toBeInTheDocument()
-  expect(screen.getByRole('note')).toHaveTextContent('可逆试验假设')
+  expect(screen.getByRole('note')).toHaveTextContent('按各数据流约定的 reconciliationFrequencyDays 判定对账超期')
   expect(screen.getByText('SYN-SRC-LAB-01')).toBeInTheDocument()
+  expect(screen.getByText('约定周期（天）')).toBeInTheDocument()
+  expect(screen.getByText('对账滞后 14 天，超过该流约定周期 7 天')).toBeInTheDocument()
+  expect(screen.getByText('对账滞后 14 天，未超过该流约定周期 30 天')).toBeInTheDocument()
 
   fireEvent.click(screen.getByRole('checkbox', { name: '仅看有缺项行' }))
   expect(await screen.findByText('SYN-SRC-ECOA-01')).toBeInTheDocument()

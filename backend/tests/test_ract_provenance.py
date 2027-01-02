@@ -28,7 +28,7 @@ def isolated_stores(tmp_path, monkeypatch):
 
 def test_demo_and_deterministic_exports():
     before = copy.deepcopy(get_store().snapshot())
-    for gap in ("ALL", "ANY", "STALE_RECONCILIATION_OVER_30D"):
+    for gap in ("ALL", "ANY", "STALE_RECONCILIATION_OVER_CYCLE"):
         query = f"{STUDY}&gap={gap}"
         response = client.get(f"{ROOT}?{query}")
         assert response.status_code == 200
@@ -46,16 +46,31 @@ def test_demo_and_deterministic_exports():
                 assert data["demoThresholdNote"] in export.text
                 for name, count in data["counts"].items():
                     assert f"`{name}` | {count} |" in export.text
+                from src.rbqm.ract_provenance import markdown_cell
+                for row in data["provenanceRows"]:
+                    expected = " | ".join(markdown_cell(row[key]) for key in (
+                        "sourceStore", "sourceId", "sourceSystemName", "linkedDataOrigin",
+                        "isThirdParty", "lastReconciledAt", "reconciliationFrequencyDays",
+                        "reconciliationLagDays", "reconciliationStatusText", "provenanceGapCodes",
+                    ))
+                    assert f"| {expected} |" in export.text
         if gap == "ALL":
             assert data["rbqmControlCoverage"] == {"covered": 2, "total": 3, "percent": 66.7}
             coverage = {row["ctqId"]: row for row in data["coverageRows"]}
             assert coverage["CTQ-ICF"]["monitoringControlIds"] == ["THR-KRI-ICF-V1"]
             assert coverage["CTQ-PD"]["monitoringControlIds"] == ["THR-QTL-PD-V1"]
             assert "MISSING_MONITORING_CONTROL" in coverage["CTQ-LAB-SYN"]["coverageGapCodes"]
-            assert [row["reconciliationLagDays"] for row in data["provenanceRows"]] == [7, 42, 11]
-            assert [row["provenanceGapCodes"] for row in data["provenanceRows"]] == [
-                [], ["STALE_RECONCILIATION_OVER_30D"], ["MISSING_PROVENANCE_META"],
-            ]
+            rows = {row["sourceId"]: row for row in data["provenanceRows"]}
+            assert (rows["SYN-SRC-WEEKLY-01"]["reconciliationLagDays"],
+                    rows["SYN-SRC-WEEKLY-01"]["reconciliationFrequencyDays"]) == (14, 7)
+            assert rows["SYN-SRC-WEEKLY-01"]["provenanceGapCodes"] == ["STALE_RECONCILIATION_OVER_CYCLE"]
+            assert (rows["SYN-SRC-MONTHLY-01"]["reconciliationLagDays"],
+                    rows["SYN-SRC-MONTHLY-01"]["reconciliationFrequencyDays"]) == (14, 30)
+            assert rows["SYN-SRC-MONTHLY-01"]["provenanceGapCodes"] == []
+            for source_id in ("SYN-SRC-MISSING-14", "SYN-SRC-MISSING-45"):
+                assert rows[source_id]["provenanceGapCodes"] == ["MISSING_RECONCILIATION_FREQUENCY"]
+            for source_id in ("SYN-SRC-INVALID-0", "SYN-SRC-INVALID-NEG", "SYN-SRC-INVALID-BOOL"):
+                assert rows[source_id]["provenanceGapCodes"] == ["INVALID_RECONCILIATION_FREQUENCY"]
         else:
             assert all(row["coverageGapCodes"] for row in data["coverageRows"])
             assert all(row["provenanceGapCodes"] for row in data["provenanceRows"])
@@ -144,21 +159,31 @@ def test_static_mirror_matches_no_plan_responses():
         assert "合成 eCOA&#44; 日记平台" in payload[gap]["markdown"]
 
 
-@pytest.mark.parametrize(("timestamp", "lag", "code"), [
-    ("2026-11-01", 30, None),
-    ("2026-10-31", 31, "STALE_RECONCILIATION_OVER_30D"),
-    ("2026-12-02", None, "INVALID_RECONCILIATION_TIMESTAMP"),
-    (None, None, "INVALID_RECONCILIATION_TIMESTAMP"),
-    ("2026-11-31", None, "INVALID_RECONCILIATION_TIMESTAMP"),
+@pytest.mark.parametrize(("timestamp", "frequency", "lag", "code"), [
+    ("2026-11-24", 7, 7, None),
+    ("2026-11-23", 7, 8, "STALE_RECONCILIATION_OVER_CYCLE"),
+    ("2026-11-01", 30, 30, None),
+    ("2026-10-31", 30, 31, "STALE_RECONCILIATION_OVER_CYCLE"),
+    ("2026-11-17", None, 14, "MISSING_RECONCILIATION_FREQUENCY"),
+    ("2026-10-17", None, 45, "MISSING_RECONCILIATION_FREQUENCY"),
+    ("2026-11-17", 0, 14, "INVALID_RECONCILIATION_FREQUENCY"),
+    ("2026-11-17", -7, 14, "INVALID_RECONCILIATION_FREQUENCY"),
+    ("2026-11-17", True, 14, "INVALID_RECONCILIATION_FREQUENCY"),
+    ("2026-11-17", "30", 14, "INVALID_RECONCILIATION_FREQUENCY"),
+    ("2026-12-02", 7, None, "INVALID_RECONCILIATION_TIMESTAMP"),
+    (None, 7, None, "INVALID_RECONCILIATION_TIMESTAMP"),
+    ("2026-11-31", 7, None, "INVALID_RECONCILIATION_TIMESTAMP"),
 ])
-def test_date_boundary_and_markdown_cell_escaping(timestamp, lag, code):
+def test_date_boundary_and_markdown_cell_escaping(timestamp, frequency, lag, code):
     from src.rbqm.ract_provenance import ProvenanceSource, project_provenance, markdown_cell
 
     row = project_provenance(
-        ProvenanceSource("SYN-SRC", "lab, A|B\nC", "SYN-DATA", True, timestamp),
+        ProvenanceSource("SYN-SRC", "lab, A|B\nC", "SYN-DATA", True, timestamp, frequency),
         date(2026, 12, 1),
     )
     assert row["reconciliationLagDays"] == lag
+    assert row["reconciliationFrequencyDays"] == frequency
+    assert "30 天" not in row["reconciliationStatusText"] or frequency == 30
     assert row["provenanceGapCodes"] == ([code] if code else [])
     assert markdown_cell(row["sourceSystemName"]) == "lab&#44; A&#124;B&#92;nC"
     assert markdown_cell([row["sourceSystemName"], "second"]) == "lab&#44; A&#124;B&#92;nC, second"
