@@ -1,4 +1,4 @@
-import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListChecks, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal } from 'lucide-react'
+import { Activity, LayoutDashboard, Settings, Filter, AlertTriangle, BarChart3, GitCompareArrows, Users, ClipboardCheck, ListChecks, ListTodo, UserRound, DatabaseZap, LineChart, ScrollText, BookOpen, FileText, FileSearch, SlidersHorizontal, Target } from 'lucide-react'
 import { NavLink, Route, Routes, Navigate, useLocation } from 'react-router-dom'
 import { ThresholdProvider } from './context/ThresholdContext'
 import GlobalDashboard from './components/GlobalDashboard'
@@ -23,6 +23,7 @@ import ReportCenter from './components/ReportCenter'
 import CtqPrelude from './components/CtqPrelude'
 import ReviewPack from './components/ReviewPack'
 import ResourceOptimizer from './components/ResourceOptimizer'
+import CsmFunnelBoard from './components/CsmFunnelBoard'
 
 const TAB_TITLES: Record<string, string> = {
   '/dashboard': '全局风险大屏',
@@ -44,6 +45,7 @@ const TAB_TITLES: Record<string, string> = {
   '/review': '监查复盘',
   '/reviews': '监查复盘',
   '/resource-optimizer': '资源约束阈值寻优',
+  '/csm-funnel': 'CSM 样本量漏斗图',
 }
 
 function NavItem({ to, icon: Icon, label, end }: { to: string; icon: React.ComponentType<{ size?: number }>; label: string; end?: boolean }) {
@@ -89,6 +91,7 @@ function App() {
             <NavItem to="/dashboard" icon={LayoutDashboard} label="全局风险大屏" />
             <NavItem to="/alerts" icon={AlertTriangle} label="预警跟踪与闭环" />
             <NavItem to="/benchmark" icon={BarChart3} label="中心间横向对比" />
+            <NavItem to="/csm-funnel" icon={Target} label="CSM 样本量漏斗图" />
             <NavItem to="/correlation" icon={GitCompareArrows} label="PD × Query 相关性" />
             <NavItem to="/investigators" icon={Users} label="研究者画像" />
             <NavItem to="/capa" icon={ClipboardCheck} label="CAPA 效率分析" end />
@@ -145,6 +148,7 @@ function App() {
               <Route path="/review" element={<ReviewPack />} />
               <Route path="/reviews" element={<ReviewPack />} />
               <Route path="/resource-optimizer" element={<ResourceOptimizer />} />
+              <Route path="/csm-funnel" element={<CsmFunnelBoard />} />
             </Routes>
           </div>
         </main>
