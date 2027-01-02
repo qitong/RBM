@@ -467,7 +467,7 @@ function CsmPrintArchiveSheet({
           </div>
         </div>
         <div className="p-2.5 rounded-lg bg-gray-50 border border-gray-200">
-          <div className="text-gray-500">φ̂_win（默认可逆试验假设）</div>
+          <div className="text-gray-500">φ̂_win（已选定默认口径）</div>
           <div className="font-mono font-semibold text-sm">{fmtNum(data.phiWinsorized)}</div>
         </div>
         <div className="p-2.5 rounded-lg bg-gray-50 border border-gray-200">
@@ -582,7 +582,7 @@ export default function CsmFunnelBoard() {
       data-print-active={showPrintSheet ? 'true' : 'false'}
       className="space-y-6 max-w-7xl mx-auto"
     >
-      {/* Top fixed synthetic disclaimer & provisional experimental assumption banner */}
+      {/* Top fixed synthetic disclaimer & confirmed estimator selection banner */}
       <section
         role="note"
         data-synthetic="true"
@@ -718,7 +718,7 @@ export default function CsmFunnelBoard() {
               onChange={(event) => handleMethodChange(event.target.value as CsmOverdispersionMethod)}
               className="mt-1.5 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm bg-white"
             >
-              <option value="winsorized_10">Spiegelhalter 10% Winsorized φ̂_win（默认可逆试验假设）</option>
+              <option value="winsorized_10">Spiegelhalter 10% Winsorized φ̂_win（已选定默认口径）</option>
               <option value="raw_pearson">未 Winsorized Pearson φ̂_raw（只读参照口径）</option>
             </select>
           </label>

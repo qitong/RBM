@@ -251,7 +251,10 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
     )
 
     expect(screen.getByTestId('csm-synthetic-banner')).toHaveTextContent(CSM_FUNNEL_BANNER_DISCLAIMER)
-    expect(screen.getByTestId('csm-assumption-banner')).toHaveTextContent(METHOD_ASSUMPTION_NOTE)
+    const assumptionBanner = screen.getByTestId('csm-assumption-banner')
+    expect(assumptionBanner).toHaveTextContent(METHOD_ASSUMPTION_NOTE)
+    expect(assumptionBanner.textContent).not.toContain('尚待')
+    expect(assumptionBanner.textContent).not.toContain('可逆试验假设')
 
     await waitFor(() => {
       expect(screen.getByTestId('csm-funnel-svg')).toBeInTheDocument()
@@ -276,6 +279,9 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
     expect(exportedJson.pooledRate).toBe(0.1308)
     expect(exportedJson.phiWinsorized).toBe(1.2745)
 
+    expect(exportedJson.methodAssumptionStatus).toBe('owner_selected_default')
+    expect(exportedJson.methodAssumptionNote).toBe(METHOD_ASSUMPTION_NOTE)
+
     fireEvent.click(screen.getByTestId('csm-export-markdown'))
     await waitFor(() => {
       expect(records).toHaveLength(2)
@@ -284,6 +290,9 @@ describe('CSM funnel blackbox integration against live FastAPI', () => {
     const exportedMd = await readBlobText(mdBlob)
     expect(exportedMd).toContain(CSM_FUNNEL_ARCHIVE_WATERMARK)
     expect(exportedMd).toContain(exportedJson.inputBatchHash)
+    expect(exportedMd).toContain(METHOD_ASSUMPTION_NOTE)
+    expect(exportedMd).not.toContain('尚待')
+    expect(exportedMd).not.toContain('可逆试验假设')
     expect(exportedMd).toBe(renderCsmFunnelMarkdown(exportedJson))
 
     // Reversible read-only switch to raw_pearson shows self-masking on SYN-SITE-101

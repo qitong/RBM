@@ -156,7 +156,7 @@ describe('CsmFunnelBoard & static mirror unit suite', () => {
     expect(() => evaluateCsmFunnelStatic('studyId=SYN-STUDY-FUNNEL-001&format=pdf', true)).toThrow(ApiError)
   })
 
-  it('renders funnel plot, provisional assumption notice, site inspector, print sheet, and zero forbidden actions', async () => {
+  it('renders funnel plot, selected estimator notice, site inspector, print sheet, and zero forbidden actions', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -185,9 +185,12 @@ describe('CsmFunnelBoard & static mirror unit suite', () => {
     expect(screen.getByTestId('csm-synthetic-banner')).toHaveTextContent(CSM_FUNNEL_BANNER_DISCLAIMER)
     const assumptionBanner = screen.getByTestId('csm-assumption-banner')
     expect(assumptionBanner).toHaveTextContent(METHOD_ASSUMPTION_NOTE)
-    expect(assumptionBanner.textContent).toContain('可逆试验假设')
-    expect(assumptionBanner.textContent).not.toContain('已选定')
-    expect(assumptionBanner.textContent).not.toContain('本人已批准采用')
+    expect(assumptionBanner.textContent).toContain('2027-01-02 19:19')
+    expect(assumptionBanner.textContent).toContain('msg_01MBB20C8W4EHN2EKTS9DJKF7P')
+    expect(assumptionBanner.textContent).toContain('msg_01MBB20CAP70JE5BCHD27KJJSC')
+    expect(assumptionBanner.textContent).not.toContain('可逆试验假设')
+    expect(assumptionBanner.textContent).not.toContain('尚待')
+    expect(assumptionBanner.textContent).not.toContain('待原评审')
 
     await waitFor(() => {
       expect(screen.getByTestId('csm-funnel-svg')).toBeInTheDocument()

@@ -5,11 +5,12 @@
  * import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1' and the static host
  * returns HTTP 404 with Content-Type text/html and an HTML document prefix.
  *
- * Methodology note (provisional experimental assumption):
- * The default 10% Winsorized overdispersion factor (phi_win) is strictly a
- * reversible provisional experimental assumption pending final method
- * selection in the original review thread. Both phi_win and phi_raw (plus
- * their adjusted z-scores and band classifications) are computed and exposed.
+ * Methodology note (selected default estimator):
+ * Per owner selection on 2027-01-02 19:19 (msg_01MBB20C8W4EHN2EKTS9DJKF7P /
+ * msg_01MBB20CAP70JE5BCHD27KJJSC), the default estimator uses Spiegelhalter 10%
+ * Winsorized overdispersion (phi_win) with small-site-pool warnings (m <= 5).
+ * Both phi_win and phi_raw (plus their adjusted z-scores and band classifications)
+ * remain computed and exposed with read-only comparison switching.
  */
 
 import { ApiError } from '../api/client'
@@ -26,9 +27,9 @@ export const CSM_FUNNEL_BANNER_DISCLAIMER =
 export const CSM_FUNNEL_ARCHIVE_WATERMARK =
   '完全合成中心化统计监查（CSM）样本量校正漏斗图归档（SYN-* 演示数据，非真实临床试验或患者记录，不含自动根因推断、自动风险工单或中心质量排名）'
 
-export const METHOD_ASSUMPTION_STATUS = 'provisional_experimental_assumption' as const
+export const METHOD_ASSUMPTION_STATUS = 'owner_selected_default' as const
 export const METHOD_ASSUMPTION_NOTE =
-  '当前默认采用的 Spiegelhalter 10% Winsorized 过离散因子 φ̂_win 仅作为可逆试验假设（provisional experimental assumption），尚待原评审线程明确方法选型后定案；接口与页面同步计算并展示未 Winsorized φ̂_raw、对应 z_adj 与分带参照，并支持只读切换口径。'
+  '已按启曈 2027-01-02 19:19 选型（msg_01MBB20C8W4EHN2EKTS9DJKF7P / msg_01MBB20CAP70JE5BCHD27KJJSC）默认采用 Spiegelhalter 10% Winsorized 过离散估计并附小中心池（m ≤ 5）提示，同时继续并列展示未 Winsorized φ̂_raw 并保留只读口径对照切换。'
 
 export const DEFAULT_CSM_STUDY_ID = 'SYN-STUDY-FUNNEL-001'
 export const DEFAULT_CSM_METRIC = 'important_pd_proportion'
@@ -49,7 +50,7 @@ const FUNNEL_QUERY_KEYS = new Set(['studyId', 'metric', 'overdispersionMethod'])
 const EXPORT_QUERY_KEYS = new Set(['studyId', 'metric', 'overdispersionMethod', 'format'])
 
 const METHOD_LABELS: Record<CsmOverdispersionMethod, string> = {
-  winsorized_10: 'Spiegelhalter 10% Winsorized φ̂_win（默认可逆试验假设）',
+  winsorized_10: 'Spiegelhalter 10% Winsorized φ̂_win（已选定默认口径）',
   raw_pearson: '未 Winsorized Pearson φ̂_raw（只读参照口径）',
 }
 
@@ -167,7 +168,7 @@ export interface CsmFunnelResult {
   availableOverdispersionMethods: Array<{
     id: CsmOverdispersionMethod
     label: string
-    isProvisionalDefault: boolean
+    isDefault: boolean
   }>
   formulaSummary: {
     pooledRate: string
@@ -889,8 +890,8 @@ export function evaluateCsmFunnelStatic(rawQuery: string, exportRoute = false): 
     overdispersionMethod: parsed.overdispersionMethod,
     overdispersionMethodLabel: METHOD_LABELS[parsed.overdispersionMethod],
     availableOverdispersionMethods: [
-      { id: 'winsorized_10', label: METHOD_LABELS.winsorized_10, isProvisionalDefault: true },
-      { id: 'raw_pearson', label: METHOD_LABELS.raw_pearson, isProvisionalDefault: false },
+      { id: 'winsorized_10', label: METHOD_LABELS.winsorized_10, isDefault: true },
+      { id: 'raw_pearson', label: METHOD_LABELS.raw_pearson, isDefault: false },
     ],
     formulaSummary: {
       pooledRate: 'p̂ = Σy_i / Σn_i',

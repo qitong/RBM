@@ -78,12 +78,15 @@ def test_benchmark_syn_study_funnel_001_matches_issue_89_section_5_precisely():
     assert data["metric"] == "important_pd_proportion"
     assert data["unit"] == "proportion"
 
-    # Provisional experimental assumption calibration (never claimed as owner-selected)
-    assert data["methodAssumptionStatus"] == METHOD_ASSUMPTION_STATUS
+    # Owner-selected default estimator calibration (2027-01-02 19:19)
+    assert data["methodAssumptionStatus"] == METHOD_ASSUMPTION_STATUS == "owner_selected_default"
     assert data["methodAssumptionNote"] == METHOD_ASSUMPTION_NOTE
-    assert "可逆试验假设" in data["methodAssumptionNote"]
-    assert "已选定" not in data["methodAssumptionNote"]
-    assert "本人已批准采用" not in data["methodAssumptionNote"]
+    assert "2027-01-02 19:19" in data["methodAssumptionNote"]
+    assert "msg_01MBB20C8W4EHN2EKTS9DJKF7P" in data["methodAssumptionNote"]
+    assert "msg_01MBB20CAP70JE5BCHD27KJJSC" in data["methodAssumptionNote"]
+    assert "可逆试验假设" not in data["methodAssumptionNote"]
+    assert "尚待" not in data["methodAssumptionNote"]
+    assert "待原评审" not in data["methodAssumptionNote"]
     assert data["overdispersionMethod"] == "winsorized_10"
 
     # Exact #89 §5 pooled & overdispersion metrics
@@ -341,6 +344,9 @@ def test_deterministic_json_and_markdown_exports_match_funnel_payload():
     assert md_resp_1.text.startswith(f"# {CSM_FUNNEL_ARCHIVE_WATERMARK}\n")
     assert CSM_FUNNEL_BANNER_DISCLAIMER in md_resp_1.text
     assert METHOD_ASSUMPTION_NOTE in md_resp_1.text
+    assert "尚待" not in md_resp_1.text
+    assert "可逆试验假设" not in md_resp_1.text
+    assert "provisional_experimental_assumption" not in md_resp_1.text
     assert funnel_data["inputBatchHash"] in md_resp_1.text
     assert "SYN-SITE-101" in md_resp_1.text
     assert "action_998" in md_resp_1.text
