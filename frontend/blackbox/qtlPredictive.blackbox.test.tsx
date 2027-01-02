@@ -467,9 +467,13 @@ describe('RBM-1229-F2 study-level QTL predictive monitor blackbox integration ag
     const pagesPort = typeof addr === 'object' && addr ? addr.port : 0
     try {
       import.meta.env.VITE_API_BASE_URL = `http://127.0.0.1:${pagesPort}`
-      // Flag OFF -> fails closed
+      // Flag OFF or whitespace-padded ' 1 ' -> fails closed
       delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
       await expect(fetchQtlMonitor({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' })).rejects.toThrow()
+      import.meta.env.VITE_RBQM_STATIC_FALLBACK = ' 1 '
+      await expect(fetchQtlMonitor({ sourceStore: 'rbqm', scenarioId: 'SYN-QTL-INTERIM-A' })).rejects.toMatchObject({
+        status: 404,
+      })
 
       // Flag === '1' -> deterministic static mirror for rbqm, explicit empty state for ctq
       import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'

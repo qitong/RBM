@@ -155,10 +155,16 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     expect(isQtlStaticFallbackFlagEnabled()).toBe(false)
     import.meta.env.VITE_RBQM_STATIC_FALLBACK = '0'
     expect(isQtlStaticFallbackFlagEnabled()).toBe(false)
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = ' 1 '
+    expect(isQtlStaticFallbackFlagEnabled()).toBe(false)
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1 '
+    expect(isQtlStaticFallbackFlagEnabled()).toBe(false)
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = ' 1'
+    expect(isQtlStaticFallbackFlagEnabled()).toBe(false)
     import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'
     expect(isQtlStaticFallbackFlagEnabled()).toBe(true)
 
-    // 1) Flag OFF + 404 HTML -> fail closed, no raw HTML leaked
+    // 1) Flag OFF or whitespace-padded ' 1 ' + 404 HTML -> fail closed, no raw HTML leaked
     delete import.meta.env.VITE_RBQM_STATIC_FALLBACK
     vi.stubGlobal(
       'fetch',
@@ -179,6 +185,9 @@ describe('QtlPredictiveMonitor static math, strict fallback contract, and UI', (
     const formatted = formatQtlMonitorError(caught)
     expect(formatted.message).not.toContain('<html>')
     expect(formatted.message).not.toContain('<!DOCTYPE')
+
+    import.meta.env.VITE_RBQM_STATIC_FALLBACK = ' 1 '
+    await expect(fetchQtlMonitor({ scenarioId: 'SYN-QTL-INTERIM-A' })).rejects.toMatchObject({ status: 404 })
 
     // 2) Flag === '1' + 404 HTML -> static fallback for rbqm and explicit empty state for ctq
     import.meta.env.VITE_RBQM_STATIC_FALLBACK = '1'

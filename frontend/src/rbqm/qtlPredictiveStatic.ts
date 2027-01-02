@@ -488,8 +488,7 @@ function fail422(code: string, message: string): never {
  * ONLY active when VITE_RBQM_STATIC_FALLBACK is strictly `'1'`.
  */
 export function isQtlStaticFallbackFlagEnabled(): boolean {
-  const raw = (import.meta.env.VITE_RBQM_STATIC_FALLBACK ?? '').toString().trim()
-  return raw === '1'
+  return import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
 }
 
 /**
