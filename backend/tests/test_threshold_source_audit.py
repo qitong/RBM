@@ -783,3 +783,439 @@ def _raw_get_export(query: bytes):
     asyncio.run(app(scope, receive, send))
     raw = b"".join(chunks)
     return status["code"], json.loads(raw.decode()) if raw else {}
+
+
+def _approve_kri_and_qtl(protocol_text: str, *, qtl_decisions: list[dict] | None = None) -> dict:
+    extracted = client.post("/api/ctq/extract", json={"protocolText": protocol_text})
+    assert extracted.status_code == 200, extracted.text
+    draft = extracted.json()
+    decisions = []
+    qtl_by_id = {item["candidateId"]: item for item in (qtl_decisions or [])}
+    for candidate in draft["candidates"]:
+        if candidate["kind"] == "kri":
+            decisions.append({
+                "candidateId": candidate["id"],
+                "accept": True,
+                "warningThreshold": candidate["suggestedWarning"],
+                "actionThreshold": candidate["suggestedAction"],
+                "monitoringMethod": "CENTRAL_REVIEW",
+            })
+        elif candidate["kind"] == "qtl":
+            override = qtl_by_id.get(candidate["id"])
+            decisions.append({
+                "candidateId": candidate["id"],
+                "accept": True,
+                "warningThreshold": 3 if override is None else override["warningThreshold"],
+                "actionThreshold": candidate["suggestedAction"] if override is None else override["actionThreshold"],
+                "monitoringMethod": "SYSTEM_CHECK",
+            })
+    approved = client.post(f"/api/ctq/drafts/{draft['draftId']}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": decisions,
+    })
+    assert approved.status_code == 200, approved.text
+    return approved.json()
+
+
+def test_syn_positive_approved_kri01_and_qtl01_audit_json_and_markdown_succeed_without_writeback():
+    extracted = client.post("/api/ctq/extract", json={"protocolText": PROTOCOL})
+    assert extracted.status_code == 200, extracted.text
+    draft = extracted.json()
+    qtl_candidate = next(item for item in draft["candidates"] if item["id"] == "QTL-01")
+    assert qtl_candidate["metric"] == "important_pd_proportion"
+
+    approved = client.post(f"/api/ctq/drafts/{draft['draftId']}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": [
+            {
+                "candidateId": "KRI-01",
+                "accept": True,
+                "warningThreshold": 4,
+                "actionThreshold": 9,
+                "monitoringMethod": "CENTRAL_REVIEW",
+            },
+            {
+                "candidateId": "QTL-01",
+                "accept": True,
+                "warningThreshold": 3,
+                "actionThreshold": 6,
+                "monitoringMethod": "SYSTEM_CHECK",
+            },
+        ],
+    })
+    assert approved.status_code == 200, approved.text
+    version = approved.json()["version"]
+    assert version["studyQtls"][0]["candidateId"] == "QTL-01"
+    assert version["studyQtls"][0]["metric"] == "important_pd_proportion"
+
+    # Reload from persisted JSON to prove metric survives restart without mutation.
+    ctq_service.reload_store()
+    before = _snapshot()
+
+    checklist_res = _audit("studyId=SYN-FICTION-MIST-001")
+    json_export = client.get("/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-FICTION-MIST-001&format=json")
+    md_export = client.get("/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-FICTION-MIST-001&format=markdown")
+    assert checklist_res.status_code == 200, checklist_res.text
+    assert json_export.status_code == 200, json_export.text
+    assert md_export.status_code == 200, md_export.text
+
+    document = checklist_res.json()["data"]
+    _assert_governance(document)
+    assert document["ctqSourceMeta"] == {
+        "present": True,
+        "versionId": version["versionId"],
+        "studyCode": "SYN-FICTION-MIST-001",
+        "ruleCount": 2,
+    }
+    assert document["rbqmSourceMeta"] == {
+        "present": True,
+        "configVersion": "v-mist-2",
+        "studyId": "SYN-FICTION-MIST-001",
+        "ruleCount": 1,
+    }
+    assert document["summaryCounts"] == {
+        "totalItems": 2,
+        "matchedCount": 0,
+        "thresholdMismatchCount": 1,
+        "unitMismatchCount": 0,
+        "ctqOnlyCount": 1,
+        "rbqmOnlyCount": 0,
+    }
+    by_key = {item["canonicalKey"]: item for item in document["items"]}
+    assert set(by_key) == {
+        "site_kri|INFORMED CONSENT",
+        "study_qtl|important_pd_proportion",
+    }
+    qtl_item = by_key["study_qtl|important_pd_proportion"]
+    assert qtl_item["indicator"] == "important_pd_proportion"
+    assert qtl_item["diffCategory"] == "CTQ_ONLY"
+    assert qtl_item["ctq"] == {
+        "present": True,
+        "versionId": version["versionId"],
+        "studyCode": "SYN-FICTION-MIST-001",
+        "unit": "百分比",
+        "warningThreshold": 3.0,
+        "actionThreshold": 6.0,
+        "rbmCategoryId": None,
+        "metric": "important_pd_proportion",
+        "candidateId": "QTL-01",
+    }
+    assert qtl_item["rbqm"] == {"present": False, "gap": "缺口"}
+
+    export_doc = json_export.json()
+    comparable = {k: v for k, v in export_doc.items() if k != "exportedAt"}
+    assert comparable == document
+    md_text = md_export.text
+    assert md_export.headers["content-type"].startswith("text/markdown")
+    stamp = re.search(r'^- exportedAt: "([^"]+)"$', md_text, flags=re.MULTILINE).group(1)
+    assert md_text == render_threshold_source_audit_markdown({**export_doc, "exportedAt": stamp})
+    assert '- canonicalKey: "study_qtl|important_pd_proportion"' in md_text
+    assert '- metric: "important_pd_proportion"' in md_text
+    assert '- candidateId: "QTL-01"' in md_text
+    assert _snapshot() == before
+
+
+def test_syn_boundary_multiple_kris_and_qtls_across_diff_categories_stay_deterministic():
+    multi_protocol = """研究编号：SYN-STUDY-001
+研究名称：合成多 KRI 与多 QTL 跨源核对边界测试
+版本：0.0-synth-multi
+
+关键数据｜CD-01｜知情同意｜虚构同意签署日期｜须在任何研究步骤之前签署虚构同意
+关键数据｜CD-02｜安全性报告｜虚构不适获知时间｜须在获知后 24 小时内记录
+CtQ｜CP-01｜CONSENT｜虚构同意签署时限｜CD-01｜须在随机前 7 日内完成签署
+CtQ｜CP-02｜SAFETY｜虚构安全时限｜CD-02｜须在获知后记录
+KRI｜KRI-01｜CP-01｜知情同意偏离｜中心指标说明｜建议预警 2｜建议行动 3｜SD｜INFORMED CONSENT
+KRI｜KRI-02｜CP-02｜安全报告偏离｜中心指标说明｜建议预警 1｜建议行动 2｜百分比｜SAFETY REPORTING
+QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 0.125｜proportion
+QTL｜QTL-02｜全研究提前停药比例｜提前停药的虚构志愿者数/随机人数｜建议上限 10｜百分比｜｜study_discontinuation_rate
+QTL｜QTL-03｜全研究盲态复核偏离率｜盲态复核异常受试者数/随机人数｜建议上限 8｜百分比
+"""
+    approved = _approve_kri_and_qtl(
+        multi_protocol,
+        qtl_decisions=[
+            {"candidateId": "QTL-01", "warningThreshold": 0.0625, "actionThreshold": 0.125},
+            {"candidateId": "QTL-02", "warningThreshold": 5, "actionThreshold": 10},
+            {"candidateId": "QTL-03", "warningThreshold": 4, "actionThreshold": 8},
+        ],
+    )
+    version_id = approved["version"]["versionId"]
+
+    posted = client.post("/api/rbqm/thresholds", json={
+        "operator": "合成质量员甲",
+        "rules": [
+            {
+                "scope": "site_kri",
+                "ctqId": "CTQ-ICF",
+                "metric": "informed_consent_sd",
+                "dimension": "INFORMED CONSENT",
+                "unit": "SD",
+                "warningThreshold": 2.0,
+                "actionThreshold": 3.0,
+                "weight": 0.25,
+                "rationale": "合成一致 KRI",
+            },
+            {
+                "scope": "study_qtl",
+                "ctqId": "CTQ-PD",
+                "metric": "important_pd_proportion",
+                "dimension": "IMPORTANT_PD_PROPORTION",
+                "unit": "proportion",
+                "warningThreshold": 0.0625,
+                "actionThreshold": 0.125,
+                "weight": 0.35,
+                "rationale": "合成一致 QTL",
+            },
+            {
+                "scope": "study_qtl",
+                "ctqId": "CTQ-DISC",
+                "metric": "study_discontinuation_rate",
+                "dimension": "STUDY_DISCONTINUATION",
+                "unit": "%",
+                "warningThreshold": 5.0,
+                "actionThreshold": 10.0,
+                "weight": 0.2,
+                "rationale": "合成单位不一致 QTL（百分比 vs %）",
+            },
+            {
+                "scope": "study_qtl",
+                "ctqId": "CTQ-RBQM-ONLY",
+                "metric": "rbqm_only_qtl_rate",
+                "dimension": "RBQM_ONLY_QTL",
+                "unit": "proportion",
+                "warningThreshold": 0.02,
+                "actionThreshold": 0.05,
+                "weight": 0.2,
+                "rationale": "合成仅 RBQM 存在 QTL",
+            },
+        ],
+    })
+    assert posted.status_code == 200, posted.text
+
+    before = _snapshot()
+    opened = _audit("studyId=SYN-STUDY-001")
+    exported_json = client.get("/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&format=json")
+    exported_md = client.get("/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&format=markdown")
+    assert opened.status_code == exported_json.status_code == exported_md.status_code == 200
+
+    document = opened.json()["data"]
+    _assert_governance(document)
+    assert document["ctqSourceMeta"] == {
+        "present": True,
+        "versionId": version_id,
+        "studyCode": "SYN-STUDY-001",
+        "ruleCount": 5,
+    }
+    assert document["rbqmSourceMeta"]["present"] is True
+    assert document["rbqmSourceMeta"]["ruleCount"] == 4
+    by_key = {item["canonicalKey"]: item for item in document["items"]}
+    assert {k: v["diffCategory"] for k, v in by_key.items()} == {
+        "site_kri|INFORMED CONSENT": "MATCHED",
+        "site_kri|SAFETY REPORTING": "CTQ_ONLY",
+        "study_qtl|important_pd_proportion": "MATCHED",
+        "study_qtl|study_discontinuation_rate": "UNIT_MISMATCH",
+        "study_qtl|全研究盲态复核偏离率": "CTQ_ONLY",
+        "study_qtl|rbqm_only_qtl_rate": "RBQM_ONLY",
+    }
+    assert document["summaryCounts"] == {
+        "totalItems": 6,
+        "matchedCount": 2,
+        "thresholdMismatchCount": 0,
+        "unitMismatchCount": 1,
+        "ctqOnlyCount": 2,
+        "rbqmOnlyCount": 1,
+    }
+    assert {k: v for k, v in exported_json.json().items() if k != "exportedAt"} == document
+    stamp = re.search(r'^- exportedAt: "([^"]+)"$', exported_md.text, flags=re.MULTILINE).group(1)
+    assert exported_md.text == render_threshold_source_audit_markdown({**exported_json.json(), "exportedAt": stamp})
+    assert _snapshot() == before
+
+
+def test_syn_boundary_legacy_persisted_ctq_qtl_without_metric_key_reads_without_mutating_file():
+    legacy_payload = {
+        "drafts": {},
+        "versions": {
+            "MP-0001": {
+                "versionId": "MP-0001",
+                "status": "approved",
+                "approvalStatus": "approved",
+                "studyCode": "SYN-STUDY-001",
+                "studyTitle": "历史合成方案",
+                "sourceHash": "0" * 64,
+                "sourceDraftId": "DR-0001",
+                "approvedBy": "审阅员-历史甲",
+                "approvedAt": "2026-12-01T00:00:00+00:00",
+                "previousVersionId": None,
+                "rules": [],
+                "legacyThresholdMap": [
+                    {
+                        "rbmCategoryId": "INFORMED CONSENT",
+                        "warningThreshold": 4.0,
+                        "actionThreshold": 9.0,
+                        "monitoringMethod": "CENTRAL_REVIEW",
+                        "candidateId": "KRI-01",
+                        "unit": "百分比",
+                        "source": "approved_kri",
+                    }
+                ],
+                "studyQtls": [
+                    {
+                        "candidateId": "QTL-01",
+                        "kind": "qtl",
+                        "title": "全研究重要偏离比例",
+                        "rbmCategoryId": None,
+                        "warningThreshold": 3.0,
+                        "actionThreshold": 6.0,
+                        "monitoringMethod": "SYSTEM_CHECK",
+                        "unit": "百分比",
+                        "quote": "重要偏离的虚构志愿者数/随机人数",
+                        "line": 12,
+                    },
+                    {
+                        "candidateId": "QTL-02",
+                        "kind": "qtl",
+                        "title": "全研究历史自定义偏离率",
+                        "rbmCategoryId": None,
+                        "warningThreshold": 2.0,
+                        "actionThreshold": 5.0,
+                        "monitoringMethod": "SYSTEM_CHECK",
+                        "unit": "百分比",
+                        "quote": "自定义偏离/随机人数",
+                        "line": 13,
+                    },
+                ],
+            }
+        },
+        "version_order": ["MP-0001"],
+        "events": [],
+        "seq": {"DR": 1, "MP": 1, "EV": 0},
+    }
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(legacy_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    ctq_service.reload_store()
+
+    before = _snapshot()
+    opened = _audit("studyId=SYN-STUDY-001")
+    exported_md = client.get("/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-STUDY-001&format=markdown")
+    assert opened.status_code == 200, opened.text
+    assert exported_md.status_code == 200, exported_md.text
+
+    document = opened.json()["data"]
+    _assert_governance(document)
+    by_key = {item["canonicalKey"]: item for item in document["items"]}
+    assert by_key["study_qtl|important_pd_proportion"]["diffCategory"] == "UNIT_MISMATCH"
+    assert by_key["study_qtl|important_pd_proportion"]["ctq"]["metric"] == "important_pd_proportion"
+    assert by_key["study_qtl|important_pd_proportion"]["ctq"]["warningThreshold"] == 3.0
+    assert by_key["study_qtl|important_pd_proportion"]["ctq"]["actionThreshold"] == 6.0
+    assert by_key["study_qtl|important_pd_proportion"]["rbqm"]["configVersion"] == "v1"
+    assert by_key["study_qtl|全研究历史自定义偏离率"]["diffCategory"] == "CTQ_ONLY"
+    assert by_key["study_qtl|全研究历史自定义偏离率"]["ctq"]["metric"] == "全研究历史自定义偏离率"
+    assert _snapshot() == before
+
+
+def test_syn_negative_qtl_malformed_or_missing_metric_and_duplicate_metric_fail_closed():
+    # 1. Explicit malformed/empty/null/padded metric must NEVER fall back to title.
+    base_plan = {
+        "versionId": "MP-BAD-QTL",
+        "status": "approved",
+        "approvalStatus": "approved",
+        "studyCode": "SYN-STUDY-001",
+        "legacyThresholdMap": [],
+    }
+    bad_qtl_entries = [
+        {"candidateId": "QTL-01", "title": "全研究重要偏离比例", "metric": "", "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "title": "全研究重要偏离比例", "metric": "   ", "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "title": "全研究重要偏离比例", "metric": None, "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "title": "全研究重要偏离比例", "metric": " important_pd_proportion ", "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "title": "全研究重要偏离比例", "metric": 123, "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "title": "   ", "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+        {"candidateId": "QTL-01", "title": None, "unit": "百分比", "warningThreshold": 3, "actionThreshold": 6},
+    ]
+    for entry in bad_qtl_entries:
+        with pytest.raises(RbqmError) as exc:
+            build_threshold_source_audit("SYN-STUDY-001", {**base_plan, "studyQtls": [entry]}, None)
+        assert exc.value.status == 422
+        assert exc.value.code == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+
+    # 2. Same fail-closed check via live HTTP endpoints (JSON + Markdown) with zero write-back.
+    approved = _approve_kri_and_qtl(PROTOCOL)
+    version_id = approved["version"]["versionId"]
+    ctq_service._STORE.versions[version_id]["studyQtls"][0]["metric"] = "   "
+    before = _snapshot()
+    for path in (
+        "/api/rbqm/threshold-sources/audit-checklist?studyId=SYN-FICTION-MIST-001",
+        "/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-FICTION-MIST-001&format=json",
+        "/api/rbqm/threshold-sources/audit-checklist/export?studyId=SYN-FICTION-MIST-001&format=markdown",
+    ):
+        res = client.get(path)
+        assert res.status_code == 422, (path, res.text)
+        assert res.json()["code"] == "INCOMPLETE_THRESHOLD_SOURCE_RULE"
+    assert _snapshot() == before
+
+    # 3. Non-SYN study fails closed with 422 and zero write-back.
+    non_syn = _audit("studyId=REAL-001")
+    assert non_syn.status_code == 422
+    assert non_syn.json()["code"] == "INVALID_STUDY_ID"
+    assert _snapshot() == before
+
+    # 4. Extraction rejects empty QTL title or malformed/blank explicit metric columns.
+    qtl_base = "QTL｜QTL-01｜全研究重要偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比"
+    bad_qtl_lines = [
+        "QTL｜QTL-01｜｜重要偏离的虚构志愿者数/随机人数｜建议上限 6｜百分比",
+        f"{qtl_base}｜｜",
+        f"{qtl_base}｜｜   ",
+        f"{qtl_base}｜｜metric=",
+        f"{qtl_base}｜｜metric=   ",
+        f"{qtl_base}｜OTHER｜metric=   ",
+        f"{qtl_base}｜metric=",
+        f"{qtl_base}｜metric=   ",
+        f"{qtl_base}｜｜ study_discontinuation_rate ",
+        f"{qtl_base}｜｜metric= study_discontinuation_rate",
+        f"{qtl_base}｜｜  metric=study_discontinuation_rate",
+    ]
+    for bad_line in bad_qtl_lines:
+        bad_protocol = PROTOCOL.replace(qtl_base, bad_line, 1)
+        res = client.post("/api/ctq/extract", json={"protocolText": bad_protocol})
+        assert res.status_code == 422, (bad_line, res.status_code, res.text)
+        assert res.json()["code"] == "MALFORMED_CANDIDATE"
+
+    # Valid explicit metric= syntax succeeds deterministically.
+    explicit_ok = client.post("/api/ctq/extract", json={
+        "protocolText": PROTOCOL.replace(qtl_base, f"{qtl_base}｜metric=study_discontinuation_rate", 1),
+    })
+    assert explicit_ok.status_code == 200, explicit_ok.text
+    explicit_qtl = next(item for item in explicit_ok.json()["candidates"] if item["id"] == "QTL-01")
+    assert explicit_qtl["metric"] == "study_discontinuation_rate"
+
+    # 5. Approving two QTLs that map to the same canonical metric fails closed with 422.
+    dup_qtl_protocol = (
+        PROTOCOL.strip()
+        + "\nQTL｜QTL-02｜重要方案偏离比例｜重要偏离的虚构志愿者数/随机人数｜建议上限 8｜百分比\n"
+    )
+    extracted = client.post("/api/ctq/extract", json={"protocolText": dup_qtl_protocol})
+    assert extracted.status_code == 200, extracted.text
+    draft_id = extracted.json()["draftId"]
+    before_dup = _snapshot()
+    dup_approve = client.post(f"/api/ctq/drafts/{draft_id}/approve", json={
+        "operator": "审阅员-合成甲",
+        "decisions": [
+            {
+                "candidateId": "QTL-01",
+                "accept": True,
+                "warningThreshold": 3,
+                "actionThreshold": 6,
+                "monitoringMethod": "SYSTEM_CHECK",
+            },
+            {
+                "candidateId": "QTL-02",
+                "accept": True,
+                "warningThreshold": 4,
+                "actionThreshold": 8,
+                "monitoringMethod": "SYSTEM_CHECK",
+            },
+        ],
+    })
+    assert dup_approve.status_code == 422, dup_approve.text
+    assert dup_approve.json()["code"] == "DUPLICATE_QTL_METRIC"
+    assert _snapshot() == before_dup

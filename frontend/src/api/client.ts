@@ -1,3 +1,8 @@
+import {
+  shouldFallbackOnNetworkError,
+  shouldFallbackOnStaticHostResponse,
+} from './staticFallback'
+
 export class ApiError extends Error {
   status: number
   body: string
@@ -118,21 +123,28 @@ export async function apiGet<T>(path: string): Promise<T> {
 
 /**
  * Contract reads. A failed response is returned as an error.
- * Static JSON is used only when VITE_RBQM_STATIC_FALLBACK=1 and the network itself fails.
+ * Static JSON is used only when VITE_RBQM_STATIC_FALLBACK is enabled on an
+ * allowed read-only /api/rbqm/* path and either the network fails or a static
+ * host returns an HTTP 404 HTML page (never on JSON 404/422 or /api/ctq/*).
  */
 export async function apiGetStrict<T>(path: string): Promise<T> {
   let res: Response
   try {
     res = await fetch(`${baseUrl()}${path}`, { headers: { Accept: 'application/json' } })
   } catch (error) {
-    if (import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1' && path.startsWith('/api/rbqm')) {
+    if (shouldFallbackOnNetworkError(path)) {
       return readExplicitRbqmFallback<T>(path)
     }
     const message = error instanceof Error ? error.message : 'API unavailable'
     throw new ApiError(0, message)
   }
   const text = await res.text()
-  if (!res.ok) throw new ApiError(res.status, text || res.statusText)
+  if (!res.ok) {
+    if (shouldFallbackOnStaticHostResponse(path, res, text)) {
+      return readExplicitRbqmFallback<T>(path)
+    }
+    throw new ApiError(res.status, text || res.statusText)
+  }
   return (text ? JSON.parse(text) : null) as T
 }
 

@@ -41,12 +41,13 @@ def threshold_sources(risk_id: str):
     try:
         detail = get_store().risk_detail(risk_id)
         versions = get_store().thresholds()["versions"]
+        risk = detail["risk"]
+        study_id = risk.get("studyId")
+        plans = list_versions(study_id)["versions"] if isinstance(study_id, str) and study_id else []
+        payload = read_threshold_sources(risk, versions, plans)
     except RbqmError as error:
         return _fail(error)
-    risk = detail["risk"]
-    study_id = risk.get("studyId")
-    plans = list_versions(study_id)["versions"] if isinstance(study_id, str) and study_id else []
-    return envelope(read_threshold_sources(risk, versions, plans))
+    return envelope(payload)
 
 
 def _audit_error(error: AuditQueryError) -> JSONResponse:

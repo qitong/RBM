@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.ctq.adapter import PENDING_CAPABILITIES, effective_thresholds
-from src.ctq.extractor import DISCLAIMER
+from src.ctq.extractor import DISCLAIMER, resolve_qtl_metric
 
 MONITORING_METHODS = ("SDV", "SDR", "CENTRAL_REVIEW", "SYSTEM_CHECK")
 
@@ -143,6 +143,7 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
     accepted_rules: list[dict] = []
     recorded_decisions: list[dict] = []
     categories: set[str] = set()
+    qtl_metrics: set[str] = set()
 
     for decision in decisions:
         candidate_id = decision.get("candidateId")
@@ -159,7 +160,7 @@ def approve_draft(draft_id: str, operator: str, decisions: list[dict]) -> dict:
         })
         if not accepted:
             continue
-        accepted_rules.append(_accepted_rule(candidate, decision, categories))
+        accepted_rules.append(_accepted_rule(candidate, decision, categories, qtl_metrics))
 
     if not any(rule["kind"] in ("kri", "qtl") for rule in accepted_rules):
         raise PlanError(422, "NO_MONITORING_RULE", "至少批准一条 KRI 或 QTL，候选本身不会生效")
@@ -338,12 +339,18 @@ def read_draft_snapshot(draft_id: str) -> dict | None:
     return copy.deepcopy(_STORE.drafts[draft_id])
 
 
-def _accepted_rule(candidate: dict, decision: dict, categories: set[str]) -> dict:
+def _accepted_rule(
+    candidate: dict,
+    decision: dict,
+    categories: set[str],
+    qtl_metrics: set[str],
+) -> dict:
     method = decision.get("monitoringMethod")
     if method not in MONITORING_METHODS:
         raise PlanError(422, "INVALID_MONITORING_METHOD", "接受候选时必须单独指定监测方式")
     warning = decision.get("warningThreshold")
     action = decision.get("actionThreshold")
+    qtl_metric: str | None = None
     if candidate["kind"] in ("kri", "qtl"):
         if (
             isinstance(warning, bool)
@@ -365,9 +372,19 @@ def _accepted_rule(candidate: dict, decision: dict, categories: set[str]) -> dic
             if candidate["rbmCategoryId"] in categories:
                 raise PlanError(422, "DUPLICATE_CATEGORY", "同一现有阈值类别不能批准两条 KRI")
             categories.add(candidate["rbmCategoryId"])
+        if candidate["kind"] == "qtl":
+            if "metric" in candidate:
+                qtl_metric = resolve_qtl_metric(None, candidate["metric"])
+            else:
+                qtl_metric = resolve_qtl_metric(candidate.get("title"))
+            if qtl_metric is None:
+                raise PlanError(422, "INVALID_QTL_METRIC", "QTL 缺少有效的指标标识")
+            if qtl_metric in qtl_metrics:
+                raise PlanError(422, "DUPLICATE_QTL_METRIC", "同一指标标识不能批准两条 QTL")
+            qtl_metrics.add(qtl_metric)
     elif warning is not None or action is not None:
         raise PlanError(422, "INVALID_THRESHOLD", "关键数据和 CtQ 的批准不写入数值阈值")
-    return {
+    rule = {
         "candidateId": candidate["id"],
         "kind": candidate["kind"],
         "title": candidate["title"],
@@ -379,6 +396,9 @@ def _accepted_rule(candidate: dict, decision: dict, categories: set[str]) -> dic
         "quote": candidate["quote"],
         "line": candidate["line"],
     }
+    if candidate["kind"] == "qtl":
+        rule["metric"] = qtl_metric
+    return rule
 
 
 def _require_open_draft(draft_id: str) -> dict:
@@ -449,7 +469,7 @@ def _public_draft(draft: dict) -> dict:
 
 
 def _public_candidate(item: dict) -> dict:
-    return {
+    payload = {
         "id": item["id"],
         "kind": item["kind"],
         "approvalStatus": "candidate",
@@ -462,6 +482,14 @@ def _public_candidate(item: dict) -> dict:
         "suggestedAction": item["suggestedAction"],
         "unit": item["unit"],
     }
+    if item["kind"] == "qtl":
+        if "metric" in item:
+            payload["metric"] = resolve_qtl_metric(None, item["metric"])
+        else:
+            payload["metric"] = resolve_qtl_metric(item.get("title"))
+    elif item.get("metric") is not None:
+        payload["metric"] = item["metric"]
+    return payload
 
 
 def _public_version(version: dict) -> dict:

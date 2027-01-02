@@ -65,6 +65,45 @@ def _header(scope: dict, name: str) -> str | None:
     return None
 
 
+def _is_upgrade_request(scope: dict) -> bool:
+    for key, value in scope.get("headers") or []:
+        lower_key = key.lower()
+        if lower_key == b"upgrade":
+            return True
+        if lower_key == b"connection":
+            tokens = [token.strip() for token in value.decode("latin-1").lower().split(",")]
+            if "upgrade" in tokens:
+                return True
+    return False
+
+
+async def _send_http_response(
+    send,
+    method: str,
+    status: int,
+    headers: list[tuple[bytes, bytes]],
+    body: bytes,
+) -> None:
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({
+        "type": "http.response.body",
+        "body": b"" if method == "HEAD" else body,
+        "more_body": False,
+    })
+
+
+def _head_only_send(send):
+    async def wrapped_send(message: dict) -> None:
+        if message.get("type") == "http.response.body":
+            if message.get("more_body", False):
+                return
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+            return
+        await send(message)
+
+    return wrapped_send
+
+
 def render_trial_page() -> str:
     detail = get_store().risk_detail(RECORD_ID)
     risk = detail["risk"]
@@ -140,8 +179,19 @@ def build_trial_app(password: str | None):
     """ASGI app: authenticate, then serve only the one synthetic read."""
 
     async def trial_app(scope, receive, send):
-        if scope["type"] != "http":
+        scope_type = scope.get("type")
+        if scope_type == "lifespan":
             await api_app(scope, receive, send)
+            return
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope_type != "http":
+            return
+        method = str(scope.get("method", "GET")).upper()
+        if _is_upgrade_request(scope):
+            body, headers, status = _send_json(403, {"detail": "protocol upgrade not allowed"})
+            await _send_http_response(send, method, status, headers, body)
             return
         if not credentials_match(_header(scope, "authorization"), password):
             body, headers, status = _send_json(
@@ -149,32 +199,35 @@ def build_trial_app(password: str | None):
                 {"detail": "unauthorized"},
                 [(b"www-authenticate", b'Basic realm="rbm-synthetic-trial", Bearer')],
             )
-            await send({"type": "http.response.start", "status": status, "headers": headers})
-            await send({"type": "http.response.body", "body": body})
+            await _send_http_response(send, method, status, headers, body)
             return
-        method = str(scope.get("method", "GET")).upper()
         path = scope.get("path", "")
         if method not in {"GET", "HEAD"} or path not in READ_PATHS:
             status = 405 if method not in {"GET", "HEAD"} else 404
             detail = "method not allowed" if status == 405 else "not found"
             body, headers, status = _send_json(status, {"detail": detail})
-            await send({"type": "http.response.start", "status": status, "headers": headers})
-            await send({"type": "http.response.body", "body": body})
+            await _send_http_response(send, method, status, headers, body)
             return
         if path in {"/", "/trial", "/trial/"}:
             body = render_trial_page().encode("utf-8")
-            await send({
-                "type": "http.response.start",
-                "status": 200,
-                "headers": [
+            await _send_http_response(
+                send,
+                method,
+                200,
+                [
                     (b"content-type", b"text/html; charset=utf-8"),
                     (b"cache-control", b"no-store"),
                     (b"content-length", str(len(body)).encode("ascii")),
                 ],
-            })
-            await send({"type": "http.response.body", "body": body})
+                body,
+            )
             return
-        await api_app(scope, receive, send)
+        raw_extensions = scope.get("extensions")
+        forwarded_extensions = dict(raw_extensions) if isinstance(raw_extensions, dict) else {}
+        forwarded_extensions["rbm.skip_public_guard"] = True
+        forwarded_scope = {**scope, "extensions": forwarded_extensions}
+        effective_send = _head_only_send(send) if method == "HEAD" else send
+        await api_app(forwarded_scope, receive, effective_send)
 
     return trial_app
 

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ApiError, apiGetStrict } from '../api/client'
+import { isStaticFallbackEnabled } from '../api/staticFallback'
 import {
   evaluateThresholdSourceAuditStatic,
   KNOWN_AUDIT_STUDIES,
@@ -405,7 +406,7 @@ export function buildAuditExportDocument(checklist: AuditChecklist, exportedAt: 
 }
 
 export function staticFallbackEnabled(): boolean {
-  return import.meta.env.VITE_RBQM_STATIC_FALLBACK === '1'
+  return isStaticFallbackEnabled()
 }
 
 const CTQ_VERSION_ID = /^MP-\d{4}$/
@@ -554,9 +555,16 @@ export function rbqmAuditTraceLink(studyId: string, side: AuditSide): VersionTra
   }
 }
 
+export const AUDIT_REVIEW_ROOT_ENTRY_PARAM = 'auditReview'
+
+export function isAuditReviewRootSearch(search: string): boolean {
+  if (!search || search === '?') return false
+  return new URLSearchParams(search).has(AUDIT_REVIEW_ROOT_ENTRY_PARAM)
+}
+
 export function buildAuditReviewHref(checklist: AuditChecklist): string {
   const filter = assertAuditQuery(checklist.studyId, checklist.diffCategory)
-  const params = ['auditReview=1', `studyId=${checklist.studyId}`, `diffCategory=${filter}`]
+  const params = [`${AUDIT_REVIEW_ROOT_ENTRY_PARAM}=1`, `studyId=${checklist.studyId}`, `diffCategory=${filter}`]
   if (checklist.ctqSourceMeta.present) {
     const study = checklist.ctqSourceMeta.studyCode
     const version = checklist.ctqSourceMeta.versionId
