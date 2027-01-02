@@ -9,6 +9,7 @@ import json
 import re
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -485,11 +486,15 @@ def test_boundary_markdown_escaping_and_zero_match_empty_archive():
 def test_deterministic_timestamp_normalization_and_tiebreak_order():
     _seed_ctq_lifecycle()
     # Inject same-timestamp mixed Z vs +00:00 events in memory/disk to verify UTC ordering
+    anchor = (datetime.now(timezone.utc) + timedelta(days=365)).replace(microsecond=0)
+    ts_z = anchor.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts_offset = anchor.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    ts_half_later = anchor.replace(microsecond=500000).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
     store = get_store()
     store._state["events"].append({
         "eventId": "AUD-9999",
         "type": "THRESHOLD_SET",
-        "at": "2027-01-01T12:00:00Z",
+        "at": ts_z,
         "actorRole": "rbqm_lead",
         "actorName": "合成测试员",
         "fromStatus": None,
@@ -507,7 +512,7 @@ def test_deterministic_timestamp_normalization_and_tiebreak_order():
     raw["events"].append({
         "eventId": "EV-9999",
         "type": "reject",
-        "at": "2027-01-01T12:00:00+00:00",
+        "at": ts_offset,
         "operator": "合成测试员",
         "draftId": "DR-0001",
         "reason": "同秒测试 CtQ",
@@ -517,7 +522,7 @@ def test_deterministic_timestamp_normalization_and_tiebreak_order():
     raw["events"].append({
         "eventId": "EV-9998",
         "type": "reject",
-        "at": "2027-01-01T12:00:00.500000+00:00",
+        "at": ts_half_later,
         "operator": "合成测试员",
         "draftId": "DR-0001",
         "reason": "半秒更晚 CtQ",
